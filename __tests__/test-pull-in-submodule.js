@@ -2,7 +2,17 @@
 
 import * as path from 'path'
 
-import { setConfig, pull, log, add, commit, Errors } from 'isomorphic-git'
+import {
+  setConfig,
+  pull,
+  log,
+  add,
+  commit,
+  init,
+  addRemote,
+  resolveRef,
+  Errors,
+} from 'isomorphic-git'
 import http from 'isomorphic-git/http'
 
 import { makeFixtureAsSubmodule } from './__helpers__/FixtureFSSubmodule.js'
@@ -93,6 +103,59 @@ describe('pull', () => {
     }
     expect(err.caller).toBe('git.pull')
     expect(err.code).toBe(Errors.FastForwardError.code)
+  })
+  it('pull refuses to merge unrelated histories', async () => {
+    // Setup
+    const author = {
+      name: 'Mr. Test',
+      email: 'mrtest@example.com',
+      timestamp: 1262356920,
+      timezoneOffset: -0,
+    }
+    const { fs, gitdir, dir } =
+      await makeFixtureAsSubmodule('tmp-pull-unrelated')
+    await init({ fs, dir, gitdir })
+    await addRemote({
+      fs,
+      gitdir,
+      remote: 'origin',
+      url: `http://${localhost}:8888/test-pull-server.git`,
+    })
+    await fs.write(path.join(dir, 'z.txt'), 'Hi')
+    await add({ fs, dir, gitdir, filepath: 'z.txt' })
+    await commit({ fs, dir, gitdir, message: 'Added z.txt', author })
+    // Test
+    // fastForwardOnly is what fastForward uses. git pull --ff-only says
+    // "Not possible to fast-forward" here instead.
+    for (const fastForwardOnly of [false, true]) {
+      let err = null
+      try {
+        await pull({
+          fs,
+          http,
+          gitdir,
+          dir,
+          remote: 'origin',
+          ref: 'refs/heads/master',
+          fastForwardOnly,
+          author,
+        })
+      } catch (e) {
+        err = e
+      }
+      expect(err).not.toBeNull()
+      expect(err.caller).toBe('git.pull')
+      expect(err.code).toBe(Errors.UnrelatedHistoriesError.code)
+      expect(err.data).toEqual({
+        ours: 'master',
+        theirs: await resolveRef({
+          fs,
+          gitdir,
+          ref: 'refs/remotes/origin/master',
+        }),
+        shallow: false,
+      })
+    }
   })
   it('pull no fast-forward', async () => {
     // Setup
