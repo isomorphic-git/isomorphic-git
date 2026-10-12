@@ -73,6 +73,42 @@ describe('commit', () => {
     expect(currentOid).toEqual(sha)
   })
 
+  it('forgets a cherry-pick, revert or squash merge that waited for the commit, as git does', async () => {
+    const { fs, gitdir } = await makeFixture('test-commit')
+    const files = ['CHERRY_PICK_HEAD', 'REVERT_HEAD', 'SQUASH_MSG']
+    for (const file of files) await fs.write(`${gitdir}/${file}`, 'x\n')
+    const left = async () => {
+      const there = await Promise.all(
+        files.map(file => fs.exists(`${gitdir}/${file}`))
+      )
+      return files.filter((_, i) => there[i])
+    }
+    const args = {
+      fs,
+      gitdir,
+      author: { name: 'Mr. Test', email: 'mrtest@example.com' },
+      message: 'Commit',
+    }
+
+    // Not a commit of the index to the current branch.
+    await commit({ ...args, dryRun: true })
+    await commit({ ...args, noUpdateBranch: true })
+    await commit({ ...args, ref: 'refs/heads/another' })
+    const head = await resolveRef({ fs, gitdir, ref: 'HEAD' })
+    const { commit: headCommit } = await readCommit({ fs, gitdir, oid: head })
+    await commit({ ...args, tree: headCommit.tree })
+    expect(await left()).toEqual(files)
+
+    await commit(args)
+    expect(await left()).toEqual([])
+
+    // The current branch, by its name.
+    for (const file of files) await fs.write(`${gitdir}/${file}`, 'x\n')
+    const ref = await resolveRef({ fs, gitdir, ref: 'HEAD', depth: 2 })
+    await commit({ ...args, ref })
+    expect(await left()).toEqual([])
+  })
+
   it('Initial commit', async () => {
     // Setup
     const { fs, dir } = await makeFixture('test-init')
