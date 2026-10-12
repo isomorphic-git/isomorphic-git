@@ -2,7 +2,15 @@
 
 import * as path from 'path'
 
-import { setConfig, pull, log, add, commit, Errors } from 'isomorphic-git'
+import {
+  setConfig,
+  pull,
+  log,
+  add,
+  commit,
+  remove,
+  Errors,
+} from 'isomorphic-git'
 import http from 'isomorphic-git/http'
 
 import { makeFixtureAsSubmodule } from './__helpers__/FixtureFSSubmodule.js'
@@ -46,6 +54,40 @@ describe('pull', () => {
       'Added b.txt\n',
       'Initial commit\n',
     ])
+  })
+  it('pull keeps an ignored file removed only from the index', async () => {
+    // Setup
+    const { fs, gitdir, dir } = await makeFixtureAsSubmodule('test-pull')
+    await setConfig({
+      fs,
+      gitdir,
+      path: 'remote.origin.url',
+      value: `http://${localhost}:8888/test-pull-server.git`,
+    })
+    const pullMaster = () =>
+      pull({
+        fs,
+        http,
+        gitdir,
+        dir,
+        remote: 'origin',
+        ref: 'master',
+        author: { name: 'Mr. Test', email: 'mrtest@example.com' },
+      })
+    await pullMaster()
+    await fs.write(`${dir}/.gitignore`, 'a.txt\n')
+    await remove({ fs, dir, gitdir, filepath: 'a.txt' })
+    await fs.write(`${dir}/a.txt`, 'mine\n')
+    // Test
+    let err = null
+    try {
+      // There is nothing new to fetch.
+      await pullMaster()
+    } catch (e) {
+      err = e
+    }
+    expect(err && err.code).toBe(Errors.CheckoutConflictError.code)
+    expect(await fs.read(`${dir}/a.txt`, 'utf8')).toBe('mine\n')
   })
   it('pull fast-forward only', async () => {
     // Setup
