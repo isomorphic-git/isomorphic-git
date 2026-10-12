@@ -72,6 +72,8 @@ export async function _commit({
   // Determine ref and the commit pointed to by ref, and if it is the initial commit
   let initialCommit = false
   let detachedHead = false
+  // Whether it commits the index to the current branch, as `git commit` does
+  let commitsIndex = !tree
   if (!ref) {
     const headContent = await fs.read(`${gitdir}/HEAD`, { encoding: 'utf8' })
     detachedHead = !headContent.startsWith('ref:')
@@ -81,6 +83,9 @@ export async function _commit({
       ref: 'HEAD',
       depth: 2,
     })
+  } else if (commitsIndex) {
+    const headContent = await fs.read(`${gitdir}/HEAD`, { encoding: 'utf8' })
+    commitsIndex = (headContent || '').trim() === `ref: ${ref}`
   }
 
   let refOid, refCommit
@@ -219,6 +224,19 @@ export async function _commit({
           ref: detachedHead ? 'HEAD' : ref,
           value: oid,
         })
+        // A cherry-pick, revert or squash merge that waited for this commit is
+        // over: forget it, as `git commit` does (it ignores errors there too).
+        // Not after a commit of another tree or to another branch: its result
+        // may still be waiting in the index.
+        if (commitsIndex) {
+          for (const file of [
+            'CHERRY_PICK_HEAD',
+            'REVERT_HEAD',
+            'SQUASH_MSG',
+          ]) {
+            await fs.rm(`${gitdir}/${file}`).catch(() => {})
+          }
+        }
       }
       return oid
     }

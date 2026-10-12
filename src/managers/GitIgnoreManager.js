@@ -17,9 +17,18 @@ export class GitIgnoreManager {
    * @param {string} args.dir - The working directory.
    * @param {string} [args.gitdir=join(dir, '.git')] - [required] The [git directory](dir-vs-gitdir.md) path
    * @param {string} args.filepath - The path of the file to check.
+   * @param {boolean} [args.ignorecase=true] - Whether patterns match in any case.
+   * @param {boolean} [args.followSymlinks=true] - Whether a `.gitignore` that is a symlink is read (git does not follow one).
    * @returns {Promise<boolean>} - `true` if the file is ignored, `false` otherwise.
    */
-  static async isIgnored({ fs, dir, gitdir = join(dir, '.git'), filepath }) {
+  static async isIgnored({
+    fs,
+    dir,
+    gitdir = join(dir, '.git'),
+    filepath,
+    ignorecase = true,
+    followSymlinks = true,
+  }) {
     // ALWAYS ignore ".git" folders.
     if (basename(filepath) === '.git') return true
     // '.' is not a valid gitignore entry, so '.' is never ignored
@@ -48,8 +57,10 @@ export class GitIgnoreManager {
     }
     let ignoredStatus = false
     for (const [index, p] of pairs.entries()) {
-      const file = await fs.read(p.gitignore, 'utf8')
-      const ign = ignore()
+      const link =
+        !followSymlinks && (await fs.lstat(p.gitignore))?.isSymbolicLink()
+      const file = link ? '' : await fs.read(p.gitignore, 'utf8')
+      const ign = ignore({ ignorecase })
       // The patterns in .git/info/exclude are relative to the working directory,
       // so only the first pair, which holds the full filepath, can use them.
       if (index === 0) ign.add(excludes)
