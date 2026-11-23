@@ -45,9 +45,9 @@ const schema = {
 // subsection is optional
 // subsection is specified after section and one or more spaces or tabs
 // subsection is specified between double quotes, where \ escapes the next character
-// a comment can follow the section header
+// a comment, or a variable, can follow the section header on the same line
 const SECTION_LINE_REGEX =
-  /^\[([A-Za-z0-9-.]+)(?:[ \t]+"((?:[^"\\]|\\.)*)")?\][ \t]*(?:[#;].*)?$/
+  /^\[([A-Za-z0-9-.]+)(?:[ \t]+"((?:[^"\\]|\\.)*)")?\][ \t]*(.*)$/
 const SECTION_REGEX = /^[A-Za-z0-9-.]+$/
 
 // variable lines contain a name, and equal sign and then a value
@@ -62,9 +62,20 @@ const VARIABLE_NAME_REGEX = /^[A-Za-z][A-Za-z0-9-]*$/
 const extractSectionLine = line => {
   const matches = SECTION_LINE_REGEX.exec(line)
   if (matches != null) {
-    const [section, subsection] = matches.slice(1)
+    const [section, subsection, rest] = matches.slice(1)
+    let variable = null
+    if (rest !== '' && !/^[#;]/.test(rest)) {
+      // Like canonical git, read a variable that follows the header
+      variable = extractVariableLine(rest)
+      if (variable == null) return null
+    }
     // Like canonical git, drop the backslash of an escaped character
-    return [section, subsection && subsection.replace(/\\(.)/g, '$1')]
+    return [
+      section,
+      subsection && subsection.replace(/\\(.)/g, '$1'),
+      variable,
+      line.slice(0, line.length - rest.length).trimEnd(),
+    ]
   }
   return null
 }
@@ -73,9 +84,55 @@ const extractVariableLine = line => {
   const matches = VARIABLE_LINE_REGEX.exec(line)
   if (matches != null) {
     const [name, rawValue = 'true'] = matches.slice(1)
-    return [name, parseValue(rawValue)]
+    return [name, parseValue(rawValue), continuesOnNextLine(rawValue)]
   }
   return null
+}
+
+// Like canonical git, a value that ends with a backslash, outside of quotes and
+// of a comment, goes on on the next line.
+const continuesOnNextLine = rawValue => {
+  let inQuotes = false
+  for (let i = 0; i < rawValue.length; i++) {
+    const c = rawValue[i]
+    if (!inQuotes && (c === '#' || c === ';')) return false
+    if (c === '\\') {
+      if (i === rawValue.length - 1) return true
+      i++
+    } else if (c === '"') {
+      inQuotes = !inQuotes
+    }
+  }
+  return false
+}
+
+// Like canonical git, drop a backslash that ends a value, and the newline after
+// it: the value goes on on the next line, whatever that line looks like. Each
+// group of lines is read as one, and keeps its lines to be written back as is.
+const joinContinuedLines = lines => {
+  const joined = []
+  let continues = false
+  for (const line of lines) {
+    const last = joined[joined.length - 1]
+    if (continues) {
+      last.lines.push(line)
+      last.text = last.text.trimEnd().slice(0, -1) + line
+    } else {
+      joined.push({ lines: [line], text: line })
+    }
+    continues = endsWithContinuation(joined[joined.length - 1].text.trim())
+  }
+  return joined
+}
+
+// Whether the variable of a line, after a section header or not, has a value
+// that ends with a backslash.
+const endsWithContinuation = line => {
+  const extractedSection = extractSectionLine(line)
+  const variable = extractedSection
+    ? extractedSection[2]
+    : extractVariableLine(line)
+  return variable != null && variable[2]
 }
 
 const ESCAPED_CHARS = new Map([
@@ -169,26 +226,61 @@ export class GitConfig {
     let section = null
     let subsection = null
     this.parsedConfig = text
-      ? text.split('\n').map(line => {
-          let name = null
-          let value = null
+      ? joinContinuedLines(text.split('\n')).flatMap(
+          ({ lines, text: joined }) => {
+            let name = null
+            let value = null
 
-          const trimmedLine = line.trim()
-          const extractedSection = extractSectionLine(trimmedLine)
-          const isSection = extractedSection != null
-          if (isSection) {
-            ;[section, subsection] = extractedSection
-          } else {
-            const extractedVariable = extractVariableLine(trimmedLine)
-            const isVariable = extractedVariable != null
-            if (isVariable) {
-              ;[name, value] = extractedVariable
+            const line = lines.join('\n')
+            const trimmedLine = joined.trim()
+            const extractedSection = extractSectionLine(trimmedLine)
+            const isSection = extractedSection != null
+            if (isSection) {
+              let variable, header
+              ;[section, subsection, variable, header] = extractedSection
+              if (variable != null) {
+                // A header and a variable on one line are two records, each with
+                // a line of its own, so the variable can be changed or removed.
+                // Each keeps the line's carriage return, of a file of CRLF lines.
+                ;[name, value] = variable
+                const eol = lines[0].endsWith('\r') ? '\r' : ''
+                return [
+                  {
+                    line: `${header}${eol}`,
+                    isSection,
+                    section,
+                    subsection,
+                    name: null,
+                    value: null,
+                    path: getPath(section, subsection, null),
+                  },
+                  {
+                    // The lines that continue its value are kept as they are.
+                    line: [
+                      `\t${lines[0].trim().slice(header.length).trim()}${eol}`,
+                      ...lines.slice(1),
+                    ].join('\n'),
+                    isSection: false,
+                    section,
+                    subsection,
+                    name,
+                    value,
+                    path: getPath(section, subsection, name),
+                  },
+                ]
+              }
+            } else {
+              const extractedVariable = extractVariableLine(trimmedLine)
+              const isVariable = extractedVariable != null
+              if (isVariable) {
+                ;[name, value] = extractedVariable
+              }
             }
-          }
 
-          const path = getPath(section, subsection, name)
-          return { line, isSection, section, subsection, name, value, path }
-        })
+            const path = getPath(section, subsection, name)
+            return { line, isSection, section, subsection, name, value, path }
+          }
+        )
       : []
   }
 
