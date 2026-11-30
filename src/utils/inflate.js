@@ -8,10 +8,6 @@ import { nativeInflate } from './nativeInflate.js'
 
 let supportsDecompressionStream = false
 
-/**
- * @param {Uint8Array|Buffer} buffer
- * @param {number} [maxSize] When set, stop once output exceeds this many bytes.
- */
 export async function inflate(buffer, maxSize) {
   if (supportsDecompressionStream === null) {
     supportsDecompressionStream = testDecompressionStream()
