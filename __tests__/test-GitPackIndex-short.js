@@ -1,5 +1,5 @@
 /* eslint-env node, browser, jasmine */
-import { GitPackIndex } from '../src/models/GitPackIndex.js'
+import { GitPackIndex } from 'isomorphic-git/internal-apis'
 
 // IDX v2: magic, version, 256 fanout words, then hashes, CRCs, offsets, and
 // the pack checksum. `count` is the last fanout word.
