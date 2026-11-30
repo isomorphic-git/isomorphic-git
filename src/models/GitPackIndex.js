@@ -409,7 +409,7 @@ export class GitPackIndex {
     }
     // Handle undeltified objects
     const buffer = raw.slice(reader.tell())
-    object = Buffer.from(await inflate(buffer))
+    object = Buffer.from(await inflate(buffer, length))
     // Assert that the object length is as expected.
     if (object.byteLength !== length) {
       throw new InternalError(
