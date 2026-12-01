@@ -288,11 +288,11 @@ export async function applyTreeChanges({
               gitdir,
               oid: op.oid,
             })
-            // writeWorkingTreeEntry checks the leading path and, using lstat,
-            // removes an existing symlink at the destination rather than
-            // writing through it. fs.exists follows symlinks, so a destination
-            // that is itself a symlink to a missing file would otherwise be
-            // written through, escaping the working tree.
+            // writeWorkingTreeEntry checks the leading path and replaces the
+            // destination instead of updating it. It uses lstat, so a
+            // destination that is itself a symlink is removed rather than
+            // written through; fs.exists follows symlinks, so a symlink to a
+            // missing file would otherwise escape the working tree.
             await writeWorkingTreeEntry({
               fs,
               dir,

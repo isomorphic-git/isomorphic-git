@@ -27,11 +27,13 @@ export async function writeWorkingTreeEntry({
   await assertNoSymlinkInLeadingPath(fs, dir, filepath)
   const path = `${dir}/${filepath}`
   const symlink = mode === 0o120000
-  // lstat does not follow the final component, so an existing symlink is
-  // removed rather than written through. Removing it first also lets `mode`
-  // take effect, which only happens when the file is created.
+  // The entry is replaced, not updated in place. lstat does not follow the
+  // final component, so an existing symlink is removed rather than written
+  // through. Removing a regular file matters too: `mode` only takes effect
+  // when the file is created, and an in-place write would reach every other
+  // hard link to the same inode, including one outside the working tree.
   const stats = await fs.lstat(path)
-  if (stats && (symlink || stats.isSymbolicLink())) {
+  if (stats && !stats.isDirectory()) {
     await fs.rm(path)
   }
   if (symlink) {
