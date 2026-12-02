@@ -147,6 +147,33 @@ describe('checkout staged edits', () => {
     expect(await fs.read(`${dir}/added.txt`, 'utf8')).toBe('local')
   })
 
+  it('refuses the incoming commit before a fast-forward moves the branch', async () => {
+    const { fs, dir } = await twoCommits()
+    await checkout({ fs, dir, ref: 'other' })
+    await write(fs, dir, 'moved.txt', 'local')
+    await add({ fs, dir, filepath: 'moved.txt' })
+    const head = await resolveRef({ fs, dir, ref: 'HEAD' })
+
+    let error = null
+    try {
+      await checkout({
+        fs,
+        dir,
+        ref: 'master',
+        baseline: head,
+        dryRun: true,
+        noUpdateHead: true,
+      })
+    } catch (e) {
+      error = e
+    }
+
+    expect(error).toBeInstanceOf(Errors.CheckoutConflictError)
+    expect(error.data.filepaths).toEqual(['moved.txt'])
+    expect(await resolveRef({ fs, dir, ref: 'HEAD' })).toBe(head)
+    expect(await fs.read(`${dir}/moved.txt`, 'utf8')).toBe('local')
+  })
+
   it('force replaces a staged edit with the other branch', async () => {
     const { fs, dir } = await twoCommits()
     await write(fs, dir, 'same.txt', 'staged')
