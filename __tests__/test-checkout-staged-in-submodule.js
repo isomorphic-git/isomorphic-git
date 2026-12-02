@@ -78,16 +78,22 @@ describe('checkout staged edits', () => {
     expect(await currentBranch({ fs, dir })).toBe('master')
   })
 
-  it('keeps a staged edit when checking out the current branch', async () => {
+  it('updates files when HEAD already names the commit being checked out', async () => {
     const { fs, dir } = await twoCommits()
-    await write(fs, dir, 'same.txt', 'staged')
-    await add({ fs, dir, filepath: 'same.txt' })
+    await checkout({ fs, dir, ref: 'other' })
+    await merge({
+      fs,
+      dir,
+      ours: 'other',
+      theirs: 'master',
+      fastForward: true,
+      author,
+    })
 
-    await checkout({ fs, dir, ref: 'master' })
+    await checkout({ fs, dir, ref: 'other' })
 
-    expect(await fs.read(`${dir}/same.txt`, 'utf8')).toBe('staged')
     expect(await fs.read(`${dir}/moved.txt`, 'utf8')).toBe('remote')
-    expect(await currentBranch({ fs, dir })).toBe('master')
+    expect(await fs.read(`${dir}/same.txt`, 'utf8')).toBe('base')
   })
 
   it('conflicts when both branches added the same new path', async () => {

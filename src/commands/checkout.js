@@ -36,7 +36,7 @@ import { worthWalking } from '../utils/worthWalking.js'
  * @param {boolean} [args.force]
  * @param {boolean} [args.track]
  * @param {boolean} [args.restoreFromIndex]
- * @param {string} [args.baseline] - Commit staged changes are compared against. Defaults to HEAD. Ignored for a path checkout.
+ * @param {string} [args.baseline] - Commit staged changes are compared against. Defaults to HEAD. Ignored for a path checkout, and when it is the same commit as the checkout target.
  * @param {boolean} [args.nonBlocking]
  * @param {number} [args.batchSize]
  *
@@ -121,16 +121,23 @@ export async function _checkout({
   if (!noCheckout) {
     let ops
     // First pass - just analyze files (not directories) and figure out what needs to be done
-    let baselineRef = baseline
+    let baselineRef
     const limitToPaths = filepaths && filepaths.length > 0
-    if (!restoreFromIndex && !limitToPaths && !baselineRef) {
+    if (!restoreFromIndex && !limitToPaths) {
       try {
-        baselineRef = await GitRefManager.resolve({ fs, gitdir, ref: 'HEAD' })
+        const baselineOid = await GitRefManager.resolve({
+          fs,
+          gitdir,
+          ref: baseline || 'HEAD',
+        })
+        // A fast-forward merge moves the branch before checkout. HEAD is then
+        // already the target, and using it as the baseline would skip every
+        // file update. Pull passes the commit from before that move.
+        if (baselineOid !== oid) baselineRef = baselineOid
       } catch (err) {
-        if (!(err instanceof NotFoundError)) throw err
+        if (baseline || !(err instanceof NotFoundError)) throw err
       }
     }
-    if (restoreFromIndex || limitToPaths) baselineRef = undefined
     try {
       ops = await analyze({
         fs,

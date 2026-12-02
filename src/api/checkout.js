@@ -25,7 +25,7 @@ import { join } from '../utils/join.js'
  * @param {boolean} [args.noUpdateHead] - If true, will update the working directory but won't update HEAD. Defaults to `false` when `ref` is provided, and `true` if `ref` is not provided.
  * @param {boolean} [args.dryRun = false] - If true, simulates a checkout so you can test whether it would succeed.
  * @param {boolean} [args.force = false] - If true, conflicts will be ignored and files will be overwritten regardless of local changes.
- * @param {string} [args.baseline] - Commit staged changes are compared against. Defaults to HEAD. `git pull` passes the commit from before the merge. Ignored when `filepaths` is set.
+ * @param {string} [args.baseline] - Commit staged changes are compared against. Defaults to HEAD. `git pull` passes the commit from before the merge. Ignored when `filepaths` is set, and when it is the same commit as the checkout target.
  * @param {boolean} [args.track = true] - If false, will not set the remote branch tracking information. Defaults to true.
  * @param {object} [args.cache] - a [cache](cache.md) object
  * @param {boolean} [args.nonBlocking = false] - If true, will use non-blocking file system operations to allow for better performance in certain environments (For example, in Browsers)
