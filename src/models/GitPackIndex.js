@@ -132,6 +132,16 @@ export class GitPackIndex {
     reader.seek(reader.tell() + 4 * 255)
     // Get hashes
     const size = reader.readUInt32BE()
+    // slice() past the end of the buffer returns an empty value and still
+    // advances, so a count larger than the bytes left would loop until
+    // memory is gone. Each object is a 20 byte hash, a 4 byte CRC, and a
+    // 4 byte offset, and the table is followed by the 20 byte pack checksum.
+    const need = size * 28 + 20
+    if (need > idx.byteLength - reader.tell()) {
+      throw new InternalError(
+        `Pack index says it contains ${size} objects but the file is too short to hold them.`
+      )
+    }
     const hashes = []
     for (let i = 0; i < size; i++) {
       const hash = reader.slice(20).toString('hex')
