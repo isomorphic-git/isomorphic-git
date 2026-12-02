@@ -282,6 +282,10 @@ export class GitPackIndex {
           continue
         }
       }
+      // Keep the first copy of an object that the pack holds twice. A later copy
+      // can be a ref-delta whose base is that same object, and reading it
+      // through the index would then never end.
+      if (offsets.has(o.oid)) continue
       hashes.push(o.oid)
       offsets.set(o.oid, offset)
       crcs[o.oid] = o.crc
@@ -401,6 +405,12 @@ export class GitPackIndex {
     if (type === 'ofs_delta') {
       const offset = decodeVarInt(reader)
       const baseOffset = start - offset
+      // The base must come before the delta, or the read never ends. Same check as native git.
+      if (baseOffset <= 0 || baseOffset >= start) {
+        throw new InternalError(
+          `Packfile object at offset ${start}: delta base offset is out of bound`
+        )
+      }
       ;({ object: base, type } = await this.readSlice({ start: baseOffset }))
     }
     if (type === 'ref_delta') {
