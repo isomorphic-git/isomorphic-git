@@ -10,6 +10,7 @@ import { CommitNotFetchedError } from '../errors/CommitNotFetchedError.js'
 import { InternalError } from '../errors/InternalError.js'
 import { MultipleGitError } from '../errors/MultipleGitError.js'
 import { NotFoundError } from '../errors/NotFoundError.js'
+import { ObjectTypeError } from '../errors/ObjectTypeError.js'
 import { GitConfigManager } from '../managers/GitConfigManager.js'
 import { GitIndexManager } from '../managers/GitIndexManager.js'
 import { GitRefManager } from '../managers/GitRefManager.js'
@@ -130,10 +131,26 @@ export async function _checkout({
           gitdir,
           ref: baseline || 'HEAD',
         })
+        const baselineCommit = (
+          await resolveCommit({ fs, cache, gitdir, oid: baselineOid })
+        ).oid
+        let targetCommit = oid
+        if (noUpdateHead) {
+          try {
+            targetCommit = (await resolveCommit({ fs, cache, gitdir, oid })).oid
+          } catch (err) {
+            if (err instanceof NotFoundError) throw err
+            if (!(err instanceof ObjectTypeError)) throw err
+            targetCommit = undefined
+          }
+        }
         // A fast-forward merge moves the branch before checkout. HEAD is then
         // already the target, and using it as the baseline would skip every
         // file update. Pull passes the commit from before that move.
-        if (baselineOid !== oid) baselineRef = baselineOid
+        // An annotated tag's object id is not that commit, so peel both sides.
+        if (targetCommit && baselineCommit !== targetCommit) {
+          baselineRef = baselineCommit
+        }
       } catch (err) {
         if (baseline || !(err instanceof NotFoundError)) throw err
       }

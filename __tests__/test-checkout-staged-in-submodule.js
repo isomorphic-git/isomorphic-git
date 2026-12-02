@@ -3,6 +3,7 @@
 import {
   Errors,
   add,
+  annotatedTag,
   branch,
   checkout,
   commit,
@@ -76,6 +77,30 @@ describe('checkout staged edits', () => {
     expect(error.data.filepaths).toEqual(['moved.txt'])
     expect(await fs.read(`${dir}/moved.txt`, 'utf8')).toBe('local')
     expect(await currentBranch({ fs, dir })).toBe('master')
+  })
+
+  it('peels an annotated tag baseline that points at the checkout target', async () => {
+    const { fs, dir } = await twoCommits()
+    await checkout({ fs, dir, ref: 'other' })
+    await merge({
+      fs,
+      dir,
+      ours: 'other',
+      theirs: 'master',
+      fastForward: true,
+      author,
+    })
+    await annotatedTag({
+      fs,
+      dir,
+      ref: 'target-tag',
+      message: 'target',
+      tagger: author,
+    })
+
+    await checkout({ fs, dir, ref: 'other', baseline: 'target-tag' })
+
+    expect(await fs.read(`${dir}/moved.txt`, 'utf8')).toBe('remote')
   })
 
   it('updates files when HEAD already names the commit being checked out', async () => {
