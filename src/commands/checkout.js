@@ -36,6 +36,7 @@ import { worthWalking } from '../utils/worthWalking.js'
  * @param {boolean} [args.force]
  * @param {boolean} [args.track]
  * @param {boolean} [args.restoreFromIndex]
+ * @param {string} [args.baseline] - Commit staged changes are compared against. Defaults to HEAD. Ignored for a path checkout.
  * @param {boolean} [args.nonBlocking]
  * @param {number} [args.batchSize]
  *
@@ -58,6 +59,7 @@ export async function _checkout({
   force,
   track = true,
   restoreFromIndex = false,
+  baseline,
   nonBlocking = false,
   batchSize = 100,
 }) {
@@ -119,6 +121,16 @@ export async function _checkout({
   if (!noCheckout) {
     let ops
     // First pass - just analyze files (not directories) and figure out what needs to be done
+    let baselineRef = baseline
+    const limitToPaths = filepaths && filepaths.length > 0
+    if (!restoreFromIndex && !limitToPaths && !baselineRef) {
+      try {
+        baselineRef = await GitRefManager.resolve({ fs, gitdir, ref: 'HEAD' })
+      } catch (err) {
+        if (!(err instanceof NotFoundError)) throw err
+      }
+    }
+    if (restoreFromIndex || limitToPaths) baselineRef = undefined
     try {
       ops = await analyze({
         fs,
@@ -130,6 +142,7 @@ export async function _checkout({
         force,
         filepaths,
         restoreFromIndex,
+        baseline: baselineRef,
       })
     } catch (err) {
       // Throw a more helpful error message for this common mistake.
@@ -414,6 +427,14 @@ export async function _checkout({
   }
 }
 
+async function sameBlob(a, b) {
+  if (!a || !b) return false
+  if ((await a.type()) !== 'blob' || (await b.type()) !== 'blob') return false
+  return (
+    (await a.oid()) === (await b.oid()) && (await a.mode()) === (await b.mode())
+  )
+}
+
 async function analyze({
   fs,
   cache,
@@ -424,15 +445,18 @@ async function analyze({
   force,
   filepaths,
   restoreFromIndex,
+  baseline,
 }) {
   let count = 0
+  const trees = [restoreFromIndex ? STAGE() : TREE({ ref }), WORKDIR(), STAGE()]
+  if (baseline) trees.push(TREE({ ref: baseline }))
   return _walk({
     fs,
     cache,
     dir,
     gitdir,
-    trees: [restoreFromIndex ? STAGE() : TREE({ ref }), WORKDIR(), STAGE()],
-    map: async function (fullpath, [commit, workdir, stage]) {
+    trees,
+    map: async function (fullpath, [commit, workdir, stage, baseEntry]) {
       if (fullpath === '.') return
       // match against base paths
       if (filepaths && !filepaths.some(base => worthWalking(fullpath, base))) {
@@ -645,6 +669,24 @@ async function analyze({
                   await commit.mode(),
                   (await commit.mode()) !== (await stage.mode()),
                 ]
+              }
+              // `baseEntry` is the blob from HEAD, or from the commit pull
+              // saved before the merge moved the branch. The target commit
+              // alone cannot tell a staged edit from a fast-forward.
+              if (
+                baseline &&
+                !force &&
+                workdir &&
+                (await workdir.type()) === 'blob' &&
+                (await workdir.oid()) === (await stage.oid()) &&
+                (await workdir.mode()) === (await stage.mode())
+              ) {
+                const stageIsBase = await sameBlob(stage, baseEntry)
+                const commitIsBase = await sameBlob(commit, baseEntry)
+                if (!stageIsBase && commitIsBase) return
+                if (!stageIsBase && !commitIsBase) {
+                  return ['conflict', fullpath]
+                }
               }
               // Has file mode changed?
               if ((await commit.mode()) !== (await stage.mode())) {

@@ -5,6 +5,7 @@ import { _currentBranch } from '../commands/currentBranch.js'
 import { _fetch } from '../commands/fetch.js'
 import { _merge } from '../commands/merge.js'
 import { MissingParameterError } from '../errors/MissingParameterError.js'
+import { GitRefManager } from '../managers/GitRefManager.js'
 
 /**
  * @param {object} args
@@ -102,6 +103,9 @@ export async function _pull({
       pruneTags,
     })
     // Merge the remote tracking branch into the local one.
+    // Remember the commit before merge moves the branch. Checkout would
+    // otherwise treat that new commit as the base and skip every update.
+    const baseline = await GitRefManager.resolve({ fs, gitdir, ref })
     await _merge({
       fs,
       cache,
@@ -126,6 +130,7 @@ export async function _pull({
       ref,
       remote,
       noCheckout: false,
+      baseline,
     })
   } catch (err) {
     err.caller = 'git.pull'
