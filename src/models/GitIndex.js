@@ -218,6 +218,16 @@ export class GitIndex {
     const bfilepath = Buffer.from(filepath)
     // Keep the skip-worktree bit of a path outside the sparse checkout.
     // Intent-to-add is cleared, since the path is now staged.
+    const conflicts = []
+    for (const key of this._entries.keys()) {
+      if (key === filepath) continue
+      if (filepath.startsWith(key + '/') || key.startsWith(filepath + '/')) {
+        conflicts.push(key)
+      }
+    }
+    for (const key of conflicts) {
+      this._entries.delete(key)
+    }
     const existing = stage === 0 ? this._entries.get(filepath) : undefined
     const entry = {
       ctimeSeconds: stats.ctimeSeconds,
