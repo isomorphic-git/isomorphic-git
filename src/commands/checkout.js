@@ -313,13 +313,13 @@ export async function _checkout({
               method === 'update' ||
               method === 'mkdir-index'
           )
-          const settled = []
+          let settled = []
           // Symlinks are written after every other entry: on a case-insensitive
           // filesystem a symlink `X` and a file `x` are one path, so creating `X`
           // while `x` is being written would redirect that write.
           for (const symlinks of [false, true]) {
-            settled.push(
-              ...(await Promise.allSettled(
+            settled = settled.concat(
+              await Promise.allSettled(
                 writes
                   .filter(([, , , mode]) => (mode === 0o120000) === symlinks)
                   .map(async function ([method, fullpath, oid, mode, chmod]) {
@@ -386,7 +386,7 @@ export async function _checkout({
                       })
                     }
                   })
-              ))
+              )
             )
           }
           const rejections = []
