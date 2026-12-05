@@ -1080,6 +1080,17 @@
         "code",
         "test"
       ]
+    },
+    {
+      "login": "luantaraschi",
+      "name": "Luan Taraschi",
+      "avatar_url": "https://avatars.githubusercontent.com/u/130802253?v=4",
+      "profile": "https://github.com/luantaraschi",
+      "contributions": [
+        "code",
+        "review",
+        "maintenance"
+      ]
     }
   ],
   "commitConvention": "angular"

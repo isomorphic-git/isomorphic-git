@@ -26,7 +26,7 @@ The project includes type definitions so you can enjoy static type-checking and 
 The original author of the project ([Billie Hilton](https://github.com/billiegoose)) left the project, but the project is still maintained by two volunteers:
 
 * [@jcubic](https://github.com/jcubic) (most active)
-* [@mojavelinux](https://github.com/mojavelinux)
+* [@luantaraschi](https://github.com/luantaraschi)
 
 But they don't write much code, mainly do code review and try to answer to issues and on Gitter, they just don't want the project to die. So you can say that this project is community driven (as jcubic always reply to issues). Which means that if you want a feature to be implemented you need to do this yourself or find someone that is willing to write the code for you. The project have some money on [OpenCollective](https://opencollective.com/isomorphic-git) and we can spend it on some development, if you find someone that is willing to code in exchange to some bucks (it may be you), but we don't have a lot so don't expect to have full sallary.
 
@@ -471,6 +471,7 @@ Thanks goes to these wonderful people ([emoji key](https://github.com/kentcdodds
   <tr>
     <td align="center"><a href="https://github.com/bardbess"><img src="https://avatars.githubusercontent.com/u/603684?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Bardoe Bess</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=bardbess" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=bardbess" title="Tests">⚠️</a></td>
     <td align="center"><a href="https://linkedin.com/in/sebastien-tardif"><img src="https://avatars.githubusercontent.com/u/1413412?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Sebastien Tardif</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=SebTardif" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=SebTardif" title="Tests">⚠️</a></td>
+    <td align="center"><a href="https://github.com/luantaraschi"><img src="https://avatars.githubusercontent.com/u/130802253?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Luan Taraschi</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=luantaraschi" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/pulls?q=is%3Apr+reviewed-by%3Aluantaraschi" title="Reviewed Pull Requests">👀</a> <a href="#maintenance-luantaraschi" title="Maintenance">🚧</a></td>
   </tr>
 </table>
 
