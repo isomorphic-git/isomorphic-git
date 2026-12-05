@@ -199,6 +199,23 @@ export class GitIndex {
     }
   }
 
+  // A real index cannot hold a file and a directory at the same path.
+  // Callers that stage from the worktree use this. Direct inserts used
+  // to compare path order keep both entries.
+  removeConflictingPaths(filepath) {
+    const conflicts = []
+    for (const key of this._entries.keys()) {
+      if (key === filepath) continue
+      if (filepath.startsWith(key + '/') || key.startsWith(filepath + '/')) {
+        conflicts.push(key)
+      }
+    }
+    for (const key of conflicts) {
+      this._entries.delete(key)
+    }
+    if (conflicts.length > 0) this._dirty = true
+  }
+
   insert({ filepath, stats, oid, stage = 0 }) {
     if (!stats) {
       stats = {

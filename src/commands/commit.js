@@ -2,6 +2,7 @@
 import '../typedefs.js'
 
 import { EmptyCommitError } from '../errors/EmptyCommitError.js'
+import { InvalidFilepathError } from '../errors/InvalidFilepathError.js'
 import { MissingNameError } from '../errors/MissingNameError.js'
 import { MissingParameterError } from '../errors/MissingParameterError.js'
 import { NoCommitError } from '../errors/NoCommitError.js'
@@ -135,9 +136,14 @@ export async function _commit({
     { fs, gitdir, cache, allowUnmerged: false },
     async function (index) {
       // Entries added with `git add --intent-to-add` are not part of the tree
-      const inodes = flatFileListToDirectoryStructure(
-        index.entries.filter(entry => !entry.flags.intentToAdd)
-      )
+      const entries = index.entries.filter(entry => !entry.flags.intentToAdd)
+      const paths = entries.map(entry => entry.path).sort()
+      for (let i = 1; i < paths.length; i++) {
+        if (paths[i].startsWith(paths[i - 1] + '/')) {
+          throw new InvalidFilepathError('file-directory')
+        }
+      }
+      const inodes = flatFileListToDirectoryStructure(entries)
       const inode = inodes.get('.')
       if (!tree) {
         tree = await constructTree({ fs, gitdir, inode, dryRun })
