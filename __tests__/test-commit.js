@@ -42,6 +42,9 @@ describe('commit', () => {
     }
     expect(error).not.toBeNull()
     expect(error.code).toBe(Errors.UnmergedPathsError.code)
+    expect(error.message).toContain(
+      `unmerged files: ${error.data.filepaths.join(', ')}.`
+    )
   })
   it('commit', async () => {
     // Setup
