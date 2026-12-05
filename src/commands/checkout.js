@@ -183,11 +183,14 @@ export async function _checkout({
         await Promise.all(
           ops
             .filter(
-              ([method]) => method === 'delete' || method === 'delete-index'
+              ([method]) =>
+                method === 'delete' ||
+                method === 'delete-index' ||
+                method === 'update-blob-to-tree'
             )
             .map(async function ([method, fullpath]) {
               const filepath = `${dir}/${fullpath}`
-              if (method === 'delete') {
+              if (method === 'delete' || method === 'update-blob-to-tree') {
                 await fs.rm(filepath)
               }
               index.delete({ filepath: fullpath })
@@ -208,10 +211,20 @@ export async function _checkout({
       { fs, gitdir, cache },
       async function (index) {
         for (const [method, fullpath] of ops) {
-          if (method === 'rmdir' || method === 'rmdir-index') {
+          if (
+            method === 'rmdir' ||
+            method === 'rmdir-index' ||
+            method === 'update-dir-to-blob'
+          ) {
             const filepath = `${dir}/${fullpath}`
             try {
-              if (method === 'rmdir') {
+              if (method === 'update-dir-to-blob') {
+                // The directory is replaced by a blob, so it has to be
+                // removed completely, nested directories first. A plain
+                // fs.rmdir fails with ENOTEMPTY when nested directories
+                // remain.
+                await removeDirectory(fs, filepath)
+              } else {
                 await fs.rmdir(filepath)
               }
               index.delete({ filepath: fullpath })
@@ -223,6 +236,11 @@ export async function _checkout({
                 })
               }
             } catch (e) {
+              if (method === 'update-dir-to-blob') {
+                // A failed removal must stop the checkout: continuing would
+                // modify other paths before the blob write fails.
+                throw e
+              }
               if (e.code === 'ENOTEMPTY') {
                 console.log(
                   `Did not delete ${fullpath} because directory is not empty`
@@ -238,7 +256,12 @@ export async function _checkout({
 
     await Promise.all(
       ops
-        .filter(([method]) => method === 'mkdir' || method === 'mkdir-index')
+        .filter(
+          ([method]) =>
+            method === 'mkdir' ||
+            method === 'mkdir-index' ||
+            method === 'update-blob-to-tree'
+        )
         .map(async function ([_, fullpath]) {
           const filepath = `${dir}/${fullpath}`
           await assertNoSymlinkInLeadingPath(fs, dir, fullpath)
@@ -260,7 +283,8 @@ export async function _checkout({
           method === 'create' ||
           method === 'create-index' ||
           method === 'update' ||
-          method === 'mkdir-index'
+          method === 'mkdir-index' ||
+          method === 'update-dir-to-blob'
       )
 
       const updateWorkingDirResults = await batchAllSettled(
@@ -306,7 +330,8 @@ export async function _checkout({
                   method === 'create' ||
                   method === 'create-index' ||
                   method === 'update' ||
-                  method === 'mkdir-index'
+                  method === 'mkdir-index' ||
+                  method === 'update-dir-to-blob'
               )
               .map(async function ([method, fullpath, oid, mode, chmod]) {
                 const filepath = `${dir}/${fullpath}`
@@ -426,7 +451,7 @@ async function analyze({
   restoreFromIndex,
 }) {
   let count = 0
-  return _walk({
+  const ops = await _walk({
     fs,
     cache,
     dir,
@@ -464,7 +489,9 @@ async function analyze({
           ) {
             return ['delete', fullpath]
           }
-          return
+          // Marker to detect untracked children in `reduce`. Filtered out
+          // before the ops are returned.
+          return ['untracked', fullpath]
         // New entries
         case '010': {
           switch (await commit.type()) {
@@ -671,9 +698,23 @@ async function analyze({
               }
             }
             case 'tree-blob': {
-              return ['update-dir-to-blob', fullpath, await commit.oid()]
+              return [
+                'update-dir-to-blob',
+                fullpath,
+                await commit.oid(),
+                await commit.mode(),
+              ]
             }
             case 'blob-tree': {
+              // A file replaced by a directory discards workdir modifications,
+              // so protect local changes like the blob-blob case does.
+              if (
+                workdir &&
+                !force &&
+                (await workdir.oid()) !== (await stage.oid())
+              ) {
+                return ['conflict', fullpath]
+              }
               return ['update-blob-to-tree', fullpath]
             }
             case 'commit-commit': {
@@ -699,7 +740,20 @@ async function analyze({
       children = flat(children)
       if (!parent) {
         return children
-      } else if (parent && parent[0] === 'rmdir') {
+      } else if (
+        parent &&
+        (parent[0] === 'rmdir' || parent[0] === 'update-dir-to-blob')
+      ) {
+        // Replacing a tracked directory with a file would delete untracked
+        // children, so report a conflict unless the checkout is forced.
+        if (
+          parent[0] === 'update-dir-to-blob' &&
+          !force &&
+          children.some(([method]) => method === 'untracked')
+        ) {
+          children.push(['conflict', parent[1]])
+          return children
+        }
         children.push(parent)
         return children
       } else {
@@ -708,6 +762,28 @@ async function analyze({
       }
     },
   })
+  // Internal markers are not operations.
+  return ops.filter(([method]) => method !== 'untracked')
+}
+
+/**
+ * Remove a directory and everything inside it, deepest directories first.
+ *
+ * @param {import('../models/FileSystem.js').FileSystem} fs
+ * @param {string} dir - absolute path of the directory to remove
+ */
+async function removeDirectory(fs, dir) {
+  const entries = await fs.readdir(dir)
+  for (const entry of entries) {
+    const fullpath = `${dir}/${entry}`
+    const stats = await fs.lstat(fullpath)
+    if (stats.isDirectory()) {
+      await removeDirectory(fs, fullpath)
+    } else {
+      await fs.rm(fullpath)
+    }
+  }
+  await fs.rmdir(dir)
 }
 
 async function updateIndex({ index, fullpath, stats, oid }) {
