@@ -3,8 +3,12 @@
 import { _checkout } from '../commands/checkout.js'
 import { _currentBranch } from '../commands/currentBranch.js'
 import { _fetch } from '../commands/fetch.js'
+import { _findMergeBase } from '../commands/findMergeBase.js'
 import { _merge } from '../commands/merge.js'
+import { CheckoutConflictError } from '../errors/CheckoutConflictError.js'
 import { MissingParameterError } from '../errors/MissingParameterError.js'
+import { GitRefManager } from '../managers/GitRefManager.js'
+import { resolveCommit } from '../utils/resolveCommit.js'
 
 /**
  * @param {object} args
@@ -102,7 +106,41 @@ export async function _pull({
       pruneTags,
     })
     // Merge the remote tracking branch into the local one.
-    await _merge({
+    // Remember the commit before merge moves the branch. Checkout would
+    // otherwise treat that new commit as the base and skip every update.
+    const baseline = await GitRefManager.resolve({ fs, gitdir, ref })
+    const { oid: theirOid } = await resolveCommit({
+      fs,
+      cache,
+      gitdir,
+      oid: await GitRefManager.resolve({ fs, gitdir, ref: fetchHead }),
+    })
+    // A fast-forward result is the incoming commit. Refuse that checkout
+    // before merge moves the branch. The index is still the old one, so
+    // restoring the ref later would not be enough for a real merge.
+    if (fastForward !== false) {
+      const baseOids = await _findMergeBase({
+        fs,
+        cache,
+        gitdir,
+        oids: [baseline, theirOid],
+      })
+      if (baseOids.length === 1 && baseOids[0] === baseline) {
+        await _checkout({
+          fs,
+          cache,
+          onProgress,
+          dir,
+          gitdir,
+          ref: theirOid,
+          dryRun: true,
+          noUpdateHead: true,
+          noCheckout: false,
+          baseline,
+        })
+      }
+    }
+    const merged = await _merge({
       fs,
       cache,
       gitdir,
@@ -117,16 +155,33 @@ export async function _pull({
       dryRun: false,
       noUpdateBranch: false,
     })
-    await _checkout({
-      fs,
-      cache,
-      onProgress,
-      dir,
-      gitdir,
-      ref,
-      remote,
-      noCheckout: false,
-    })
+    try {
+      await _checkout({
+        fs,
+        cache,
+        onProgress,
+        dir,
+        gitdir,
+        ref,
+        remote,
+        noCheckout: false,
+        baseline,
+      })
+    } catch (err) {
+      if (
+        merged &&
+        merged.fastForward &&
+        err instanceof CheckoutConflictError
+      ) {
+        await GitRefManager.writeRef({
+          fs,
+          gitdir,
+          ref,
+          value: baseline,
+        })
+      }
+      throw err
+    }
   } catch (err) {
     err.caller = 'git.pull'
     throw err
