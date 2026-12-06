@@ -26,9 +26,11 @@ window.pfs = window.fs.promises
 ```
 
 ## Picking a directory
-Now let's pick a directory to work in.
+Now let's pick a directory to work in. Start with a fresh LightningFS instance so this step also works when the tutorial is run again in the same browser.
 
 ```js live
+window.fs = new LightningFS('fs', { wipe: true })
+window.pfs = window.fs.promises
 window.dir = '/tutorial'
 console.log(dir);
 await pfs.mkdir(dir);
