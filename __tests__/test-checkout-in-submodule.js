@@ -20,6 +20,7 @@ import {
   readCommit,
   writeTag,
   writeRef,
+  init,
 } from 'isomorphic-git'
 import http from 'isomorphic-git/http'
 
@@ -961,5 +962,406 @@ describe('checkout', () => {
       ['src/index.js', 1, 1, 1],
     ])
     expect(indexWrites).toBe(1)
+  })
+
+  it('handles paths transitioning between directory and file (#2487)', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+
+    // 1. Directory -> File
+    await fs.mkdir(`${dir}/d`)
+    await fs.write(`${dir}/d/f`, 'hello')
+    await add({ fs, dir, gitdir, filepath: 'd/f' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c1: dir',
+      author,
+      committer: author,
+    })
+    await branch({ fs, dir, gitdir, ref: 'branch-dir' })
+
+    await remove({ fs, dir, gitdir, filepath: 'd/f' })
+    await fs.rm(`${dir}/d/f`)
+    await fs.rmdir(`${dir}/d`)
+    await fs.write(`${dir}/d`, 'file content')
+    await add({ fs, dir, gitdir, filepath: 'd' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c2: file',
+      author,
+      committer: author,
+    })
+
+    // Checkout directory branch
+    await checkout({ fs, dir, gitdir, ref: 'branch-dir' })
+    expect((await fs.lstat(`${dir}/d`)).isDirectory()).toBe(true)
+
+    // Checkout file branch
+    await checkout({ fs, dir, gitdir, ref: 'main' })
+    expect((await fs.lstat(`${dir}/d`)).isFile()).toBe(true)
+    expect(await fs.read(`${dir}/d`, 'utf8')).toBe('file content')
+
+    const matrix = await statusMatrix({ fs, dir, gitdir, filepaths: ['d'] })
+    expect(matrix).toEqual([['d', 1, 1, 1]])
+
+    // Switch back to directory branch
+    await checkout({ fs, dir, gitdir, ref: 'branch-dir' })
+    expect((await fs.lstat(`${dir}/d`)).isDirectory()).toBe(true)
+    expect(await fs.read(`${dir}/d/f`, 'utf8')).toBe('hello')
+  })
+
+  it('replaces a tracked directory with nested directories by a file (#2487)', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+
+    // given a tracked directory containing a nested directory
+    await fs.mkdir(`${dir}/d/nested`)
+    await fs.write(`${dir}/d/nested/file`, 'nested')
+    await add({ fs, dir, gitdir, filepath: 'd/nested/file' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c1: dir with nested dir',
+      author,
+      committer: author,
+    })
+    await branch({ fs, dir, gitdir, ref: 'branch-dir' })
+
+    // given the other branch has `d` as a file
+    await remove({ fs, dir, gitdir, filepath: 'd/nested/file' })
+    await fs.rm(`${dir}/d/nested/file`)
+    await fs.rmdir(`${dir}/d/nested`)
+    await fs.rmdir(`${dir}/d`)
+    await fs.write(`${dir}/d`, 'file content')
+    await add({ fs, dir, gitdir, filepath: 'd' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c2: file',
+      author,
+      committer: author,
+    })
+
+    // when switching between the branches
+    await checkout({ fs, dir, gitdir, ref: 'branch-dir' })
+    expect((await fs.lstat(`${dir}/d/nested`)).isDirectory()).toBe(true)
+
+    await checkout({ fs, dir, gitdir, ref: 'main' })
+
+    // then the directory is completely replaced by the file
+    expect((await fs.lstat(`${dir}/d`)).isFile()).toBe(true)
+    expect(await fs.read(`${dir}/d`, 'utf8')).toBe('file content')
+
+    const matrix = await statusMatrix({ fs, dir, gitdir, filepaths: ['d'] })
+    expect(matrix).toEqual([['d', 1, 1, 1]])
+  })
+
+  it('detects untracked children when a directory becomes a file (#2487)', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+
+    // given a tracked directory
+    await fs.mkdir(`${dir}/d`)
+    await fs.write(`${dir}/d/file`, 'hello')
+    await add({ fs, dir, gitdir, filepath: 'd/file' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c1: dir',
+      author,
+      committer: author,
+    })
+    await branch({ fs, dir, gitdir, ref: 'branch-dir' })
+
+    // given the other branch has `d` as a file
+    await remove({ fs, dir, gitdir, filepath: 'd/file' })
+    await fs.rm(`${dir}/d/file`)
+    await fs.rmdir(`${dir}/d`)
+    await fs.write(`${dir}/d`, 'file content')
+    await add({ fs, dir, gitdir, filepath: 'd' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c2: file',
+      author,
+      committer: author,
+    })
+
+    // given the directory branch is checked out with an untracked child
+    await checkout({ fs, dir, gitdir, ref: 'branch-dir' })
+    await fs.write(`${dir}/d/untracked`, 'untracked')
+
+    // when the file branch is checked out (dry run)
+    let error = null
+    try {
+      await checkout({ fs, dir, gitdir, ref: 'main', dryRun: true })
+    } catch (e) {
+      error = e
+    }
+
+    // then the untracked child is reported as conflict
+    expect(error instanceof Errors.CheckoutConflictError).toBe(true)
+    expect(error.data.filepaths).toEqual(['d'])
+
+    // when the checkout is attempted for real
+    error = null
+    try {
+      await checkout({ fs, dir, gitdir, ref: 'main' })
+    } catch (e) {
+      error = e
+    }
+
+    // then the tracked child and its index entry are preserved
+    expect(error instanceof Errors.CheckoutConflictError).toBe(true)
+    expect((await fs.lstat(`${dir}/d`)).isDirectory()).toBe(true)
+    expect(await fs.read(`${dir}/d/file`, 'utf8')).toBe('hello')
+    const files = await listFiles({ fs, dir, gitdir })
+    expect(files).toContain('d/file')
+  })
+
+  it('protects local modifications when a file becomes a directory (#2487)', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+
+    // given `d` is a tracked directory on one branch
+    await fs.mkdir(`${dir}/d`)
+    await fs.write(`${dir}/d/file`, 'hello')
+    await add({ fs, dir, gitdir, filepath: 'd/file' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c1: dir',
+      author,
+      committer: author,
+    })
+    await branch({ fs, dir, gitdir, ref: 'branch-dir' })
+
+    // given the other branch has `d` as a file
+    await remove({ fs, dir, gitdir, filepath: 'd/file' })
+    await fs.rm(`${dir}/d/file`)
+    await fs.rmdir(`${dir}/d`)
+    await fs.write(`${dir}/d`, 'file content')
+    await add({ fs, dir, gitdir, filepath: 'd' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c2: file',
+      author,
+      committer: author,
+    })
+
+    // given the file version is checked out and `d` is modified locally
+    await checkout({ fs, dir, gitdir, ref: 'main' })
+    expect((await fs.lstat(`${dir}/d`)).isFile()).toBe(true)
+    await fs.write(`${dir}/d`, 'local modification')
+
+    // when the directory branch is checked out without force
+    let error = null
+    try {
+      await checkout({ fs, dir, gitdir, ref: 'branch-dir' })
+    } catch (e) {
+      error = e
+    }
+
+    // then the local modification is protected
+    expect(error instanceof Errors.CheckoutConflictError).toBe(true)
+    expect(error.data.filepaths).toEqual(['d'])
+    expect(await fs.read(`${dir}/d`, 'utf8')).toBe('local modification')
+
+    // when the checkout is forced
+    await checkout({ fs, dir, gitdir, ref: 'branch-dir', force: true })
+
+    // then the directory replaces the file
+    expect((await fs.lstat(`${dir}/d`)).isDirectory()).toBe(true)
+    expect(await fs.read(`${dir}/d/file`, 'utf8')).toBe('hello')
+  })
+
+  it('preserves excluded siblings during a partial directory-to-file checkout (#2487)', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+    await fs.mkdir(`${dir}/d`)
+    for (const name of ['selected', 'keep']) {
+      await fs.write(`${dir}/d/${name}`, name)
+      await add({ fs, dir, gitdir, filepath: `d/${name}` })
+    }
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'directory',
+      author,
+      committer: author,
+    })
+    await branch({ fs, dir, gitdir, ref: 'branch-dir' })
+    for (const name of ['selected', 'keep']) {
+      await remove({ fs, dir, gitdir, filepath: `d/${name}` })
+      await fs.rm(`${dir}/d/${name}`)
+    }
+    await fs.rmdir(`${dir}/d`)
+    await fs.write(`${dir}/d`, 'file content')
+    await add({ fs, dir, gitdir, filepath: 'd' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'file',
+      author,
+      committer: author,
+    })
+    await checkout({ fs, dir, gitdir, ref: 'branch-dir' })
+    await fs.write(`${dir}/d/keep`, 'local edit')
+    for (const force of [false, true]) {
+      await expect(
+        checkout({
+          fs,
+          dir,
+          gitdir,
+          ref: 'main',
+          filepaths: ['d/selected'],
+          force,
+        })
+      ).rejects.toBeInstanceOf(Errors.CheckoutConflictError)
+      expect(await fs.read(`${dir}/d/keep`, 'utf8')).toBe('local edit')
+      expect(await fs.read(`${dir}/d/selected`, 'utf8')).toBe('selected')
+      expect(await listFiles({ fs, dir, gitdir })).toContain('d/keep')
+    }
+  })
+
+  it('refuses directory replacement through a workdir symlink (#2487)', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+    await fs.mkdir(`${dir}/d`)
+    await fs.write(`${dir}/d/file`, 'tracked')
+    await add({ fs, dir, gitdir, filepath: 'd/file' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'directory',
+      author,
+      committer: author,
+    })
+    await branch({ fs, dir, gitdir, ref: 'branch-dir' })
+    await remove({ fs, dir, gitdir, filepath: 'd/file' })
+    await fs.rm(`${dir}/d/file`)
+    await fs.rmdir(`${dir}/d`)
+    await fs.write(`${dir}/d`, 'file content')
+    await add({ fs, dir, gitdir, filepath: 'd' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'file',
+      author,
+      committer: author,
+    })
+    await checkout({ fs, dir, gitdir, ref: 'branch-dir' })
+    await fs.rm(`${dir}/d/file`)
+    await fs.rmdir(`${dir}/d`)
+    await fs.mkdir(`${dir}/outside`)
+    await fs.write(`${dir}/outside/file`, 'sentinel')
+    if (process.platform === 'win32') {
+      await fs._symlink(`${dir}/outside`, `${dir}/d`, 'junction')
+    } else {
+      await fs.writelink(`${dir}/d`, Buffer.from('outside'))
+    }
+    await expect(
+      checkout({ fs, dir, gitdir, ref: 'main', force: true })
+    ).rejects.toBeInstanceOf(Errors.CheckoutConflictError)
+    expect((await fs.lstat(`${dir}/d`)).isSymbolicLink()).toBe(true)
+    expect(await fs.read(`${dir}/outside/file`, 'utf8')).toBe('sentinel')
+    expect(await listFiles({ fs, dir, gitdir })).toContain('d/file')
+  })
+
+  it('replaces a tracked file missing from workdir with a directory (#2487)', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+
+    await fs.mkdir(`${dir}/d`)
+    await fs.write(`${dir}/d/file`, 'hello')
+    await add({ fs, dir, gitdir, filepath: 'd/file' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c1: dir',
+      author,
+      committer: author,
+    })
+    await branch({ fs, dir, gitdir, ref: 'branch-dir' })
+
+    await remove({ fs, dir, gitdir, filepath: 'd/file' })
+    await fs.rm(`${dir}/d/file`)
+    await fs.rmdir(`${dir}/d`)
+    await fs.write(`${dir}/d`, 'file content')
+    await add({ fs, dir, gitdir, filepath: 'd' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c2: file',
+      author,
+      committer: author,
+    })
+
+    await checkout({ fs, dir, gitdir, ref: 'main' })
+    await fs.rm(`${dir}/d`)
+
+    await checkout({ fs, dir, gitdir, ref: 'branch-dir' })
+
+    expect((await fs.lstat(`${dir}/d`)).isDirectory()).toBe(true)
+    expect(await fs.read(`${dir}/d/file`, 'utf8')).toBe('hello')
   })
 })

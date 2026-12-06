@@ -1215,6 +1215,115 @@ describe('checkout', () => {
     expect(await fs.read(`${dir}/d/file`, 'utf8')).toBe('hello')
   })
 
+  it('preserves excluded siblings during a partial directory-to-file checkout (#2487)', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+    await fs.mkdir(`${dir}/d`)
+    for (const name of ['selected', 'keep']) {
+      await fs.write(`${dir}/d/${name}`, name)
+      await add({ fs, dir, gitdir, filepath: `d/${name}` })
+    }
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'directory',
+      author,
+      committer: author,
+    })
+    await branch({ fs, dir, gitdir, ref: 'branch-dir' })
+    for (const name of ['selected', 'keep']) {
+      await remove({ fs, dir, gitdir, filepath: `d/${name}` })
+      await fs.rm(`${dir}/d/${name}`)
+    }
+    await fs.rmdir(`${dir}/d`)
+    await fs.write(`${dir}/d`, 'file content')
+    await add({ fs, dir, gitdir, filepath: 'd' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'file',
+      author,
+      committer: author,
+    })
+    await checkout({ fs, dir, gitdir, ref: 'branch-dir' })
+    await fs.write(`${dir}/d/keep`, 'local edit')
+    for (const force of [false, true]) {
+      await expect(
+        checkout({
+          fs,
+          dir,
+          gitdir,
+          ref: 'main',
+          filepaths: ['d/selected'],
+          force,
+        })
+      ).rejects.toBeInstanceOf(Errors.CheckoutConflictError)
+      expect(await fs.read(`${dir}/d/keep`, 'utf8')).toBe('local edit')
+      expect(await fs.read(`${dir}/d/selected`, 'utf8')).toBe('selected')
+      expect(await listFiles({ fs, dir, gitdir })).toContain('d/keep')
+    }
+  })
+
+  it('refuses directory replacement through a workdir symlink (#2487)', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+    await fs.mkdir(`${dir}/d`)
+    await fs.write(`${dir}/d/file`, 'tracked')
+    await add({ fs, dir, gitdir, filepath: 'd/file' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'directory',
+      author,
+      committer: author,
+    })
+    await branch({ fs, dir, gitdir, ref: 'branch-dir' })
+    await remove({ fs, dir, gitdir, filepath: 'd/file' })
+    await fs.rm(`${dir}/d/file`)
+    await fs.rmdir(`${dir}/d`)
+    await fs.write(`${dir}/d`, 'file content')
+    await add({ fs, dir, gitdir, filepath: 'd' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'file',
+      author,
+      committer: author,
+    })
+    await checkout({ fs, dir, gitdir, ref: 'branch-dir' })
+    await fs.rm(`${dir}/d/file`)
+    await fs.rmdir(`${dir}/d`)
+    await fs.mkdir(`${dir}/outside`)
+    await fs.write(`${dir}/outside/file`, 'sentinel')
+    if (process.platform === 'win32') {
+      await fs._symlink(`${dir}/outside`, `${dir}/d`, 'junction')
+    } else {
+      await fs.writelink(`${dir}/d`, Buffer.from('outside'))
+    }
+    await expect(
+      checkout({ fs, dir, gitdir, ref: 'main', force: true })
+    ).rejects.toBeInstanceOf(Errors.CheckoutConflictError)
+    expect((await fs.lstat(`${dir}/d`)).isSymbolicLink()).toBe(true)
+    expect(await fs.read(`${dir}/outside/file`, 'utf8')).toBe('sentinel')
+    expect(await listFiles({ fs, dir, gitdir })).toContain('d/file')
+  })
+
   it('replaces a tracked file missing from workdir with a directory (#2487)', async () => {
     const { fs, dir, gitdir } = await makeFixture('test-init')
     await init({ fs, dir, gitdir, defaultBranch: 'main' })
