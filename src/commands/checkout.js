@@ -201,7 +201,7 @@ export async function _checkout({
                 }
               }
               index.delete({ filepath: fullpath })
-              if (onProgress) {
+              if (onProgress && method !== 'update-blob-to-tree') {
                 await onProgress({
                   phase: 'Updating workdir',
                   loaded: ++count,
@@ -236,7 +236,7 @@ export async function _checkout({
                 await fs.rmdir(filepath)
               }
               index.delete({ filepath: fullpath })
-              if (onProgress) {
+              if (onProgress && method !== 'update-dir-to-blob') {
                 await onProgress({
                   phase: 'Updating workdir',
                   loaded: ++count,
@@ -625,6 +625,9 @@ async function analyze({
         case '101': {
           switch (await stage.type()) {
             case 'tree': {
+              if (workdir && (await workdir.type()) !== 'tree') {
+                return ['rmdir-index', fullpath, 'workdir-not-tree']
+              }
               return ['rmdir-index', fullpath]
             }
             case 'blob': {
@@ -753,7 +756,9 @@ async function analyze({
               if (
                 workdir &&
                 !force &&
-                (await workdir.oid()) !== (await stage.oid())
+                ((await workdir.oid()) !== (await stage.oid()) ||
+                  ((await workdir.mode()) >> 12 === 0b1010) !==
+                    ((await stage.mode()) >> 12 === 0b1010))
               ) {
                 return ['conflict', fullpath]
               }
@@ -791,7 +796,11 @@ async function analyze({
         if (
           parent[0] === 'update-dir-to-blob' &&
           !force &&
-          children.some(([method]) => method === 'untracked')
+          children.some(
+            ([method, , workdirType]) =>
+              method === 'untracked' ||
+              (method === 'rmdir-index' && workdirType === 'workdir-not-tree')
+          )
         ) {
           children.push(['conflict', parent[1]])
           return children

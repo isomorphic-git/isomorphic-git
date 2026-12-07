@@ -1585,4 +1585,115 @@ describe('checkout', () => {
     expect(await fs.read(`${dir}/d/file`, 'utf8')).toBe('hello')
     expect(await listFiles({ fs, dir, gitdir })).toEqual(['d/file'])
   })
+
+  it('protects a local file replacing a tracked nested directory during dir-to-file checkout unless forced', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+
+    await fs.mkdir(`${dir}/d`)
+    await fs.mkdir(`${dir}/d/nested`)
+    await fs.write(`${dir}/d/nested/old`, 'tracked')
+    await add({ fs, dir, gitdir, filepath: 'd/nested/old' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c1: nested dir',
+      author,
+      committer: author,
+    })
+    await branch({ fs, dir, gitdir, ref: 'branch-dir' })
+
+    await remove({ fs, dir, gitdir, filepath: 'd/nested/old' })
+    await fs.rm(`${dir}/d/nested/old`)
+    await fs.rmdir(`${dir}/d/nested`)
+    await fs.rmdir(`${dir}/d`)
+    await fs.write(`${dir}/d`, 'target file')
+    await add({ fs, dir, gitdir, filepath: 'd' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c2: file',
+      author,
+      committer: author,
+    })
+
+    await checkout({ fs, dir, gitdir, ref: 'branch-dir' })
+    await fs.rm(`${dir}/d/nested/old`)
+    await fs.rmdir(`${dir}/d/nested`)
+    await fs.write(`${dir}/d/nested`, 'local edit')
+
+    await expect(
+      checkout({ fs, dir, gitdir, ref: 'main' })
+    ).rejects.toBeInstanceOf(Errors.CheckoutConflictError)
+    expect(await fs.read(`${dir}/d/nested`, 'utf8')).toBe('local edit')
+
+    await checkout({ fs, dir, gitdir, ref: 'main', force: true })
+    expect(await fs.read(`${dir}/d`, 'utf8')).toBe('target file')
+  })
+
+  it('refuses unforced file-to-directory checkout when a symlink matches the indexed file oid', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+
+    await fs.mkdir(`${dir}/d`)
+    await fs.write(`${dir}/d/file`, 'hello')
+    await add({ fs, dir, gitdir, filepath: 'd/file' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c1: dir',
+      author,
+      committer: author,
+    })
+    await branch({ fs, dir, gitdir, ref: 'branch-dir' })
+
+    await remove({ fs, dir, gitdir, filepath: 'd/file' })
+    await fs.rm(`${dir}/d/file`)
+    await fs.rmdir(`${dir}/d`)
+
+    let linkTarget = 'outside'
+    if (process.platform === 'win32') {
+      await fs.mkdir(`${dir}/outside`)
+      await fs._symlink(`${dir}/outside`, `${dir}/tmp-link`, 'junction')
+      linkTarget = (await fs.readlink(`${dir}/tmp-link`)).toString('utf8')
+      await fs.rm(`${dir}/tmp-link`)
+    }
+    await fs.write(`${dir}/d`, linkTarget)
+    await add({ fs, dir, gitdir, filepath: 'd' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c2: file matching link text',
+      author,
+      committer: author,
+    })
+
+    await fs.rm(`${dir}/d`)
+    if (process.platform === 'win32') {
+      await fs._symlink(`${dir}/outside`, `${dir}/d`, 'junction')
+    } else {
+      await fs.writelink(`${dir}/d`, Buffer.from('outside'))
+    }
+
+    await expect(
+      checkout({ fs, dir, gitdir, ref: 'branch-dir' })
+    ).rejects.toBeInstanceOf(Errors.CheckoutConflictError)
+    expect((await fs.lstat(`${dir}/d`)).isSymbolicLink()).toBe(true)
+  })
 })
