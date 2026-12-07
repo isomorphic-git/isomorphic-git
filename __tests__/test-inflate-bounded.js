@@ -1,8 +1,12 @@
 /* eslint-env node, browser, jasmine */
+import { readBlob } from 'isomorphic-git'
+import { shasum } from 'isomorphic-git/internal-apis'
 import pako from 'pako'
 
 import { listpack } from '../src/utils/git-list-pack.js'
 import { inflate } from '../src/utils/inflate.js'
+
+import { makeFixture } from './__helpers__/FixtureFS.js'
 
 function packObjectHeader(type, size) {
   const bytes = []
@@ -73,5 +77,69 @@ describe('bounded inflate', () => {
     expect(error).not.toBe(null)
     expect(error.name).toBe('DecompressionError')
     expect(error.code).toBe('DecompressionError')
+  })
+
+  describe('loose objects', () => {
+    // Writes `wrapped` as a loose object under `oid` (by default its own hash).
+    async function writeLoose(fs, gitdir, wrapped, oid) {
+      oid = oid || (await shasum(wrapped))
+      await fs.write(
+        `${gitdir}/objects/${oid.slice(0, 2)}/${oid.slice(2)}`,
+        Buffer.from(pako.deflate(wrapped))
+      )
+      return oid
+    }
+
+    async function readError(fs, gitdir, oid) {
+      try {
+        await readBlob({ fs, gitdir, oid })
+      } catch (err) {
+        return err
+      }
+      return null
+    }
+
+    it('reads a loose object whose body matches the header', async () => {
+      const { fs, gitdir } = await makeFixture('test-empty')
+      const oid = await writeLoose(fs, gitdir, Buffer.from('blob 6\0hello\n'))
+      const { blob } = await readBlob({ fs, gitdir, oid })
+      expect(Buffer.from(blob).toString()).toBe('hello\n')
+    })
+
+    it('stops a loose object whose body is larger than its header says', async () => {
+      const { fs, gitdir } = await makeFixture('test-empty')
+      const wrapped = Buffer.concat([
+        Buffer.from('blob 6\0hello\n'),
+        Buffer.alloc(8 * 1024 * 1024, 0),
+      ])
+      const oid = await writeLoose(
+        fs,
+        gitdir,
+        wrapped,
+        await shasum(Buffer.from('blob 6\0hello\n'))
+      )
+      const before = process.memoryUsage().external
+      const error = await readError(fs, gitdir, oid)
+      expect(error).not.toBe(null)
+      expect(error.code).toBe('DecompressionError')
+      expect(error.message).toMatch(/exceeds the expected size/)
+      const grewMB = (process.memoryUsage().external - before) / 1024 / 1024
+      expect(grewMB).toBeLessThan(4)
+    })
+
+    it('rejects a loose object size that is not plain decimal', async () => {
+      const { fs, gitdir } = await makeFixture('test-empty')
+      for (const header of ['blob 06', 'blob 6abc']) {
+        const oid = await writeLoose(
+          fs,
+          gitdir,
+          Buffer.from(`${header}\0hello\n`)
+        )
+        const error = await readError(fs, gitdir, oid)
+        expect(error).not.toBe(null)
+        expect(error.code).toBe('DecompressionError')
+        expect(error.message).toMatch(/invalid loose object header/)
+      }
+    })
   })
 })
