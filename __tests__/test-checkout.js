@@ -1369,4 +1369,110 @@ describe('checkout', () => {
     expect((await fs.lstat(`${dir}/d`)).isDirectory()).toBe(true)
     expect(await fs.read(`${dir}/d/file`, 'utf8')).toBe('hello')
   })
+
+  it('rejects ancestor-only filepaths during file-to-directory transitions', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+
+    await fs.mkdir(`${dir}/d`)
+    await fs.write(`${dir}/d/a`, 'target child')
+    await add({ fs, dir, gitdir, filepath: 'd/a' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c1: dir',
+      author,
+      committer: author,
+    })
+    await branch({ fs, dir, gitdir, ref: 'branch-dir' })
+
+    await remove({ fs, dir, gitdir, filepath: 'd/a' })
+    await fs.rm(`${dir}/d/a`)
+    await fs.rmdir(`${dir}/d`)
+    await fs.write(`${dir}/d`, 'clean file')
+    await add({ fs, dir, gitdir, filepath: 'd' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c2: file',
+      author,
+      committer: author,
+    })
+
+    await expect(
+      checkout({
+        fs,
+        dir,
+        gitdir,
+        ref: 'branch-dir',
+        filepaths: ['d/missing'],
+        force: true,
+      })
+    ).rejects.toBeInstanceOf(Errors.CheckoutConflictError)
+    expect((await fs.lstat(`${dir}/d`)).isFile()).toBe(true)
+    expect(await fs.read(`${dir}/d`, 'utf8')).toBe('clean file')
+    expect(await listFiles({ fs, dir, gitdir })).toEqual(['d'])
+
+    await checkout({ fs, dir, gitdir, ref: 'branch-dir', filepaths: ['d'] })
+    expect((await fs.lstat(`${dir}/d`)).isDirectory()).toBe(true)
+    expect(await fs.read(`${dir}/d/a`, 'utf8')).toBe('target child')
+  })
+
+  it('removes populated submodule index entry without deleting workdir contents', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+
+    await fs.write(`${dir}/keep.txt`, 'ok')
+    await add({ fs, dir, gitdir, filepath: 'keep.txt' })
+    const c1 = await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'base',
+      author,
+      committer: author,
+    })
+    await branch({ fs, dir, gitdir, ref: 'without-sub' })
+
+    await fs.mkdir(`${dir}/sub`)
+    await fs.write(`${dir}/sub/inner.txt`, 'submodule content')
+    await updateIndex({
+      fs,
+      dir,
+      gitdir,
+      add: true,
+      filepath: 'sub',
+      oid: c1,
+      mode: 0o160000,
+    })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'with submodule',
+      author,
+      committer: author,
+    })
+
+    await checkout({ fs, dir, gitdir, ref: 'without-sub' })
+    expect((await fs.lstat(`${dir}/sub`)).isDirectory()).toBe(true)
+    expect(await fs.read(`${dir}/sub/inner.txt`, 'utf8')).toBe(
+      'submodule content'
+    )
+    expect(await listFiles({ fs, dir, gitdir })).not.toContain('sub')
+  })
 })

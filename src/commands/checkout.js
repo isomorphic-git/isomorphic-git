@@ -225,7 +225,7 @@ export async function _checkout({
                 // remain.
                 await assertNoSymlinkInLeadingPath(fs, dir, fullpath)
                 await removeDirectory(fs, filepath)
-              } else {
+              } else if (method === 'rmdir') {
                 await fs.rmdir(filepath)
               }
               index.delete({ filepath: fullpath })
@@ -720,18 +720,7 @@ async function analyze({
             case 'tree-blob': {
               // An ancestor visited only to reach selected descendants must
               // not replace the entire directory, even in a forced checkout.
-              if (
-                filepaths &&
-                !filepaths.some(base => {
-                  const root = base && base.replace(/\/$/, '')
-                  return (
-                    !root ||
-                    root === '.' ||
-                    fullpath === root ||
-                    fullpath.startsWith(`${root}/`)
-                  )
-                })
-              ) {
+              if (!isPathWithinSelection(fullpath, filepaths)) {
                 return ['conflict', fullpath]
               }
               // The index describes a tree, but the workdir might have been
@@ -747,6 +736,11 @@ async function analyze({
               ]
             }
             case 'blob-tree': {
+              // An ancestor visited only to reach selected descendants must
+              // not replace the file or drop its index entry unless selected.
+              if (!isPathWithinSelection(fullpath, filepaths)) {
+                return ['conflict', fullpath]
+              }
               // A file replaced by a directory discards workdir modifications,
               // so protect local changes like the blob-blob case does.
               if (
@@ -805,6 +799,27 @@ async function analyze({
   })
   // Internal markers are not operations.
   return ops.filter(([method]) => method !== 'untracked')
+}
+
+/**
+ * Returns true if `fullpath` is unselected-free (no `filepaths` filter) or matches/lies under
+ * any requested checkout path rather than being traversed solely as an ancestor directory.
+ *
+ * @param {string} fullpath
+ * @param {string[] | undefined} filepaths
+ * @returns {boolean}
+ */
+function isPathWithinSelection(fullpath, filepaths) {
+  if (!filepaths) return true
+  return filepaths.some(base => {
+    const root = base && base.replace(/\/$/, '')
+    return (
+      !root ||
+      root === '.' ||
+      fullpath === root ||
+      fullpath.startsWith(`${root}/`)
+    )
+  })
 }
 
 /**
