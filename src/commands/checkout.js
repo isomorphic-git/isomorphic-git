@@ -190,8 +190,15 @@ export async function _checkout({
             )
             .map(async function ([method, fullpath]) {
               const filepath = `${dir}/${fullpath}`
-              if (method === 'delete' || method === 'update-blob-to-tree') {
+              if (method === 'delete') {
                 await fs.rm(filepath)
+              } else if (method === 'update-blob-to-tree') {
+                // Never follow a symlink in any leading path component when removing the old file.
+                await assertNoSymlinkInLeadingPath(fs, dir, fullpath)
+                const stats = await fs.lstat(filepath)
+                if (stats && !stats.isDirectory()) {
+                  await fs.rm(filepath)
+                }
               }
               index.delete({ filepath: fullpath })
               if (onProgress) {

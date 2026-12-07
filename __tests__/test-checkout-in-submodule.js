@@ -1208,6 +1208,7 @@ describe('checkout', () => {
     // then the directory replaces the file
     expect((await fs.lstat(`${dir}/d`)).isDirectory()).toBe(true)
     expect(await fs.read(`${dir}/d/file`, 'utf8')).toBe('hello')
+    expect(await listFiles({ fs, dir, gitdir })).toEqual(['d/file'])
   })
 
   it('preserves excluded siblings during a partial directory-to-file checkout (#2487)', async () => {
@@ -1363,6 +1364,7 @@ describe('checkout', () => {
 
     expect((await fs.lstat(`${dir}/d`)).isDirectory()).toBe(true)
     expect(await fs.read(`${dir}/d/file`, 'utf8')).toBe('hello')
+    expect(await listFiles({ fs, dir, gitdir })).toEqual(['d/file'])
   })
 
   it('rejects ancestor-only filepaths during file-to-directory transitions', async () => {
@@ -1469,5 +1471,113 @@ describe('checkout', () => {
       'submodule content'
     )
     expect(await listFiles({ fs, dir, gitdir })).not.toContain('sub')
+  })
+
+  it('throws UnsafeFilepathError when a parent directory is a symlink pointing outside the repo during file-to-directory transition', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+
+    await fs.mkdir(`${dir}/a`)
+    await fs.mkdir(`${dir}/a/d`)
+    await fs.write(`${dir}/a/d/file`, 'hello')
+    await add({ fs, dir, gitdir, filepath: 'a/d/file' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c1: dir',
+      author,
+      committer: author,
+    })
+    await branch({ fs, dir, gitdir, ref: 'branch-dir' })
+
+    await remove({ fs, dir, gitdir, filepath: 'a/d/file' })
+    await fs.rm(`${dir}/a/d/file`)
+    await fs.rmdir(`${dir}/a/d`)
+    await fs.write(`${dir}/a/d`, 'file content')
+    await add({ fs, dir, gitdir, filepath: 'a/d' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c2: file',
+      author,
+      committer: author,
+    })
+
+    const outsideDir = `${dir}-outside`
+    const outsideName = outsideDir.split(/[\\/]/).pop()
+    await fs.mkdir(outsideDir)
+    try {
+      await fs.write(`${outsideDir}/d`, 'sentinel')
+      await fs.rm(`${dir}/a/d`)
+      await fs.rmdir(`${dir}/a`)
+      if (process.platform === 'win32') {
+        await fs._symlink(outsideDir, `${dir}/a`, 'junction')
+      } else {
+        await fs.writelink(`${dir}/a`, Buffer.from(`../${outsideName}`))
+      }
+
+      await expect(
+        checkout({ fs, dir, gitdir, ref: 'branch-dir' })
+      ).rejects.toBeInstanceOf(Errors.UnsafeFilepathError)
+      expect(await fs.read(`${outsideDir}/d`, 'utf8')).toBe('sentinel')
+    } finally {
+      await fs.rm(`${outsideDir}/d`)
+      await fs.rmdir(outsideDir)
+    }
+  })
+
+  it('replaces a tracked file with an existing empty directory when force is true', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+
+    await fs.mkdir(`${dir}/d`)
+    await fs.write(`${dir}/d/file`, 'hello')
+    await add({ fs, dir, gitdir, filepath: 'd/file' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c1: dir',
+      author,
+      committer: author,
+    })
+    await branch({ fs, dir, gitdir, ref: 'branch-dir' })
+
+    await remove({ fs, dir, gitdir, filepath: 'd/file' })
+    await fs.rm(`${dir}/d/file`)
+    await fs.rmdir(`${dir}/d`)
+    await fs.write(`${dir}/d`, 'file content')
+    await add({ fs, dir, gitdir, filepath: 'd' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c2: file',
+      author,
+      committer: author,
+    })
+
+    await fs.rm(`${dir}/d`)
+    await fs.mkdir(`${dir}/d`)
+
+    await checkout({ fs, dir, gitdir, ref: 'branch-dir', force: true })
+
+    expect((await fs.lstat(`${dir}/d`)).isDirectory()).toBe(true)
+    expect(await fs.read(`${dir}/d/file`, 'utf8')).toBe('hello')
+    expect(await listFiles({ fs, dir, gitdir })).toEqual(['d/file'])
   })
 })
