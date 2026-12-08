@@ -192,6 +192,49 @@ describe('GitIndex', () => {
     })
   })
 
+  it('discards cached index changes when writing the index fails', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-GitIndex')
+    const indexPath = `${gitdir}/index`
+    const oid = 'e965047ad7c57865823c7d992b1d046ea66edf78'
+    const cache = {}
+    let before
+    await GitIndexManager.acquire({ fs, gitdir, cache }, async index => {
+      before = index.render()
+    })
+    const failure = new Error('ENOSPC: no space left on device')
+    let failing = true
+    let writes = 0
+    const write = fs.write.bind(fs)
+    fs.write = async (filepath, ...args) => {
+      if (filepath === indexPath) {
+        if (failing) throw failure
+        writes++
+      }
+      return write(filepath, ...args)
+    }
+    // Test
+    await expect(
+      GitIndexManager.acquire({ fs, gitdir, cache }, async index => {
+        index.insert({ filepath: 'ghost.txt', oid })
+      })
+    ).rejects.toBe(failure)
+    // The insert was never written to disk, so it must not survive in the
+    // cache either - otherwise the next acquire tries to write it, even one
+    // that only reads, and fails for as long as the index cannot be written.
+    await GitIndexManager.acquire({ fs, gitdir, cache }, async index => {
+      expect(index.render()).toEqual(before)
+    })
+    failing = false
+    await GitIndexManager.acquire({ fs, gitdir, cache }, async index => {
+      expect(index.entriesMap.has('ghost.txt')).toBe(false)
+    })
+    expect(writes).toBe(0)
+    await GitIndexManager.acquire({ fs, gitdir, cache: {} }, async index => {
+      expect(index.entriesMap.has('ghost.txt')).toBe(false)
+    })
+  })
+
   it('GitIndex.from(buffer) - version 3 extended flags', async () => {
     // Setup: an index written by canonical git after
     // `git update-index --skip-worktree c.txt` and `git add -N b.txt`
