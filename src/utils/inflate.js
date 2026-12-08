@@ -13,7 +13,7 @@ export async function inflate(buffer, maxSize) {
     supportsDecompressionStream = testDecompressionStream()
   }
   try {
-    if (maxSize !== undefined) {
+    if (maxSize != null) {
       // Chunked pako can stop after one output block. The native stream may
       // hand back the whole result in a single read, which is the allocation
       // this limit exists to avoid.

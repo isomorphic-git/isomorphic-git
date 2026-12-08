@@ -79,6 +79,21 @@ describe('bounded inflate', () => {
     expect(error.code).toBe('DecompressionError')
   })
 
+  it('checks the limit across several output blocks', async () => {
+    // pako hands output to onData in 16 KiB blocks.
+    const bytes = Buffer.alloc(64 * 1024 + 1)
+    for (let i = 0; i < bytes.length; i++) bytes[i] = (i * 7919) % 251
+    const deflated = pako.deflate(bytes)
+    expect(Buffer.from(await inflate(deflated, bytes.length))).toEqual(bytes)
+    const error = await inflate(deflated, bytes.length - 1).catch(err => err)
+    expect(error.code).toBe('DecompressionError')
+  })
+
+  it('ignores a null limit', async () => {
+    const bytes = Uint8Array.from([0, 1, 127, 128, 255])
+    expect(await inflate(pako.deflate(bytes), null)).toEqual(bytes)
+  })
+
   describe('loose objects', () => {
     // Writes `wrapped` as a loose object under `oid` (by default its own hash).
     async function writeLoose(fs, gitdir, wrapped, oid) {
@@ -106,6 +121,19 @@ describe('bounded inflate', () => {
       expect(Buffer.from(blob).toString()).toBe('hello\n')
     })
 
+    it('reads a loose object that spans several output blocks', async () => {
+      const { fs, gitdir } = await makeFixture('test-empty')
+      const content = Buffer.alloc(64 * 1024 + 1)
+      for (let i = 0; i < content.length; i++) content[i] = (i * 7919) % 251
+      const wrapped = Buffer.concat([
+        Buffer.from(`blob ${content.length}\0`),
+        content,
+      ])
+      const oid = await writeLoose(fs, gitdir, wrapped)
+      const { blob } = await readBlob({ fs, gitdir, oid })
+      expect(Buffer.from(blob)).toEqual(content)
+    })
+
     it('stops a loose object whose body is larger than its header says', async () => {
       const { fs, gitdir } = await makeFixture('test-empty')
       const wrapped = Buffer.concat([
@@ -122,7 +150,9 @@ describe('bounded inflate', () => {
       const error = await readError(fs, gitdir, oid)
       expect(error).not.toBe(null)
       expect(error.code).toBe('DecompressionError')
-      expect(error.message).toMatch(/exceeds the expected size/)
+      expect(error.message).toMatch(
+        `exceeds the expected size in loose object ${oid}`
+      )
       const grewMB = (process.memoryUsage().external - before) / 1024 / 1024
       expect(grewMB).toBeLessThan(4)
     })
@@ -137,8 +167,8 @@ describe('bounded inflate', () => {
         )
         const error = await readError(fs, gitdir, oid)
         expect(error).not.toBe(null)
-        expect(error.code).toBe('DecompressionError')
-        expect(error.message).toMatch(/invalid loose object header/)
+        expect(error.code).toBe('InternalError')
+        expect(error.message).toMatch(`Invalid header in loose object ${oid}`)
       }
     })
   })

@@ -66,7 +66,18 @@ export async function _readObject({
 
   // All loose objects are deflated but the hard-coded empty tree is `wrapped` so we have to check if we need to inflate the object.
   if (result.format === 'deflated') {
-    result.object = Buffer.from(await inflate(result.object, looseObjectSize))
+    try {
+      result.object = Buffer.from(
+        await inflate(result.object, head => looseObjectSize(head, oid))
+      )
+    } catch (err) {
+      if (err.code === DecompressionError.code) {
+        throw new DecompressionError(
+          `${err.data.message} in loose object ${oid}`
+        )
+      }
+      throw err
+    }
     result.format = 'wrapped'
   }
 
@@ -90,11 +101,11 @@ export async function _readObject({
 
 // A loose object starts with "<type> <size>\0", so the first output block says
 // how much to inflate. Like git, only plain decimal sizes are accepted.
-function looseObjectSize(head) {
+function looseObjectSize(head, oid) {
   const header = Buffer.from(head.subarray(0, 32)).toString('latin1')
   const match = /^[a-z]+ (0|[1-9][0-9]*)\0/.exec(header)
   if (!match) {
-    throw new DecompressionError('invalid loose object header')
+    throw new InternalError(`Invalid header in loose object ${oid}`)
   }
   return match[0].length + Number(match[1])
 }
