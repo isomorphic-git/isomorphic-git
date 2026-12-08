@@ -9,6 +9,7 @@ import {
   remove,
   resetIndex,
   setConfig,
+  stash,
   status,
   statusMatrix,
   updateIndex,
@@ -195,6 +196,19 @@ describe('a file system that reports no file modes', () => {
     }
   })
 
+  it('stash apply stages the mode that was stashed', async () => {
+    // Setup: run.sh is committed as executable and staged as a regular file.
+    const repo = await makeRepo()
+    await setConfig({ ...repo, path: 'user.name', value: author.name })
+    await repo.fs.write(`${repo.dir}/run.sh`, 'echo 2\n')
+    await stageAs(repo, 'run.sh', 0o100644)
+    await stash({ ...repo, op: 'push' })
+    expect(await stagedMode(repo, 'run.sh')).toBe(0o100755)
+    // Test
+    await stash({ ...repo, op: 'apply' })
+    expect(await stagedMode(repo, 'run.sh')).toBe(0o100644)
+  })
+
   for (const filemode of [undefined, true]) {
     it(`statusMatrix reads an unchanged executable file once (core.filemode ${filemode})`, async () => {
       // Setup
@@ -243,6 +257,10 @@ describe('a file system that reports file modes', () => {
     await repo.fs.write(`${repo.dir}/run.sh`, 'echo 2\n')
     await add({ ...repo, filepath: 'run.sh' })
     // Test
+    await resetIndex({ ...repo, filepath: 'run.sh' })
+    expect(await stagedMode(repo, 'run.sh')).toBe(0o100755)
+    // The same when the working file is the committed one, but not executable.
+    await repo.fs.write(`${repo.dir}/run.sh`, 'echo 1\n')
     await resetIndex({ ...repo, filepath: 'run.sh' })
     expect(await stagedMode(repo, 'run.sh')).toBe(0o100755)
   })

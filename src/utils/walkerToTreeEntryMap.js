@@ -244,6 +244,7 @@ export async function applyTreeChanges({
               filepath,
               oid,
               stats: await fs.lstat(join(dir, filepath)),
+              mode: await stash.mode(),
             })
           return {
             method: 'write',
@@ -312,7 +313,9 @@ export async function applyTreeChanges({
 
   // update the stage
   await GitIndexManager.acquire({ fs, gitdir, cache: {} }, async index => {
-    stageUpdated.forEach(({ filepath, stats, oid }) => {
+    stageUpdated.forEach(({ filepath, stats, oid, mode }) => {
+      // The mode is the one being applied, not the one of the file it replaces.
+      if (stats && mode) stats.mode = mode
       index.insert({ filepath, stats, oid })
     })
   })

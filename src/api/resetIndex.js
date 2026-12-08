@@ -120,10 +120,9 @@ export async function resetIndex({
       async function (index) {
         index.delete({ filepath })
         if (oid) {
-          // Stats that carry no mode leave the one the commit records.
-          if (!(stats.mode > 0)) {
-            stats.mode = mode
-          }
+          // The mode is the one the commit records: the working file only
+          // lends its stats.
+          stats.mode = mode
           index.insert({ filepath, stats, oid })
         }
       }
