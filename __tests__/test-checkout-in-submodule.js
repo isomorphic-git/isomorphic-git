@@ -1691,4 +1691,81 @@ describe('checkout', () => {
     ).rejects.toBeInstanceOf(Errors.CheckoutConflictError)
     expect((await fs.lstat(`${dir}/d`)).isSymbolicLink()).toBe(true)
   })
+
+  it('refuses unforced file-to-directory checkout when local executable bit changes with core.filemode=true', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+
+    await fs.mkdir(`${dir}/d`)
+    await fs.write(`${dir}/d/file`, 'hello')
+    await add({ fs, dir, gitdir, filepath: 'd/file' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c1: dir',
+      author,
+      committer: author,
+    })
+    await branch({ fs, dir, gitdir, ref: 'branch-dir' })
+
+    await remove({ fs, dir, gitdir, filepath: 'd/file' })
+    await fs.rm(`${dir}/d/file`)
+    await fs.rmdir(`${dir}/d`)
+    await fs.write(`${dir}/d`, 'hello')
+    await add({ fs, dir, gitdir, filepath: 'd' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'c2: regular file',
+      author,
+      committer: author,
+    })
+    await branch({ fs, dir, gitdir, ref: 'branch-file' })
+
+    await fs.rm(`${dir}/d`)
+    await fs.write(`${dir}/d`, 'hello', { mode: 0o777 })
+    const hasExecBit = ((await fs.lstat(`${dir}/d`)).mode & 0o111) !== 0
+    const trackedFs = hasExecBit
+      ? fs
+      : Object.assign(Object.create(fs), {
+          lstat: async filepath => {
+            const stat = await fs.lstat(filepath)
+            if (filepath === `${dir}/d`) {
+              return Object.assign(Object.create(stat), { mode: 0o100755 })
+            }
+            return stat
+          },
+        })
+
+    await setConfig({ fs, dir, gitdir, path: 'core.filemode', value: true })
+    await expect(
+      checkout({ fs: trackedFs, dir, gitdir, ref: 'branch-dir' })
+    ).rejects.toBeInstanceOf(Errors.CheckoutConflictError)
+    expect((await fs.lstat(`${dir}/d`)).isFile()).toBe(true)
+
+    await setConfig({ fs, dir, gitdir, path: 'core.filemode', value: false })
+    await checkout({ fs: trackedFs, dir, gitdir, ref: 'branch-dir' })
+    expect(await fs.read(`${dir}/d/file`, 'utf8')).toBe('hello')
+
+    await checkout({ fs, dir, gitdir, ref: 'branch-file' })
+    await fs.rm(`${dir}/d`)
+    await fs.write(`${dir}/d`, 'hello', { mode: 0o777 })
+    await setConfig({ fs, dir, gitdir, path: 'core.filemode', value: true })
+    await checkout({
+      fs: trackedFs,
+      dir,
+      gitdir,
+      ref: 'branch-dir',
+      force: true,
+    })
+    expect(await fs.read(`${dir}/d/file`, 'utf8')).toBe('hello')
+  })
 })

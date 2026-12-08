@@ -478,6 +478,14 @@ async function analyze({
   restoreFromIndex,
 }) {
   let count = 0
+  let filemode
+  const getFilemode = async () => {
+    if (filemode === undefined) {
+      const config = await GitConfigManager.get({ fs, gitdir })
+      filemode = Boolean(await config.get('core.filemode'))
+    }
+    return filemode
+  }
   const ops = await _walk({
     fs,
     cache,
@@ -753,14 +761,17 @@ async function analyze({
               }
               // A file replaced by a directory discards workdir modifications,
               // so protect local changes like the blob-blob case does.
-              if (
-                workdir &&
-                !force &&
-                ((await workdir.oid()) !== (await stage.oid()) ||
-                  ((await workdir.mode()) >> 12 === 0b1010) !==
-                    ((await stage.mode()) >> 12 === 0b1010))
-              ) {
-                return ['conflict', fullpath]
+              if (workdir && !force) {
+                const workdirMode = await workdir.mode()
+                const stageMode = await stage.mode()
+                if (
+                  (await workdir.oid()) !== (await stage.oid()) ||
+                  (workdirMode >> 12 === 0b1010) !==
+                    (stageMode >> 12 === 0b1010) ||
+                  ((await getFilemode()) && workdirMode !== stageMode)
+                ) {
+                  return ['conflict', fullpath]
+                }
               }
               return ['update-blob-to-tree', fullpath]
             }
