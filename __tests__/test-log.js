@@ -259,15 +259,17 @@ describe('log', () => {
     const oids = []
     for (let i = 0; i < parentSpec.length; i++) {
       const b = await writeBlob({ fs, dir, blob: Buffer.from(`v${i}\n`) })
-      const entries =
+      const tree =
         i === 0
-          ? [{ mode: '100644', path: 'f.txt', oid: fBlob, type: 'blob' }]
-          : [
-              { mode: '100644', path: `extra${i}.txt`, oid: b, type: 'blob' },
-              { mode: '100644', path: 'f.txt', oid: fBlob, type: 'blob' },
-            ]
-      entries.sort((a, c) => (a.path < c.path ? -1 : a.path > c.path ? 1 : 0))
-      const tree = i === 0 ? fTree : await writeTree({ fs, dir, tree: entries })
+          ? fTree
+          : await writeTree({
+              fs,
+              dir,
+              tree: [
+                { mode: '100644', path: `extra${i}.txt`, oid: b, type: 'blob' },
+                { mode: '100644', path: 'f.txt', oid: fBlob, type: 'blob' },
+              ],
+            })
       const oid = await writeCommit({
         fs,
         dir,
