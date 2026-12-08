@@ -470,6 +470,7 @@ Thanks goes to these wonderful people ([emoji key](https://github.com/kentcdodds
   </tr>
   <tr>
     <td align="center"><a href="https://github.com/bardbess"><img src="https://avatars.githubusercontent.com/u/603684?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Bardoe Bess</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=bardbess" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=bardbess" title="Tests">⚠️</a></td>
+    <td align="center"><a href="https://github.com/ZainnQureshii"><img src="https://avatars.githubusercontent.com/u/43629888?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Zain Qureshi</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=ZainnQureshii" title="Code">💻</a></td>
   </tr>
 </table>
 
