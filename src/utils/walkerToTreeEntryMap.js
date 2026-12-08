@@ -256,16 +256,36 @@ export async function applyTreeChanges({
     },
   })
 
+  // `_walk` lists a directory before its contents, so a deleted directory comes
+  // before its files. Remove files first, then directories deepest first, so
+  // each directory is empty by the time it is removed. Creations and writes
+  // keep the walk's order, which puts each parent before its children.
+  const isRemoval = op => op.method === 'rm' || op.method === 'rmdir'
+  const depth = filepath => filepath.split('/').length
+  const removals = ops
+    .filter(isRemoval)
+    .sort(
+      (a, b) =>
+        (a.method === 'rmdir') - (b.method === 'rmdir') ||
+        depth(b.filepath) - depth(a.filepath)
+    )
+  const additions = ops.filter(op => !isRemoval(op))
+
   // apply the changes to work dir
   await acquireLock(gitdir, async () => {
-    for (const op of ops) {
+    for (const op of [...removals, ...additions]) {
       const currentFilepath = join(dir, op.filepath)
       switch (op.method) {
         case 'rmdir':
           // A symlinked leading directory would point the removal outside the
           // working tree, the same way it would for mkdir and write below.
           await assertNoSymlinkInLeadingPath(fs, dir, op.filepath)
-          await fs.rmdir(currentFilepath)
+          try {
+            await fs.rmdir(currentFilepath)
+          } catch (e) {
+            // Like git, keep a directory that still holds untracked files.
+            if (e.code !== 'ENOTEMPTY') throw e
+          }
           break
         case 'mkdir':
           // Don't mkdir through a symlinked leading path: a parent component that
