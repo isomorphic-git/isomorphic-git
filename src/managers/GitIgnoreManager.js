@@ -29,26 +29,24 @@ export class GitIgnoreManager {
     if (await fs.exists(excludesFile)) {
       excludes = await fs.read(excludesFile, 'utf8')
     }
-    // The .gitignore files that could affect this file: the one in the working
-    // directory and the one in each folder on the way to the file.
-    const pieces = filepath.split('/').filter(Boolean)
-    const rules = []
-    for (let i = 0; i < pieces.length; i++) {
-      const folder = pieces.slice(0, i).join('/')
-      const file = await fs.read(join(dir, folder, '.gitignore'), 'utf8')
-      const ign = ignore()
-      // The patterns in .git/info/exclude are relative to the working directory,
-      // so only the first .gitignore can use them.
-      if (i === 0) ign.add(excludes)
-      ign.add(file)
-      rules.push(ign)
-    }
     // Check each folder on the way to the file, and then the file itself.
     // A rule in a .gitignore deeper in the tree wins over the ones above it,
     // so a folder is ignored when the last .gitignore that matches it ignores it.
     // "It is not possible to re-include a file if a parent directory of that file is excluded. Git doesn’t list excluded directories for performance reasons, so any patterns on contained files have no effect, no matter where they are defined."
     // source: https://git-scm.com/docs/gitignore
+    // So, like Git, only read the .gitignore of a folder once we know that
+    // folder is not ignored.
+    const pieces = filepath.split('/').filter(Boolean)
+    const rules = []
     for (let end = 1; end <= pieces.length; end++) {
+      const folder = pieces.slice(0, end - 1).join('/')
+      const file = await fs.read(join(dir, folder, '.gitignore'), 'utf8')
+      const ign = ignore()
+      // The patterns in .git/info/exclude are relative to the working directory,
+      // so only the first .gitignore can use them.
+      if (end === 1) ign.add(excludes)
+      ign.add(file)
+      rules.push(ign)
       const isFile = end === pieces.length
       let ignoredStatus = false
       for (let i = 0; i < end; i++) {
