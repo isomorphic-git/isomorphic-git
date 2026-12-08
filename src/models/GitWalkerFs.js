@@ -8,8 +8,10 @@ import { shasum } from '../utils/shasum.js'
 
 import { GitObject } from './GitObject.js'
 
-const trustino =
-  typeof process !== 'undefined' ? !(process.platform === 'win32') : true
+// A function, not a constant: reading `process` at load time stops tree-shaking
+function trustino() {
+  return typeof process !== 'undefined' ? !(process.platform === 'win32') : true
+}
 
 export class GitWalkerFs {
   constructor({ fs, dir, gitdir, cache, refresh = true }) {
@@ -172,7 +174,7 @@ export class GitWalkerFs {
                 !stage.flags.intentToAdd &&
                 oid === stage.oid &&
                 (!filemode || stats.mode === stage.mode) &&
-                compareStats(stats, stage, filemode, trustino)
+                compareStats(stats, stage, filemode, trustino())
               ) {
                 if (self.flushed) {
                   // The walk is finished and `flush` already ran, so write
@@ -247,7 +249,7 @@ export class GitWalkerFs {
     const stats = await entry.stat()
     const config = await this._getGitConfig(this.fs, this.gitdir)
     const filemode = await config.get('core.filemode')
-    const changed = !stage || compareStats(stats, stage, filemode, trustino)
+    const changed = !stage || compareStats(stats, stage, filemode, trustino())
     return { stats, filemode, changed }
   }
 
