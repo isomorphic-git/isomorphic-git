@@ -69,13 +69,22 @@ export async function _log({
   // Commits that do not match the author pattern are omitted from the
   // result, but their history is still traversed so that file tracking and
   // `depth` behave as they do without a filter.
+  const emittedFileCommits = filepath ? new Set() : null
   const pushCommit = commit => {
-    if (matchesAuthor(commit)) commits.push(commit)
+    if (
+      !matchesAuthor(commit) ||
+      (emittedFileCommits && emittedFileCommits.has(commit.oid))
+    ) {
+      return
+    }
+    if (emittedFileCommits) emittedFileCommits.add(commit.oid)
+    commits.push(commit)
   }
   const shallowCommits = await GitShallowManager.read({ fs, gitdir })
   const oid = await GitRefManager.resolve({ fs, gitdir, ref })
   const tips = [await _readCommit({ fs, cache, gitdir, oid })]
-  const visited = new Set()
+  const scheduled = new Set([tips[0].oid])
+  const arrivalOrder = new Map([[tips[0].oid, 0]])
   let lastFileOid
   let lastFileMode
   let lastCommit
@@ -85,55 +94,10 @@ export async function _log({
     if (isOk && filepath) pushCommit(commit)
   }
 
-  async function popNextTip() {
-    tips.sort((a, b) => compareAge(a.commit, b.commit))
-    const maxTs = tips[tips.length - 1].commit.committer.timestamp
-    let tieStart = tips.length - 1
-    while (
-      tieStart > 0 &&
-      tips[tieStart - 1].commit.committer.timestamp === maxTs
-    ) {
-      tieStart--
-    }
-    if (tieStart === tips.length - 1) {
-      return tips.pop()
-    }
-
-    const tied = tips.slice(tieStart)
-    const tiedOids = new Set(tied.map(c => c.oid))
-    const ancestorsInTied = new Set()
-
-    for (const root of tied) {
-      const queue = shallowCommits.has(root.oid) ? [] : [...root.commit.parent]
-      const seen = new Set()
-      while (queue.length > 0) {
-        const oid = queue.shift()
-        if (seen.has(oid) || visited.has(oid)) continue
-        seen.add(oid)
-        if (tiedOids.has(oid) && oid !== root.oid) {
-          ancestorsInTied.add(oid)
-          continue
-        }
-        if (shallowCommits.has(oid)) continue
-        const parentCommit = await _readCommit({ fs, cache, gitdir, oid })
-        if (parentCommit.commit.committer.timestamp >= maxTs) {
-          queue.push(...parentCommit.commit.parent)
-        }
-      }
-    }
-
-    for (let i = tips.length - 1; i >= tieStart; i--) {
-      if (!ancestorsInTied.has(tips[i].oid)) {
-        return tips.splice(i, 1)[0]
-      }
-    }
-    return tips.pop()
-  }
-
   while (tips.length > 0) {
-    const commit = await popNextTip()
-    if (visited.has(commit.oid)) continue
-    visited.add(commit.oid)
+    const commit = tips.pop()
+    // File history compares successive trees and may revisit a merge ancestor.
+    if (filepath) scheduled.delete(commit.oid)
 
     // Stop the log if we've hit the age limit
     if (
@@ -226,13 +190,15 @@ export async function _log({
 
     // If this is not a shallow commit...
     if (!shallowCommits.has(commit.oid)) {
-      // Add the parents of this commit to the queue in reverse order so parent[0] is popped first on ties
-      // Note: for the case of a commit with no parents, it will concat an empty array, having no net effect.
-      for (const oid of [...commit.commit.parent].reverse()) {
-        if (!visited.has(oid) && !tips.some(c => c.oid === oid)) {
-          const commit = await _readCommit({ fs, cache, gitdir, oid })
-          tips.push(commit)
+      for (const oid of commit.commit.parent) {
+        if (scheduled.has(oid)) continue
+        const parent = await _readCommit({ fs, cache, gitdir, oid })
+        if (scheduled.has(parent.oid)) continue
+        scheduled.add(parent.oid)
+        if (!arrivalOrder.has(parent.oid)) {
+          arrivalOrder.set(parent.oid, arrivalOrder.size)
         }
+        tips.push(parent)
       }
     }
 
@@ -240,6 +206,13 @@ export async function _log({
     if (tips.length === 0) {
       endCommit(commit)
     }
+
+    // Process tips in order by age, breaking equal-timestamp ties by arrival order
+    tips.sort(
+      (a, b) =>
+        compareAge(a.commit, b.commit) ||
+        arrivalOrder.get(b.oid) - arrivalOrder.get(a.oid)
+    )
   }
   if (includeChanges) {
     for (const commit of commits) {

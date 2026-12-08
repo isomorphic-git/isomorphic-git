@@ -65,7 +65,7 @@ describe('log', () => {
     expect(messages).toEqual(['M', 'B', 'C', 'A'])
   })
 
-  it('keeps transitive descendants ahead of equal-timestamp shared ancestors', async () => {
+  it('processes equal-timestamp tips in arrival order matching git', async () => {
     const { fs, dir } = await makeFixture('test-init')
     await init({ fs, dir, defaultBranch: 'main' })
     const authorT = {
@@ -128,7 +128,85 @@ describe('log', () => {
 
     const commits = await log({ fs, dir, ref: 'main' })
     const messages = commits.map(x => x.commit.message.trim())
-    expect(messages).toEqual(['M', 'C', 'B', 'X', 'Y', 'A'])
+    expect(messages).toEqual(['M', 'C', 'B', 'A', 'X', 'Y'])
+  })
+
+  it('retains the shared ancestor for file history under clock skew', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    await init({ fs, dir, defaultBranch: 'main' })
+    const blobOid = await writeBlob({ fs, dir, blob: Buffer.from('content') })
+    const tree = await writeTree({
+      fs,
+      dir,
+      tree: [{ mode: '100644', path: 'file.txt', oid: blobOid, type: 'blob' }],
+    })
+    const createCommit = (message, parent, age) => {
+      const author = {
+        name: 'Test',
+        email: 'test@example.com',
+        timestamp: 1700000000 + age,
+        timezoneOffset: 0,
+      }
+      return writeCommit({
+        fs,
+        dir,
+        commit: { message, tree, parent, author, committer: author },
+      })
+    }
+    const ancestor = await createCommit('Ancestor', [], 4)
+    const first = await createCommit('First parent', [ancestor], 3)
+    const second = await createCommit('Second parent', [ancestor], 2)
+    const merge = await createCommit('Merge', [first, second], 5)
+
+    const commits = await log({ fs, dir, ref: merge })
+    expect(commits.map(({ commit }) => commit.message.trim())).toEqual([
+      'Merge',
+      'First parent',
+      'Ancestor',
+      'Second parent',
+    ])
+
+    const fileHistory = await log({
+      fs,
+      dir,
+      ref: merge,
+      filepath: 'file.txt',
+    })
+    expect(fileHistory.map(({ oid }) => oid)).toEqual([ancestor])
+  })
+
+  it('emits a shared file-history ancestor only once', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    const createTree = async content => {
+      const oid = await writeBlob({ fs, dir, blob: Buffer.from(content) })
+      return writeTree({
+        fs,
+        dir,
+        tree: [{ mode: '100644', path: 'file.txt', oid, type: 'blob' }],
+      })
+    }
+    const original = await createTree('original')
+    const modified = await createTree('modified')
+    const createCommit = (message, parent, tree, age) => {
+      const author = {
+        name: 'Test',
+        email: 'test@example.com',
+        timestamp: 1700000000 + age,
+        timezoneOffset: 0,
+      }
+      return writeCommit({
+        fs,
+        dir,
+        commit: { message, tree, parent, author, committer: author },
+      })
+    }
+    const ancestor = await createCommit('Ancestor', [], original, 4)
+    const first = await createCommit('First parent', [ancestor], original, 3)
+    const second = await createCommit('Second parent', [ancestor], modified, 2)
+    const merge = await createCommit('Merge', [first, second], original, 5)
+
+    const commits = await log({ fs, dir, ref: merge, filepath: 'file.txt' })
+    expect(commits.map(({ oid }) => oid)).toEqual([ancestor, second])
   })
 
   it('includes commits that only change a file mode', async () => {
