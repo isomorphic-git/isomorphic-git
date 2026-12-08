@@ -312,6 +312,16 @@ describe('GitConfig', () => {
       expect(g).toEqual(2)
     })
 
+    it('numeric boolean', async () => {
+      const config = GitConfig.from(`[core]
+      filemode = 1
+      bare = 0`)
+      const a = await config.get('core.filemode')
+      const b = await config.get('core.bare')
+      expect(a).toEqual(true)
+      expect(b).toEqual(false)
+    })
+
     it('special boolean', async () => {
       const config = GitConfig.from(`[core]
       filemode = off
@@ -756,6 +766,19 @@ describe('GitConfig', () => {
       
       [remote "bar"]
       url = https://bar.com/project.git`)
+    })
+  })
+
+  describe('has section', () => {
+    it('ignores case in the section name and matches the old form, like get', async () => {
+      const config = GitConfig.from(`[Remote "origin"]
+      url = https://foo.com/project.git
+      [remote.upstream]
+      url = https://bar.com/project.git`)
+      expect(await config.hasSection('remote', 'origin')).toBe(true)
+      expect(await config.hasSection('remote', 'upstream')).toBe(true)
+      expect(await config.hasSection('remote', 'mirror')).toBe(false)
+      expect(await config.hasSection('branch', 'origin')).toBe(false)
     })
   })
 })
