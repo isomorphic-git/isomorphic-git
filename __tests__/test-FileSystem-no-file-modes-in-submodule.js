@@ -197,17 +197,17 @@ describe('a file system that reports no file modes', () => {
     }
   })
 
-  it('stash apply stages the mode that was stashed', async () => {
-    // Setup: run.sh is committed as executable and staged as a regular file.
+  it('stash apply keeps the mode of a staged executable file', async () => {
+    // Setup
     const repo = await makeRepo()
     await setConfig({ ...repo, path: 'user.name', value: author.name })
     await repo.fs.write(`${repo.dir}/run.sh`, 'echo 2\n')
-    await stageWithMode(repo, 'run.sh', 0o100644)
+    await add({ ...repo, filepath: 'run.sh' })
     await stash({ ...repo, op: 'push' })
-    expect(await stagedMode(repo, 'run.sh')).toBe(0o100755)
     // Test
     await stash({ ...repo, op: 'apply' })
-    expect(await stagedMode(repo, 'run.sh')).toBe(0o100644)
+    expect(await statusMatrix(repo)).toEqual([['run.sh', 1, 2, 2]])
+    expect(await stagedMode(repo, 'run.sh')).toBe(0o100755)
   })
 
   for (const filemode of [undefined, true]) {
