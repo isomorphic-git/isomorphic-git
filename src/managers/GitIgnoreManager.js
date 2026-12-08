@@ -3,7 +3,6 @@ import '../typedefs.js'
 import ignore from 'ignore'
 
 import { basename } from '../utils/basename.js'
-import { dirname } from '../utils/dirname.js'
 import { join } from '../utils/join.js'
 
 // I'm putting this in a Manager because I reckon it could benefit
@@ -30,42 +29,37 @@ export class GitIgnoreManager {
     if (await fs.exists(excludesFile)) {
       excludes = await fs.read(excludesFile, 'utf8')
     }
-    // Find all the .gitignore files that could affect this file
-    const pairs = [
-      {
-        gitignore: join(dir, '.gitignore'),
-        filepath,
-      },
-    ]
+    // The .gitignore files that could affect this file: the one in the working
+    // directory and the one in each folder on the way to the file.
     const pieces = filepath.split('/').filter(Boolean)
-    for (let i = 1; i < pieces.length; i++) {
+    const rules = []
+    for (let i = 0; i < pieces.length; i++) {
       const folder = pieces.slice(0, i).join('/')
-      const file = pieces.slice(i).join('/')
-      pairs.push({
-        gitignore: join(dir, folder, '.gitignore'),
-        filepath: file,
-      })
-    }
-    let ignoredStatus = false
-    for (const [index, p] of pairs.entries()) {
-      const file = await fs.read(p.gitignore, 'utf8')
+      const file = await fs.read(join(dir, folder, '.gitignore'), 'utf8')
       const ign = ignore()
       // The patterns in .git/info/exclude are relative to the working directory,
-      // so only the first pair, which holds the full filepath, can use them.
-      if (index === 0) ign.add(excludes)
+      // so only the first .gitignore can use them.
+      if (i === 0) ign.add(excludes)
       ign.add(file)
-      // If the parent directory is excluded, we are done.
-      // "It is not possible to re-include a file if a parent directory of that file is excluded. Git doesn’t list excluded directories for performance reasons, so any patterns on contained files have no effect, no matter where they are defined."
-      // source: https://git-scm.com/docs/gitignore
-      const parentdir = dirname(p.filepath)
-      if (parentdir !== '.' && ign.ignores(parentdir)) return true
-      // If the file is currently ignored, test for UNignoring.
-      if (ignoredStatus) {
-        ignoredStatus = !ign.test(p.filepath).unignored
-      } else {
-        ignoredStatus = ign.test(p.filepath).ignored
-      }
+      rules.push(ign)
     }
-    return ignoredStatus
+    // Check each folder on the way to the file, and then the file itself.
+    // A rule in a .gitignore deeper in the tree wins over the ones above it,
+    // so a folder is ignored when the last .gitignore that matches it ignores it.
+    // "It is not possible to re-include a file if a parent directory of that file is excluded. Git doesn’t list excluded directories for performance reasons, so any patterns on contained files have no effect, no matter where they are defined."
+    // source: https://git-scm.com/docs/gitignore
+    for (let end = 1; end <= pieces.length; end++) {
+      const isFile = end === pieces.length
+      let ignoredStatus = false
+      for (let i = 0; i < end; i++) {
+        let path = pieces.slice(i, end).join('/')
+        if (!isFile) path += '/'
+        else if (filepath.endsWith('/')) path += '/'
+        const result = rules[i].test(path)
+        ignoredStatus = ignoredStatus ? !result.unignored : result.ignored
+      }
+      if (ignoredStatus) return true
+    }
+    return false
   }
 }

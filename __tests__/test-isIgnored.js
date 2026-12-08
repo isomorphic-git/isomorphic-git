@@ -103,4 +103,36 @@ describe('isIgnored', () => {
       false
     )
   })
+  it('should let a nested .gitignore re-include a directory ignored by a parent .gitignore', async () => {
+    // Setup
+    const { fs, gitdir, dir } = await makeFixture('test-isIgnored')
+    await writeGitIgnore(fs, dir, ['publish/'])
+    await writeGitIgnore(fs, dir + '/.ci', ['!**'])
+    // Test (the same as `git check-ignore`)
+    expect(
+      await isIgnored({ fs, gitdir, dir, filepath: 'other/publish/a.txt' })
+    ).toBe(true)
+    expect(await isIgnored({ fs, gitdir, dir, filepath: '.ci/publish' })).toBe(
+      false
+    )
+    expect(
+      await isIgnored({ fs, gitdir, dir, filepath: '.ci/publish/a.txt' })
+    ).toBe(false)
+    expect(
+      await isIgnored({ fs, gitdir, dir, filepath: '.ci/publish/deep/a.txt' })
+    ).toBe(false)
+  })
+  it('should not let a nested .gitignore re-include inside a directory that stays ignored', async () => {
+    // Setup
+    const { fs, gitdir, dir } = await makeFixture('test-isIgnored')
+    await writeGitIgnore(fs, dir, ['publish/'])
+    await writeGitIgnore(fs, dir + '/.ci/publish', ['!keep.txt'])
+    // Test
+    expect(
+      await isIgnored({ fs, gitdir, dir, filepath: '.ci/publish/keep.txt' })
+    ).toBe(true)
+    expect(
+      await isIgnored({ fs, gitdir, dir, filepath: '.ci/publish/other.txt' })
+    ).toBe(true)
+  })
 })
