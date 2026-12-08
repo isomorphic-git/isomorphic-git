@@ -9,6 +9,7 @@ import {
   status,
   commit,
   readCommit,
+  remove,
 } from 'isomorphic-git'
 
 import { makeFixtureAsSubmodule } from './__helpers__/FixtureFSSubmodule.js'
@@ -903,6 +904,32 @@ describe('stash apply', () => {
     }
 
     expect(error).toBeNull()
+  })
+
+  it('stash apply removes a deleted folder', async () => {
+    const { fs, dir, gitdir } = await makeFixtureStash('applyStagedFolder')
+    await addUserConfig(fs, dir, gitdir)
+
+    await fs.mkdir(`${dir}/folder`)
+    await fs.write(`${dir}/folder/e.js`, 'commited change - e')
+    await add({ fs, dir, gitdir, filepath: ['folder', 'folder/e.js'] })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      author: { name: 'author', email: 'author@test' },
+      message: 'add folder',
+    })
+
+    await fs.rm(`${dir}/folder/e.js`)
+    await fs.rmdir(`${dir}/folder`)
+    await remove({ fs, dir, gitdir, filepath: 'folder/e.js' })
+
+    await stash({ fs, dir, gitdir, op: 'push' })
+    expect(await fs.exists(`${dir}/folder/e.js`)).toBe(true)
+
+    await stash({ fs, dir, gitdir, op: 'apply' })
+    expect(await fs.exists(`${dir}/folder`)).toBe(false)
   })
 
   it('stash apply with invalid ref idx', async () => {
