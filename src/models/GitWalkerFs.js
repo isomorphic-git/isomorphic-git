@@ -27,6 +27,7 @@ export class GitWalkerFs {
         this._fullpath = fullpath
         this._type = false
         this._mode = false
+        this._modeUnknown = false
         this._stat = false
         this._content = false
         this._oid = false
@@ -91,6 +92,9 @@ export class GitWalkerFs {
         type = 'special'
       }
       entry._type = type
+      // A file system that cannot tell a file's mode reports none (0, or
+      // BrowserFS's -1).
+      entry._modeUnknown = !(stat.mode > 0)
       stat = normalizeStats(stat)
       entry._mode = stat.mode
       // workaround for a BrowserFS edge case
@@ -142,7 +146,11 @@ export class GitWalkerFs {
           const stage = index.entriesMap.get(entry._fullpath)
           const stats = await entry.stat()
           const config = await self._getGitConfig(fs, gitdir)
-          const filemode = await config.get('core.filemode')
+          // With no mode from the file system there is none to compare, as
+          // with `core.filemode` false.
+          const filemode = entry._modeUnknown
+            ? false
+            : await config.get('core.filemode')
           const trustino =
             typeof process !== 'undefined'
               ? !(process.platform === 'win32')
@@ -170,17 +178,24 @@ export class GitWalkerFs {
                 (!filemode || stats.mode === stage.mode) &&
                 compareStats(stats, stage, filemode, trustino)
               ) {
+                // A refresh renews the cached stats of an unchanged file,
+                // never its mode.
+                const refreshed = { ...stats, mode: stage.mode }
                 if (self.flushed) {
                   // The walk is finished and `flush` already ran, so write
                   // it right away.
-                  index.insert({ filepath: entry._fullpath, stats, oid })
+                  index.insert({
+                    filepath: entry._fullpath,
+                    stats: refreshed,
+                    oid,
+                  })
                 } else {
                   // Queue the refresh so `flush` can write all of them to the
                   // index in one go when the walk is finished.
                   self.refreshQueue.push({
                     filepath: entry._fullpath,
                     stage,
-                    stats,
+                    stats: refreshed,
                     oid,
                   })
                 }

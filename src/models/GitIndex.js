@@ -214,11 +214,18 @@ export class GitIndex {
         size: 0,
       }
     }
+    // A file system that cannot tell a file's mode reports none (0, or
+    // BrowserFS's -1).
+    const tellsMode = stats.mode > 0
     stats = normalizeStats(stats)
     const bfilepath = Buffer.from(filepath)
     // Keep the skip-worktree bit of a path outside the sparse checkout.
     // Intent-to-add is cleared, since the path is now staged.
     const existing = stage === 0 ? this._entries.get(filepath) : undefined
+    // In a conflict the path keeps the mode of our side, as git does.
+    const staged =
+      existing && (existing.stages[2] || existing.stages[3] || existing)
+    const keepsMode = !tellsMode && staged && staged.mode >> 12 === 0b1000
     const entry = {
       ctimeSeconds: stats.ctimeSeconds,
       ctimeNanoseconds: stats.ctimeNanoseconds,
@@ -228,8 +235,10 @@ export class GitIndex {
       ino: stats.ino,
       // We provide a fallback value for `mode` here because not all fs
       // implementations assign it, but we use it in GitTree.
+      // A file already staged keeps the mode it is staged with: only a file
+      // system that knows the executable bit can change it.
       // '100644' is for a "regular non-executable file"
-      mode: stats.mode || 0o100644,
+      mode: keepsMode ? staged.mode : stats.mode || 0o100644,
       uid: stats.uid,
       gid: stats.gid,
       size: stats.size,

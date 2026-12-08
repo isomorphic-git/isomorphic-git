@@ -368,6 +368,9 @@ export async function _checkout({
                     // TODO: Figure out how git handles this internally.
                     if (mode === 0o100755) {
                       stats.mode = 0o755
+                    } else if (mode === 0o100644 && !(stats.mode > 0)) {
+                      // Nor can a file system without modes say the bit is gone.
+                      stats.mode = 0o644
                     }
                     // Submodules are present in the git index but use a unique mode different from trees
                     if (method === 'mkdir-index') {
@@ -772,6 +775,9 @@ async function updateWorkingDir(
   const stats = await fs.lstat(filepath)
   if (mode === 0o100755) {
     stats.mode = 0o755
+  } else if (mode === 0o100644 && !(stats.mode > 0)) {
+    // Nor can a file system without modes say the bit is gone.
+    stats.mode = 0o644
   }
   if (method === 'mkdir-index') {
     stats.mode = 0o160000

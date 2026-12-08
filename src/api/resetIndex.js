@@ -9,7 +9,7 @@ import { assertParameter } from '../utils/assertParameter.js'
 import { discoverGitdir } from '../utils/discoverGitdir.js'
 import { hashObject } from '../utils/hashObject.js'
 import { join } from '../utils/join.js'
-import { resolveFilepath } from '../utils/resolveFilepath.js'
+import { resolveFilepathEntry } from '../utils/resolveFilepath.js'
 
 /**
  * Reset a file in the git index (aka staging area)
@@ -48,6 +48,7 @@ export async function resetIndex({
     const updatedGitdir = await discoverGitdir({ fsp: fs, dotgit: gitdir })
 
     let oid
+    let mode
     let workdirOid
 
     try {
@@ -67,13 +68,15 @@ export async function resetIndex({
     if (oid) {
       try {
         // Resolve blob
-        oid = await resolveFilepath({
+        const entry = await resolveFilepathEntry({
           fs,
           cache,
           gitdir: updatedGitdir,
           oid,
           filepath,
         })
+        oid = entry.oid
+        mode = parseInt(entry.mode, 8)
       } catch (e) {
         // The path is not in the commit, so reset it to a "deleted" state
         if (
@@ -117,6 +120,10 @@ export async function resetIndex({
       async function (index) {
         index.delete({ filepath })
         if (oid) {
+          // Stats that carry no mode leave the one the commit records.
+          if (!(stats.mode > 0)) {
+            stats.mode = mode
+          }
           index.insert({ filepath, stats, oid })
         }
       }
