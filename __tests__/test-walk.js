@@ -13,6 +13,7 @@ import {
   init,
   writeRef,
   updateIndex,
+  writeBlob,
 } from 'isomorphic-git'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
@@ -877,5 +878,40 @@ describe('walk', () => {
     })
     // One for the walk, and one for e.txt, whose stats differ
     expect(indexChecks).toBe(2)
+  })
+
+  it('returns the oid of the content it returned when the index changes during a walk with core.autocrlf', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    await init({ fs, dir, gitdir })
+    const crlf = 'one\r\ntwo\r\n'
+    await fs.write(`${dir}/b.txt`, crlf)
+    await add({ fs, dir, gitdir, filepath: 'b.txt' })
+    await setConfig({ fs, dir, gitdir, path: 'core.autocrlf', value: true })
+    const { oid: crlfOid } = await hashBlob({ object: crlf })
+    const lfOid = await writeBlob({
+      fs,
+      dir,
+      gitdir,
+      blob: Buffer.from('one\ntwo\n'),
+    })
+    // Test
+    const [result] = await walk({
+      fs,
+      dir,
+      gitdir,
+      trees: [WORKDIR()],
+      map: async (filepath, [workdir]) => {
+        // The root reads the index before b.txt is staged again
+        if (filepath === '.') return workdir.oid()
+        // Another writer, with its own cache, stages b.txt as LF
+        await updateIndex({ fs, dir, gitdir, filepath, oid: lfOid, add: true })
+        const content = Buffer.from(await workdir.content()).toString()
+        return { content, oid: await workdir.oid() }
+      },
+    })
+    // The walk reads the index once, so the CRLF blob there keeps the
+    // content as it is and its oid is the one returned
+    expect(result).toEqual({ content: crlf, oid: crlfOid })
   })
 })

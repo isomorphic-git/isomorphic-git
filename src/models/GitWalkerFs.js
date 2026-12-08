@@ -221,9 +221,9 @@ export class GitWalkerFs {
     })
   }
 
-  // Until `flush` the walk only reads the index, so check clean files
-  // against one copy without the lock. Returns false for any other file.
-  async _cleanOid(entry) {
+  // Until `flush` the walk only reads the index, so it reads one copy
+  // without the lock.
+  async _indexSnapshot() {
     const { fs, gitdir, cache } = this
     if (!this.indexPromise) {
       this.indexPromise = GitIndexManager.acquire(
@@ -231,7 +231,12 @@ export class GitWalkerFs {
         index => index
       )
     }
-    const stage = (await this.indexPromise).entriesMap.get(entry._fullpath)
+    return this.indexPromise
+  }
+
+  // Check clean files against the snapshot. Returns false for any other file.
+  async _cleanOid(entry) {
+    const stage = (await this._indexSnapshot()).entriesMap.get(entry._fullpath)
     if (!stage) return false
     const { changed } = await this._checkStats(entry, stage)
     return changed ? false : stage.oid
@@ -249,7 +254,10 @@ export class GitWalkerFs {
   async _hasCrlfInIndex(entry) {
     const { fs, gitdir, cache } = this
     let stage = entry._stage
-    if (stage === undefined) {
+    if (stage === undefined && !this.flushed) {
+      // Same index as `_cleanOid`, so content and oid agree
+      stage = (await this._indexSnapshot()).entriesMap.get(entry._fullpath)
+    } else if (stage === undefined) {
       stage = await GitIndexManager.acquire({ fs, gitdir, cache }, index =>
         index.entriesMap.get(entry._fullpath)
       )
