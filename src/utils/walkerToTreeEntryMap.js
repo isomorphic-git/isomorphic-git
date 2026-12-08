@@ -5,7 +5,6 @@ import { _walk } from '../commands/walk.js'
 import { _writeTree } from '../commands/writeTree.js'
 import { InternalError } from '../errors/InternalError.js'
 import { NotFoundError } from '../errors/NotFoundError.js'
-import { GitIgnoreManager } from '../managers/GitIgnoreManager.js'
 import { GitIndexManager } from '../managers/GitIndexManager.js'
 import { _readObject } from '../storage/readObject.js'
 import { readObjectLoose } from '../storage/readObjectLoose.js'
@@ -101,12 +100,7 @@ export async function writeTreeChanges({
   const changedEntries = []
   // transform WalkerEntry objects into the desired format
   const map = async (filepath, [head, stage]) => {
-    if (
-      filepath === '.' ||
-      (await GitIgnoreManager.isIgnored({ fs, dir, gitdir, filepath }))
-    ) {
-      return
-    }
+    if (filepath === '.') return
 
     if (stage) {
       if (
