@@ -892,10 +892,21 @@ describe('walk', () => {
     }
     let reading = 0
     let maxReading = 0
+    // Hold reads until 16 are in flight, so the count does not depend on
+    // how fast each read is. The timeout lets a lower limit fail fast.
+    let saturated
+    const allSlotsUsed = new Promise(resolve => (saturated = resolve))
     const read = fs.read.bind(fs)
     fs.read = async (filepath, ...args) => {
       const hashed = files.some(f => filepath.endsWith(`/${f}`))
-      if (hashed) maxReading = Math.max(maxReading, ++reading)
+      if (hashed) {
+        maxReading = Math.max(maxReading, ++reading)
+        if (reading >= 16) saturated()
+        await Promise.race([
+          allSlotsUsed,
+          new Promise(resolve => setTimeout(resolve, 100)),
+        ])
+      }
       try {
         return await read(filepath, ...args)
       } finally {
