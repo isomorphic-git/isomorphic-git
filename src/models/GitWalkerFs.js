@@ -180,13 +180,13 @@ export class GitWalkerFs {
               ) {
                 // A refresh renews the cached stats of an unchanged file,
                 // never its mode.
-                const refreshed = { ...stats, mode: stage.mode }
+                const refreshedStats = { ...stats, mode: stage.mode }
                 if (self.flushed) {
                   // The walk is finished and `flush` already ran, so write
                   // it right away.
                   index.insert({
                     filepath: entry._fullpath,
-                    stats: refreshed,
+                    stats: refreshedStats,
                     oid,
                   })
                 } else {
@@ -195,7 +195,7 @@ export class GitWalkerFs {
                   self.refreshQueue.push({
                     filepath: entry._fullpath,
                     stage,
-                    stats: refreshed,
+                    stats: refreshedStats,
                     oid,
                   })
                 }

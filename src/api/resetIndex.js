@@ -48,7 +48,7 @@ export async function resetIndex({
     const updatedGitdir = await discoverGitdir({ fsp: fs, dotgit: gitdir })
 
     let oid
-    let mode
+    let commitMode
     let workdirOid
 
     try {
@@ -68,15 +68,15 @@ export async function resetIndex({
     if (oid) {
       try {
         // Resolve blob
-        const entry = await resolveFilepathEntry({
+        const treeEntry = await resolveFilepathEntry({
           fs,
           cache,
           gitdir: updatedGitdir,
           oid,
           filepath,
         })
-        oid = entry.oid
-        mode = parseInt(entry.mode, 8)
+        oid = treeEntry.oid
+        commitMode = parseInt(treeEntry.mode, 8)
       } catch (e) {
         // The path is not in the commit, so reset it to a "deleted" state
         if (
@@ -122,7 +122,7 @@ export async function resetIndex({
         if (oid) {
           // The mode is the one the commit records: the working file only
           // lends its stats.
-          stats.mode = mode
+          stats.mode = commitMode
           index.insert({ filepath, stats, oid })
         }
       }
