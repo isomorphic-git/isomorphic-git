@@ -209,6 +209,90 @@ describe('log', () => {
     expect(commits.map(({ oid }) => oid)).toEqual([ancestor, second])
   })
 
+  it('does not re-walk re-scheduled same-second merge ancestors for filepath', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    await init({ fs, dir, defaultBranch: 'main' })
+    const parentSpec = [
+      [],
+      [0],
+      [0],
+      [1, 0, 2],
+      [0, 2, 3],
+      [4],
+      [5, 1],
+      [6, 0, 2],
+      [4, 6],
+      [8, 6, 7],
+      [9],
+      [9, 10],
+      [11, 9],
+      [11, 9, 12],
+      [9, 12, 13],
+      [9, 10],
+      [15, 14, 11],
+      [16, 9],
+      [10, 17],
+      [16, 17, 9],
+      [11, 15, 9],
+      [9, 16, 19],
+      [17, 9, 16],
+      [20, 4],
+      [22, 9, 21],
+      [24, 9, 16],
+      [5, 8, 13],
+      [9, 16, 24],
+      [27, 0, 2],
+      [28, 6, 4],
+    ]
+    const fBlob = await writeBlob({ fs, dir, blob: Buffer.from('hello\n') })
+    const fTree = await writeTree({
+      fs,
+      dir,
+      tree: [{ mode: '100644', path: 'f.txt', oid: fBlob, type: 'blob' }],
+    })
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+    const oids = []
+    for (let i = 0; i < parentSpec.length; i++) {
+      const b = await writeBlob({ fs, dir, blob: Buffer.from(`v${i}\n`) })
+      const entries =
+        i === 0
+          ? [{ mode: '100644', path: 'f.txt', oid: fBlob, type: 'blob' }]
+          : [
+              { mode: '100644', path: `extra${i}.txt`, oid: b, type: 'blob' },
+              { mode: '100644', path: 'f.txt', oid: fBlob, type: 'blob' },
+            ]
+      entries.sort((a, c) => (a.path < c.path ? -1 : a.path > c.path ? 1 : 0))
+      const tree = i === 0 ? fTree : await writeTree({ fs, dir, tree: entries })
+      const oid = await writeCommit({
+        fs,
+        dir,
+        commit: {
+          message: `c${i}\n`,
+          tree,
+          parent: parentSpec[i].map(p => oids[p]),
+          author,
+          committer: author,
+        },
+      })
+      oids.push(oid)
+    }
+
+    let readCalls = 0
+    const origRead = fs.read.bind(fs)
+    fs.read = (...args) => {
+      readCalls++
+      return origRead(...args)
+    }
+    const commits = await log({ fs, dir, ref: oids[29], filepath: 'f.txt' })
+    expect(commits.map(({ oid }) => oid)).toEqual([oids[0]])
+    expect(readCalls).toBeLessThan(1000)
+  })
+
   it('includes commits that only change a file mode', async () => {
     const { fs, dir } = await makeFixture('test-init')
     const author = {

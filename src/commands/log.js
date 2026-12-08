@@ -85,6 +85,7 @@ export async function _log({
   const tips = [await _readCommit({ fs, cache, gitdir, oid })]
   const scheduled = new Set([tips[0].oid])
   const arrivalOrder = new Map([[tips[0].oid, 0]])
+  let arrivals = 1
   let lastFileOid
   let lastFileMode
   let lastCommit
@@ -195,9 +196,7 @@ export async function _log({
         const parent = await _readCommit({ fs, cache, gitdir, oid })
         if (scheduled.has(parent.oid)) continue
         scheduled.add(parent.oid)
-        if (!arrivalOrder.has(parent.oid)) {
-          arrivalOrder.set(parent.oid, arrivalOrder.size)
-        }
+        arrivalOrder.set(parent.oid, arrivals++)
         tips.push(parent)
       }
     }
