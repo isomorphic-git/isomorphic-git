@@ -241,7 +241,10 @@ export class GitWalkerFs {
     const stage = (await this._indexSnapshot()).entriesMap.get(entry._fullpath)
     if (!stage) return false
     const { changed } = await this._checkStats(entry, stage)
-    return changed ? false : stage.oid
+    if (changed) return false
+    // So `content` uses the same index entry as this oid
+    entry._stage = stage
+    return stage.oid
   }
 
   // `changed` is true if the file's stats differ from its index entry.

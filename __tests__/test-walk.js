@@ -914,4 +914,38 @@ describe('walk', () => {
     // content as it is and its oid is the one returned
     expect(result).toEqual({ content: crlf, oid: crlfOid })
   })
+
+  it('returns content that matches the oid of a clean file when the index changes after the walk with core.autocrlf', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    await init({ fs, dir, gitdir })
+    const crlf = 'one\r\ntwo\r\n'
+    await fs.write(`${dir}/b.txt`, crlf)
+    await add({ fs, dir, gitdir, filepath: 'b.txt' })
+    await setConfig({ fs, dir, gitdir, path: 'core.autocrlf', value: true })
+    const { oid: crlfOid } = await hashBlob({ object: crlf })
+    const lfOid = await writeBlob({
+      fs,
+      dir,
+      gitdir,
+      blob: Buffer.from('one\ntwo\n'),
+    })
+    const [, entry] = await walk({
+      fs,
+      dir,
+      gitdir,
+      trees: [WORKDIR()],
+      map: async (filepath, [workdir]) => {
+        await workdir.oid()
+        return workdir
+      },
+    })
+    // Test
+    await updateIndex({ fs, dir, gitdir, filepath: 'b.txt', oid: lfOid })
+    const content = Buffer.from(await entry.content()).toString()
+    expect({ content, oid: await entry.oid() }).toEqual({
+      content: crlf,
+      oid: crlfOid,
+    })
+  })
 })
