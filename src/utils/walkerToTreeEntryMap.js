@@ -221,12 +221,8 @@ export async function applyTreeChanges({
     gitdir,
     trees: [TREE({ ref: parentCommit }), TREE({ ref: stashCommit })],
     map: async (filepath, [parent, stash]) => {
-      if (
-        filepath === '.' ||
-        (await GitIgnoreManager.isIgnored({ fs, dir, gitdir, filepath }))
-      ) {
-        return
-      }
+      // Both trees are commits, so every path is tracked: ignore rules don't apply
+      if (filepath === '.') return
       const type = stash ? await stash.type() : await parent.type()
       if (type !== 'tree' && type !== 'blob') {
         return
