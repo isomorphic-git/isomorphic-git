@@ -419,4 +419,112 @@ describe('checkout symlinked leading path', () => {
       fsp.readFile(join(sink, 'inside'), 'utf8')
     ).rejects.toBeDefined()
   })
+
+  describe('when a path changes between a directory and a file', () => {
+    const author = {
+      name: 't',
+      email: 't@t',
+      timestamp: 1000,
+      timezoneOffset: 0,
+    }
+
+    async function writeCommit(fs, dir, gitdir, files, parent) {
+      // files: { 'a/d': 'x\n' } or { 'a/d/f': 'x\n' }
+      async function tree(entries) {
+        const out = []
+        for (const [name, value] of Object.entries(entries)) {
+          if (typeof value === 'string') {
+            const oid = await git.writeBlob({
+              fs,
+              dir,
+              gitdir,
+              blob: Buffer.from(value),
+            })
+            out.push({ mode: '100644', path: name, oid, type: 'blob' })
+          } else {
+            const oid = await tree(value)
+            out.push({ mode: '040000', path: name, oid, type: 'tree' })
+          }
+        }
+        return git.writeTree({ fs, dir, gitdir, tree: out })
+      }
+      return git.writeCommit({
+        fs,
+        dir,
+        gitdir,
+        commit: {
+          message: 'c\n',
+          tree: await tree(files),
+          parent: parent ? [parent] : [],
+          author,
+          committer: author,
+        },
+      })
+    }
+
+    async function setup(from, to) {
+      const { fs, dir, gitdir } = await makeFixture(
+        'test-checkout-symlink-leading-path'
+      )
+      await git.init({ fs, dir, gitdir })
+      const a = await writeCommit(fs, dir, gitdir, from)
+      const b = await writeCommit(fs, dir, gitdir, to, a)
+      await git.writeRef({
+        fs,
+        dir,
+        gitdir,
+        ref: 'refs/heads/base',
+        value: a,
+        force: true,
+      })
+      await git.writeRef({
+        fs,
+        dir,
+        gitdir,
+        ref: 'refs/heads/next',
+        value: b,
+        force: true,
+      })
+      await git.writeRef({
+        fs,
+        dir,
+        gitdir,
+        ref: 'HEAD',
+        value: 'refs/heads/base',
+        symbolic: true,
+        force: true,
+      })
+      await git.checkout({ fs, dir, gitdir, ref: 'base', force: true })
+      // Move `a` outside the working tree and leave a symlink to it.
+      const sink = `${dir}-sink-a`
+      await fsp.rm(sink, { recursive: true, force: true })
+      await fsp.rename(join(dir, 'a'), sink)
+      try {
+        await fsp.symlink(sink, join(dir, 'a'))
+      } catch (e) {
+        return null // symlinks not permitted here
+      }
+      return { fs, dir, gitdir, sink }
+    }
+
+    it('does not delete a file through a symlinked parent (file to directory)', async () => {
+      const ctx = await setup({ a: { d: 'x\n' } }, { a: { d: { f: 'y\n' } } })
+      if (!ctx) return
+      const { fs, dir, gitdir, sink } = ctx
+      try {
+        await git.checkout({ fs, dir, gitdir, ref: 'next' })
+      } catch (e) {}
+      expect(await fsp.readFile(join(sink, 'd'), 'utf8')).toBe('x\n')
+    })
+
+    it('does not delete a directory through a symlinked parent (directory to file, force)', async () => {
+      const ctx = await setup({ a: { b: { f: 'x\n' } } }, { a: { b: 'y\n' } })
+      if (!ctx) return
+      const { fs, dir, gitdir, sink } = ctx
+      try {
+        await git.checkout({ fs, dir, gitdir, ref: 'next', force: true })
+      } catch (e) {}
+      expect(await fsp.readFile(join(sink, 'b', 'f'), 'utf8')).toBe('x\n')
+    })
+  })
 })
