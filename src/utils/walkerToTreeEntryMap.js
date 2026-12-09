@@ -5,7 +5,6 @@ import { _walk } from '../commands/walk.js'
 import { _writeTree } from '../commands/writeTree.js'
 import { InternalError } from '../errors/InternalError.js'
 import { NotFoundError } from '../errors/NotFoundError.js'
-import { GitIgnoreManager } from '../managers/GitIgnoreManager.js'
 import { GitIndexManager } from '../managers/GitIndexManager.js'
 import { _readObject } from '../storage/readObject.js'
 import { readObjectLoose } from '../storage/readObjectLoose.js'
@@ -101,12 +100,7 @@ export async function writeTreeChanges({
   const changedEntries = []
   // transform WalkerEntry objects into the desired format
   const map = async (filepath, [head, stage]) => {
-    if (
-      filepath === '.' ||
-      (await GitIgnoreManager.isIgnored({ fs, dir, gitdir, filepath }))
-    ) {
-      return
-    }
+    if (filepath === '.') return
 
     if (stage) {
       if (
@@ -194,6 +188,13 @@ export async function writeTreeChanges({
   return _writeTree({ fs, gitdir, tree: treeEntries })
 }
 
+/**
+ * Writes the changes between two commits to the working tree and, with `wasStaged`, to the index.
+ *
+ * @param {object} args
+ * @param {boolean} [args.stageDeletions = false] - with `wasStaged`, remove files the change deletes from the index
+ * (cherry-pick); without it their index entries keep the parent's version (stash apply)
+ */
 export async function applyTreeChanges({
   fs,
   dir,
@@ -201,6 +202,7 @@ export async function applyTreeChanges({
   stashCommit,
   parentCommit,
   wasStaged,
+  stageDeletions = false,
 }) {
   const dirRemoved = []
   const stageUpdated = []
@@ -213,12 +215,8 @@ export async function applyTreeChanges({
     gitdir,
     trees: [TREE({ ref: parentCommit }), TREE({ ref: stashCommit })],
     map: async (filepath, [parent, stash]) => {
-      if (
-        filepath === '.' ||
-        (await GitIgnoreManager.isIgnored({ fs, dir, gitdir, filepath }))
-      ) {
-        return
-      }
+      // Both trees are commits, so every path is tracked: ignore rules don't apply
+      if (filepath === '.') return
       const type = stash ? await stash.type() : await parent.type()
       if (type !== 'tree' && type !== 'blob') {
         return
@@ -228,8 +226,13 @@ export async function applyTreeChanges({
       if (!stash && parent) {
         const method = type === 'tree' ? 'rmdir' : 'rm'
         if (type === 'tree') dirRemoved.push(filepath)
-        if (type === 'blob' && wasStaged)
-          stageUpdated.push({ filepath, oid: await parent.oid() }) // stats is undefined, will stage the deletion with index.insert
+        if (type === 'blob' && wasStaged) {
+          stageUpdated.push(
+            stageDeletions
+              ? { filepath, deleted: true }
+              : { filepath, oid: await parent.oid() } // stats is undefined: index.insert keeps the entry with the parent's oid
+          )
+        }
         return { method, filepath }
       }
 
@@ -312,8 +315,9 @@ export async function applyTreeChanges({
 
   // update the stage
   await GitIndexManager.acquire({ fs, gitdir, cache: {} }, async index => {
-    stageUpdated.forEach(({ filepath, stats, oid }) => {
-      index.insert({ filepath, stats, oid })
+    stageUpdated.forEach(({ filepath, stats, oid, deleted }) => {
+      if (deleted) index.delete({ filepath })
+      else index.insert({ filepath, stats, oid })
     })
   })
 }

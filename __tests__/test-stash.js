@@ -1297,3 +1297,49 @@ describe('stash regression #2138', () => {
     ])
   })
 })
+
+describe('stash with a tracked file matching .gitignore', () => {
+  // build.log is tracked, and .gitignore (also committed) matches it: git
+  // applies ignore rules only to untracked files, so stash keeps it
+  const commitTrackedIgnored = async (fs, dir, gitdir) => {
+    await addUserConfig(fs, dir, gitdir)
+    await fs.write(`${dir}/.gitignore`, '*.log\n')
+    await fs.write(`${dir}/build.log`, 'log')
+    await add({ fs, dir, gitdir, filepath: '.gitignore' })
+    await add({ fs, dir, gitdir, filepath: 'build.log', force: true })
+    await commit({ fs, dir, gitdir, message: 'track build.log' })
+  }
+
+  it('stash push and pop keep an unchanged tracked file matching .gitignore', async () => {
+    const { fs, dir, gitdir } = await makeFixtureStash('ignoredTrackedKeep')
+    await commitTrackedIgnored(fs, dir, gitdir)
+
+    await fs.write(`${dir}/a.txt`, 'unstaged changes - a')
+    await stash({ fs, dir, gitdir })
+    expect((await fs.read(`${dir}/build.log`)).toString()).toBe('log')
+
+    await stash({ fs, dir, gitdir, op: 'pop' })
+    expect((await fs.read(`${dir}/build.log`)).toString()).toBe('log')
+    expect(await status({ fs, dir, gitdir, filepath: 'build.log' })).toBe(
+      'unmodified'
+    )
+    expect(await status({ fs, dir, gitdir, filepath: 'a.txt' })).toBe(
+      '*modified'
+    )
+  })
+
+  it('stash push and pop restore an edit to a tracked file matching .gitignore', async () => {
+    const { fs, dir, gitdir } = await makeFixtureStash('ignoredTrackedEdit')
+    await commitTrackedIgnored(fs, dir, gitdir)
+
+    await fs.write(`${dir}/build.log`, 'log - edited')
+    await stash({ fs, dir, gitdir })
+    expect((await fs.read(`${dir}/build.log`)).toString()).toBe('log')
+
+    await stash({ fs, dir, gitdir, op: 'pop' })
+    expect((await fs.read(`${dir}/build.log`)).toString()).toBe('log - edited')
+    expect(await status({ fs, dir, gitdir, filepath: 'build.log' })).toBe(
+      '*modified'
+    )
+  })
+})

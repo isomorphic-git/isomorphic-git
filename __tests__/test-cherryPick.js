@@ -13,10 +13,12 @@ import {
   checkout,
   readCommit,
   resolveRef,
+  listFiles,
   log,
   remove,
   setConfig,
   status,
+  statusMatrix,
 } from 'isomorphic-git'
 import { GitIndexManager } from 'isomorphic-git/internal-apis'
 
@@ -748,5 +750,138 @@ describe('cherryPick', () => {
         'untracked\n'
       )
     })
+  })
+  it('cherry-pick of a commit that deletes a file removes it from the index', async () => {
+    const { fs, dir, gitdir } = await makeFixture('tmp-cherry-delete')
+    await init({ fs, dir, gitdir })
+    const author = {
+      name: 'Author',
+      email: 'author@example.com',
+      timestamp: 1600000000,
+      timezoneOffset: 0,
+    }
+    await fs._writeFile(join(dir, 'file.txt'), 'base\n')
+    await fs._writeFile(join(dir, 'gone.txt'), 'deleted on feature\n')
+    await add({ fs, dir, gitdir, filepath: ['file.txt', 'gone.txt'] })
+    await gitCommit({ fs, dir, gitdir, message: 'base', author })
+
+    await branch({ fs, dir, gitdir, ref: 'feature' })
+    await checkout({ fs, dir, gitdir, ref: 'feature' })
+    await remove({ fs, dir, gitdir, filepath: 'gone.txt' })
+    await fs.rm(join(dir, 'gone.txt'))
+    const featureOid = await gitCommit({
+      fs,
+      dir,
+      gitdir,
+      message: 'delete gone.txt',
+      author,
+    })
+
+    await checkout({ fs, dir, gitdir, ref: 'master' })
+    await fs._writeFile(join(dir, 'master.txt'), 'master\n')
+    await add({ fs, dir, gitdir, filepath: 'master.txt' })
+    await gitCommit({ fs, dir, gitdir, message: 'master update', author })
+
+    await cherryPick({ fs, dir, gitdir, oid: featureOid, committer: author })
+
+    // Like `git cherry-pick`: gone from the working tree, the index and HEAD
+    expect(await fs.exists(join(dir, 'gone.txt'))).toBe(false)
+    expect(await listFiles({ fs, dir, gitdir })).toEqual([
+      'file.txt',
+      'master.txt',
+    ])
+    expect(await status({ fs, dir, gitdir, filepath: 'gone.txt' })).toBe(
+      'absent'
+    )
+  })
+  it('cherry-pick of a commit that deletes a tracked file matching .gitignore removes it', async () => {
+    const { fs, dir, gitdir } = await makeFixture('tmp-cherry-delete-ignored')
+
+    await init({ fs, dir, gitdir })
+    const author = {
+      name: 'Author',
+      email: 'author@example.com',
+      timestamp: 1600000000,
+      timezoneOffset: 0,
+    }
+    // build.log is tracked, then matched by .gitignore
+    await fs._writeFile(join(dir, 'file.txt'), 'base\n')
+    await fs._writeFile(join(dir, 'build.log'), 'log\n')
+    await add({ fs, dir, gitdir, filepath: ['file.txt', 'build.log'] })
+    await gitCommit({ fs, dir, gitdir, message: 'base', author })
+    await fs._writeFile(join(dir, '.gitignore'), '*.log\n')
+    await add({ fs, dir, gitdir, filepath: '.gitignore' })
+    await gitCommit({ fs, dir, gitdir, message: 'ignore logs', author })
+
+    await branch({ fs, dir, gitdir, ref: 'feature' })
+    await checkout({ fs, dir, gitdir, ref: 'feature' })
+    await remove({ fs, dir, gitdir, filepath: 'build.log' })
+    await fs.rm(join(dir, 'build.log'))
+    const featureOid = await gitCommit({
+      fs,
+      dir,
+      gitdir,
+      message: 'delete build.log',
+      author,
+    })
+
+    await checkout({ fs, dir, gitdir, ref: 'master' })
+    await fs._writeFile(join(dir, 'master.txt'), 'master\n')
+    await add({ fs, dir, gitdir, filepath: 'master.txt' })
+    await gitCommit({ fs, dir, gitdir, message: 'master update', author })
+
+    await cherryPick({ fs, dir, gitdir, oid: featureOid, committer: author })
+
+    // Like `git cherry-pick`: ignore rules apply only to untracked files
+    expect(await fs.exists(join(dir, 'build.log'))).toBe(false)
+    expect(await listFiles({ fs, dir, gitdir })).toEqual([
+      '.gitignore',
+      'file.txt',
+      'master.txt',
+    ])
+  })
+  it('cherry-pick of a commit that changes a tracked file matching .gitignore updates it', async () => {
+    const { fs, dir, gitdir } = await makeFixture('tmp-cherry-change-ignored')
+
+    await init({ fs, dir, gitdir })
+    const author = {
+      name: 'Author',
+      email: 'author@example.com',
+      timestamp: 1600000000,
+      timezoneOffset: 0,
+    }
+    // build.log is tracked, then matched by .gitignore
+    await fs._writeFile(join(dir, 'file.txt'), 'base\n')
+    await fs._writeFile(join(dir, 'build.log'), 'log\n')
+    await add({ fs, dir, gitdir, filepath: ['file.txt', 'build.log'] })
+    await gitCommit({ fs, dir, gitdir, message: 'base', author })
+    await fs._writeFile(join(dir, '.gitignore'), '*.log\n')
+    await add({ fs, dir, gitdir, filepath: '.gitignore' })
+    await gitCommit({ fs, dir, gitdir, message: 'ignore logs', author })
+
+    await branch({ fs, dir, gitdir, ref: 'feature' })
+    await checkout({ fs, dir, gitdir, ref: 'feature' })
+    await fs._writeFile(join(dir, 'build.log'), 'changed\n')
+    await add({ fs, dir, gitdir, filepath: 'build.log', force: true })
+    const featureOid = await gitCommit({
+      fs,
+      dir,
+      gitdir,
+      message: 'change build.log',
+      author,
+    })
+
+    await checkout({ fs, dir, gitdir, ref: 'master' })
+    await fs._writeFile(join(dir, 'master.txt'), 'master\n')
+    await add({ fs, dir, gitdir, filepath: 'master.txt' })
+    await gitCommit({ fs, dir, gitdir, message: 'master update', author })
+
+    await cherryPick({ fs, dir, gitdir, oid: featureOid, committer: author })
+
+    // Like `git cherry-pick`: ignore rules apply only to untracked files
+    expect(await fs.read(join(dir, 'build.log'), 'utf8')).toBe('changed\n')
+    expect(
+      await statusMatrix({ fs, dir, gitdir, filepaths: ['build.log'] })
+    ).toEqual([['build.log', 1, 1, 1]])
   })
 })
