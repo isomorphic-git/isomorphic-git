@@ -307,31 +307,33 @@ describe('a file system that reports file modes', () => {
     expect(await stagedMode(repo, 'run.sh')).toBe(0o100755)
   })
 
-  it('merge stages a file their side made non-executable as a regular file', async () => {
-    // Setup: both sides change run.sh, and `theirs` makes it non-executable.
-    const repo = await makeRepo({ reportsModes: true })
-    const { fs, dir } = repo
-    await fs.write(`${dir}/run.sh`, 'echo 1\necho 2\necho 3\n')
-    await stageWithMode(repo, 'run.sh', 0o100755)
-    await commit({ ...repo, author, message: 'base' })
-    await branch({ ...repo, ref: 'theirs', checkout: true })
-    await fs.write(`${dir}/run.sh`, 'echo 1\necho 2\necho theirs\n')
-    await stageWithMode(repo, 'run.sh', 0o100644)
-    await commit({ ...repo, author, message: 'theirs' })
-    await checkout({ ...repo, ref: 'main', force: true })
-    await fs.write(`${dir}/run.sh`, 'echo ours\necho 2\necho 3\n')
-    await stageWithMode(repo, 'run.sh', 0o100755)
-    await commit({ ...repo, author, message: 'ours' })
-    // Test
-    await merge({
-      ...repo,
-      ours: 'main',
-      theirs: 'theirs',
-      abortOnConflict: false,
-      author,
+  for (const theirMode of [0o100755, 0o100644]) {
+    it(`merge stages the mode of the merged file (${theirMode.toString(8)})`, async () => {
+      // Setup: both sides change run.sh, and `theirs` decides its mode.
+      const repo = await makeRepo({ reportsModes: true })
+      const { fs, dir } = repo
+      await fs.write(`${dir}/run.sh`, 'echo 1\necho 2\necho 3\n')
+      await stageWithMode(repo, 'run.sh', 0o100755)
+      await commit({ ...repo, author, message: 'base' })
+      await branch({ ...repo, ref: 'theirs', checkout: true })
+      await fs.write(`${dir}/run.sh`, 'echo 1\necho 2\necho theirs\n')
+      await stageWithMode(repo, 'run.sh', theirMode)
+      await commit({ ...repo, author, message: 'theirs' })
+      await checkout({ ...repo, ref: 'main', force: true })
+      await fs.write(`${dir}/run.sh`, 'echo ours\necho 2\necho 3\n')
+      await stageWithMode(repo, 'run.sh', 0o100755)
+      await commit({ ...repo, author, message: 'ours' })
+      // Test
+      await merge({
+        ...repo,
+        ours: 'main',
+        theirs: 'theirs',
+        abortOnConflict: false,
+        author,
+      })
+      expect(await stagedMode(repo, 'run.sh')).toBe(theirMode)
     })
-    expect(await stagedMode(repo, 'run.sh')).toBe(0o100644)
-  })
+  }
 
   it('stash apply stages a regular file when the working file is missing', async () => {
     // Setup
