@@ -1091,6 +1091,15 @@
         "review",
         "maintenance"
       ]
+    },
+    {
+      "login": "mikaelkaron",
+      "name": "Mikael Karon",
+      "avatar_url": "https://avatars.githubusercontent.com/u/478468?v=4",
+      "profile": "https://mikael.karon.se/",
+      "contributions": [
+        "code"
+      ]
     }
   ],
   "commitConvention": "angular"
