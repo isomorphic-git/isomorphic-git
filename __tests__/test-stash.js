@@ -1406,4 +1406,56 @@ describe('stash file mode preservation #2557', () => {
     expect(runEntry).toBeDefined()
     expect(runEntry.mode).toEqual('100755')
   })
+
+  it('stash pop restores staged mode-only executable change into index', async () => {
+    const { fs, dir, gitdir } = await makeFixtureStash('popStagedModeOnly')
+    await addUserConfig(fs, dir, gitdir)
+
+    const scriptContent = Buffer.from('#!/bin/sh\necho chmod-only\n')
+    await fs.write(`${dir}/mode.sh`, scriptContent)
+    await add({ fs, dir, gitdir, filepath: 'mode.sh' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      author: { name: 'test', email: 'test@example.com' },
+      message: 'commit regular file',
+    })
+
+    const blobOid = await writeBlob({ fs, dir, gitdir, blob: scriptContent })
+    await updateIndex({
+      fs,
+      dir,
+      gitdir,
+      filepath: 'mode.sh',
+      oid: blobOid,
+      mode: 0o100755,
+    })
+
+    await stash({ fs, dir, gitdir, op: 'push' })
+    await stash({ fs, dir, gitdir, op: 'pop' })
+
+    const poppedCommitOid = await commit({
+      fs,
+      dir,
+      gitdir,
+      author: { name: 'test', email: 'test@example.com' },
+      message: 'commit popped mode change',
+    })
+    const poppedCommit = await readCommit({
+      fs,
+      dir,
+      gitdir,
+      oid: poppedCommitOid,
+    })
+    const { tree } = await readTree({
+      fs,
+      dir,
+      gitdir,
+      oid: poppedCommit.commit.tree,
+    })
+    const modeEntry = tree.find(entry => entry.path === 'mode.sh')
+    expect(modeEntry).toBeDefined()
+    expect(modeEntry.mode).toEqual('100755')
+  })
 })

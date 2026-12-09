@@ -16,6 +16,7 @@ import { assertNoSymlinkInLeadingPath } from './assertNoSymlinkInLeadingPath.js'
 import { join } from './join.js'
 // Re-exported so existing importers (e.g. commands/stash.js) keep working.
 import { acquireLock } from './lock.js'
+import { normalizeStats } from './normalizeStats.js'
 import { posixifyPathBuffer } from './posixifyPathBuffer.js'
 import { writeWorkingTreeEntry } from './writeWorkingTreeEntry.js'
 
@@ -261,12 +262,6 @@ export async function applyTreeChanges({
         if (type === 'tree') {
           return { method: 'mkdir', filepath }
         } else {
-          if (wasStaged)
-            stageUpdated.push({
-              filepath,
-              oid,
-              stats: await fs.lstat(join(dir, filepath)),
-            })
           return {
             method: 'write',
             filepath,
@@ -326,6 +321,17 @@ export async function applyTreeChanges({
               mode: op.mode,
               content: object,
             })
+            if (wasStaged) {
+              const lstats = await fs.lstat(currentFilepath)
+              stageUpdated.push({
+                filepath: op.filepath,
+                oid: op.oid,
+                stats: {
+                  ...(lstats ? normalizeStats(lstats) : {}),
+                  mode: op.mode,
+                },
+              })
+            }
           }
           break
       }

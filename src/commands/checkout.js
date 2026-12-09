@@ -342,6 +342,7 @@ export async function _checkout({
                         object,
                         mode,
                         chmod,
+                        method,
                       })
                     }
 
@@ -731,7 +732,15 @@ async function updateWorkingDir(
   if (method !== 'create-index' && method !== 'mkdir-index') {
     await assertNoSymlinkInLeadingPath(fs, dir, fullpath)
     const { object } = await readObject({ fs, cache, gitdir, oid })
-    await writeCheckoutEntry({ fs, filepath, oid, object, mode, chmod })
+    await writeCheckoutEntry({
+      fs,
+      filepath,
+      oid,
+      object,
+      mode,
+      chmod,
+      method,
+    })
   }
   const stats = await fs.lstat(filepath)
   if (mode === 0o100755) {
@@ -743,16 +752,20 @@ async function updateWorkingDir(
   return [fullpath, oid, stats]
 }
 
-/**
- * On a case-insensitive filesystem a tracked symlink whose name differs only in
- * case (`X` for `x`) can already sit at the destination of a file. Remove it, so
- * the file is written in its place instead of through it.
- */
-async function writeCheckoutEntry({ fs, filepath, oid, object, mode, chmod }) {
-  if (chmod || mode === 0o120000) {
+async function writeCheckoutEntry({
+  fs,
+  filepath,
+  oid,
+  object,
+  mode,
+  chmod,
+  method,
+}) {
+  if (chmod || (method === 'update' && mode === 0o120000)) {
     // Note: the mode option of fs.write only works when creating files,
-    // not updating them, and fs.writelink fails with EEXIST if a target
-    // path already exists.
+    // not updating them. Likewise, updating an existing symlink must remove
+    // the previous entry first so fs.writelink does not fail with EEXIST,
+    // while preserving EEXIST when creating a symlink collides with another entry.
     await fs.rm(filepath)
   }
   if (mode !== 0o120000) {
@@ -774,6 +787,11 @@ async function writeCheckoutEntry({ fs, filepath, oid, object, mode, chmod }) {
   }
 }
 
+/**
+ * On a case-insensitive filesystem a tracked symlink whose name differs only in
+ * case (`X` for `x`) can already sit at the destination of a file. Remove it, so
+ * the file is written in its place instead of through it.
+ */
 async function removeSymlinkAt(fs, filepath) {
   const stats = await fs.lstat(filepath)
   if (stats && stats.isSymbolicLink()) await fs.rm(filepath)
