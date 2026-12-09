@@ -761,14 +761,15 @@ async function writeCheckoutEntry({
   chmod,
   method,
 }) {
-  if (chmod || (method === 'update' && mode === 0o120000)) {
+  if (chmod) {
     // Note: the mode option of fs.write only works when creating files,
-    // not updating them. Likewise, updating an existing symlink must remove
-    // the previous entry first so fs.writelink does not fail with EEXIST,
-    // while preserving EEXIST when creating a symlink collides with another entry.
+    // not updating them. Since the `fs` plugin doesn't expose `chmod` this
+    // is our only option.
     await fs.rm(filepath)
   }
-  if (mode !== 0o120000) {
+  if (mode !== 0o120000 || method === 'update') {
+    // When updating a symlink, remove only an existing symlink so retargeting
+    // succeeds while a colliding regular destination still rejects with EEXIST.
     await removeSymlinkAt(fs, filepath)
   }
   if (mode === 0o100644) {
