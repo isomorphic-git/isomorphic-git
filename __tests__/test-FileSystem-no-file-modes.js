@@ -6,6 +6,7 @@ import {
   checkout,
   commit,
   init,
+  merge,
   remove,
   resetIndex,
   setConfig,
@@ -94,6 +95,38 @@ async function stageWithMode({ fs, dir, gitdir }, filepath, mode) {
   return oid
 }
 
+// Replace the staged `filepath` with the sides of a conflict. `modes` gives the
+// mode of each side: stage 1 is the base, 2 is our side, 3 is their side.
+async function stageConflict(repo, filepath, modes) {
+  const { fs, gitdir } = repo
+  const zeroStats = {
+    ctimeSeconds: 0,
+    ctimeNanoseconds: 0,
+    mtimeSeconds: 0,
+    mtimeNanoseconds: 0,
+    dev: 0,
+    ino: 0,
+    uid: 0,
+    gid: 0,
+    size: 0,
+  }
+  const sides = []
+  for (const [stage, mode] of Object.entries(modes)) {
+    const blob = Buffer.from(`side ${stage}\n`)
+    sides.push({
+      stage: Number(stage),
+      mode,
+      oid: await writeBlob({ ...repo, blob }),
+    })
+  }
+  await GitIndexManager.acquire({ fs, gitdir, cache: {} }, index => {
+    index.delete({ filepath })
+    for (const { stage, mode, oid } of sides) {
+      index.insert({ filepath, stats: { ...zeroStats, mode }, oid, stage })
+    }
+  })
+}
+
 // A repository whose only commit holds `run.sh` as an executable file.
 async function makeRepo({ reportsModes = false } = {}) {
   const fixture = await makeFixture('test-FileSystem-no-file-modes')
@@ -128,36 +161,19 @@ describe('a file system that reports no file modes', () => {
   it('add keeps the mode of our side when it resolves a conflict', async () => {
     // Setup
     const repo = await makeRepo()
-    const { fs, gitdir } = repo
-    const zeroStats = {
-      ctimeSeconds: 0,
-      ctimeNanoseconds: 0,
-      mtimeSeconds: 0,
-      mtimeNanoseconds: 0,
-      dev: 0,
-      ino: 0,
-      uid: 0,
-      gid: 0,
-      size: 0,
-    }
-    const writeText = text => writeBlob({ ...repo, blob: Buffer.from(text) })
-    const stages = [
-      [1, 0o100644, await writeText('base\n')],
-      [2, 0o100755, await writeText('ours\n')],
-      [3, 0o100644, await writeText('theirs\n')],
-    ]
-    await GitIndexManager.acquire({ fs, gitdir, cache: {} }, index => {
-      index.delete({ filepath: 'run.sh' })
-      for (const [stage, mode, oid] of stages) {
-        index.insert({
-          filepath: 'run.sh',
-          stats: { ...zeroStats, mode },
-          oid,
-          stage,
-        })
-      }
-    })
-    await fs.write(`${repo.dir}/run.sh`, 'resolved\n')
+    const modes = { 1: 0o100644, 2: 0o100755, 3: 0o100644 }
+    await stageConflict(repo, 'run.sh', modes)
+    await repo.fs.write(`${repo.dir}/run.sh`, 'resolved\n')
+    // Test
+    await add({ ...repo, filepath: 'run.sh' })
+    expect(await stagedMode(repo, 'run.sh')).toBe(0o100755)
+  })
+
+  it('add keeps the mode of the base when a conflict has no side of ours', async () => {
+    // Setup
+    const repo = await makeRepo()
+    await stageConflict(repo, 'run.sh', { 1: 0o100755, 3: 0o100644 })
+    await repo.fs.write(`${repo.dir}/run.sh`, 'resolved\n')
     // Test
     await add({ ...repo, filepath: 'run.sh' })
     expect(await stagedMode(repo, 'run.sh')).toBe(0o100755)
@@ -193,6 +209,28 @@ describe('a file system that reports no file modes', () => {
       expect(await stagedMode(repo, 'run.sh')).toBe(0o100755)
       await checkout({ ...repo, ref: 'plain', nonBlocking })
       expect(await stagedMode(repo, 'run.sh')).toBe(0o100644)
+    }
+  })
+
+  it('checkout records a symbolic link of the commit it checks out', async () => {
+    // Setup: `main` holds run.sh as 100755, `link` as a symbolic link.
+    const repo = await makeRepo()
+    try {
+      await repo.fs.writelink(`${repo.dir}/probe`, Buffer.from('run.sh'))
+    } catch (e) {
+      // Windows refuses symlinks without Developer Mode or admin rights.
+      return
+    }
+    await branch({ ...repo, ref: 'link', checkout: true })
+    const oid = await writeBlob({ ...repo, blob: Buffer.from('target') })
+    await updateIndex({ ...repo, filepath: 'run.sh', oid, mode: 0o120000 })
+    await commit({ ...repo, author, message: 'symbolic link' })
+    // Test
+    for (const nonBlocking of [false, true]) {
+      await checkout({ ...repo, ref: 'main', force: true, nonBlocking })
+      expect(await stagedMode(repo, 'run.sh')).toBe(0o100755)
+      await checkout({ ...repo, ref: 'link', force: true, nonBlocking })
+      expect(await stagedMode(repo, 'run.sh')).toBe(0o120000)
     }
   })
 
@@ -267,6 +305,45 @@ describe('a file system that reports file modes', () => {
     await repo.fs.write(`${repo.dir}/run.sh`, 'echo 1\n')
     await resetIndex({ ...repo, filepath: 'run.sh' })
     expect(await stagedMode(repo, 'run.sh')).toBe(0o100755)
+  })
+
+  it('merge stages a file their side made non-executable as a regular file', async () => {
+    // Setup: both sides change run.sh, and `theirs` makes it non-executable.
+    const repo = await makeRepo({ reportsModes: true })
+    const { fs, dir } = repo
+    await fs.write(`${dir}/run.sh`, 'echo 1\necho 2\necho 3\n')
+    await stageWithMode(repo, 'run.sh', 0o100755)
+    await commit({ ...repo, author, message: 'base' })
+    await branch({ ...repo, ref: 'theirs', checkout: true })
+    await fs.write(`${dir}/run.sh`, 'echo 1\necho 2\necho theirs\n')
+    await stageWithMode(repo, 'run.sh', 0o100644)
+    await commit({ ...repo, author, message: 'theirs' })
+    await checkout({ ...repo, ref: 'main', force: true })
+    await fs.write(`${dir}/run.sh`, 'echo ours\necho 2\necho 3\n')
+    await stageWithMode(repo, 'run.sh', 0o100755)
+    await commit({ ...repo, author, message: 'ours' })
+    // Test
+    await merge({
+      ...repo,
+      ours: 'main',
+      theirs: 'theirs',
+      abortOnConflict: false,
+      author,
+    })
+    expect(await stagedMode(repo, 'run.sh')).toBe(0o100644)
+  })
+
+  it('stash apply stages a regular file when the working file is missing', async () => {
+    // Setup
+    const repo = await makeRepo({ reportsModes: true })
+    await setConfig({ ...repo, path: 'user.name', value: author.name })
+    await repo.fs.write(`${repo.dir}/run.sh`, 'echo 2\n')
+    await stageWithMode(repo, 'run.sh', 0o100644)
+    await stash({ ...repo, op: 'push' })
+    await repo.fs.rm(`${repo.dir}/run.sh`)
+    // Test
+    await stash({ ...repo, op: 'apply' })
+    expect(await stagedMode(repo, 'run.sh')).toBe(0o100644)
   })
 
   it('updateIndex stages a regular file when no mode is given', async () => {

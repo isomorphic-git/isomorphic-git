@@ -146,16 +146,15 @@ export class GitWalkerFs {
           const stage = index.entriesMap.get(entry._fullpath)
           const stats = await entry.stat()
           const config = await self._getGitConfig(fs, gitdir)
-          // With no mode from the file system there is none to compare, as
-          // with `core.filemode` false.
-          const filemode = entry._modeUnknown
-            ? false
-            : await config.get('core.filemode')
+          const filemode = await config.get('core.filemode')
           const trustino =
             typeof process !== 'undefined'
               ? !(process.platform === 'win32')
               : true
-          if (!stage || compareStats(stats, stage, filemode, trustino)) {
+          // With no mode from the file system there is none to compare, as
+          // with `core.filemode` false.
+          const trustMode = entry._modeUnknown ? false : filemode
+          if (!stage || compareStats(stats, stage, trustMode, trustino)) {
             // `content` cannot take the index lock while it is held here
             entry._stage = stage || null
             const content = await entry.content()
@@ -175,8 +174,8 @@ export class GitWalkerFs {
                 stage &&
                 !stage.flags.intentToAdd &&
                 oid === stage.oid &&
-                (!filemode || stats.mode === stage.mode) &&
-                compareStats(stats, stage, filemode, trustino)
+                (!trustMode || stats.mode === stage.mode) &&
+                compareStats(stats, stage, trustMode, trustino)
               ) {
                 // A refresh renews the cached stats of an unchanged file,
                 // never its mode.

@@ -200,6 +200,7 @@ export class GitIndex {
   }
 
   insert({ filepath, stats, oid, stage = 0 }) {
+    const statsGiven = Boolean(stats)
     if (!stats) {
       stats = {
         ctimeSeconds: 0,
@@ -222,11 +223,20 @@ export class GitIndex {
     // Keep the skip-worktree bit of a path outside the sparse checkout.
     // Intent-to-add is cleared, since the path is now staged.
     const existing = stage === 0 ? this._entries.get(filepath) : undefined
-    // In a conflict the path keeps the mode of our side, as git does.
+    // In a conflict the path keeps the mode of our side, else of the base,
+    // else of their side, as git does.
     const stagedEntry =
-      existing && (existing.stages[2] || existing.stages[3] || existing)
+      existing &&
+      (existing.stages[2] ||
+        existing.stages[1] ||
+        existing.stages[3] ||
+        existing)
+    // A caller that gives no stats did not look at the file.
     const keepStagedMode =
-      !statsHaveMode && stagedEntry && stagedEntry.mode >> 12 === 0b1000
+      statsGiven &&
+      !statsHaveMode &&
+      stagedEntry &&
+      stagedEntry.mode >> 12 === 0b1000
     const entry = {
       ctimeSeconds: stats.ctimeSeconds,
       ctimeNanoseconds: stats.ctimeNanoseconds,
