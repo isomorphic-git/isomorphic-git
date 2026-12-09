@@ -4,8 +4,9 @@ SPDX-License-Identifier: MIT
 Copyright © Vincent Weevers
 */
 
-// eslint-disable-next-line no-control-regex
-const bad = /(^|[/.])([/.]|$)|^@$|@{|[\x00-\x20\x7f~^:?*[\\]|\.lock(\/|$)/
+const bad =
+  // eslint-disable-next-line no-control-regex
+  /(^|\/)([/.]|$)|\.\.|\.$|^@$|@{|[\x00-\x20\x7f~^:?*[\\]|\.lock(\/|$)/
 
 export default function isValidRef(name, onelevel) {
   if (typeof name !== 'string')

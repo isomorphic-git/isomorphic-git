@@ -220,6 +220,31 @@ describe('branch', () => {
     expect(await currentBranch({ fs, dir, gitdir })).toEqual('test-branch')
   })
 
+  it('branch name with a component ending in a dot', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-branch')
+    // Test
+    // `git check-ref-format` accepts this: only the whole name may not end with "."
+    await branch({ fs, dir, gitdir, ref: 'release./next' })
+    expect(
+      await resolveRef({ fs, gitdir, ref: 'refs/heads/release./next' })
+    ).toBe(await resolveRef({ fs, gitdir, ref: 'HEAD' }))
+  })
+
+  it('branch name ending in a dot', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-branch')
+    let error = null
+    // Test
+    try {
+      await branch({ fs, dir, gitdir, ref: 'release.' })
+    } catch (err) {
+      error = err
+    }
+    expect(error).not.toBeNull()
+    expect(error instanceof Errors.InvalidRefNameError).toBe(true)
+  })
+
   it('invalid branch name', async () => {
     // Setup
     const { fs, dir, gitdir } = await makeFixture('test-branch')
