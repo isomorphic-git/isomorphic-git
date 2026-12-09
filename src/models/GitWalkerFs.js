@@ -169,10 +169,12 @@ export class GitWalkerFs {
               // 2) and only if we need to (because other stats differ)
               // 3) and only if the caller opted in to refreshing the index
               // 4) and not for an intent-to-add entry, which inserting would stage
+              // 5) and not for a conflict entry, which inserting would resolve
               if (
                 self.refresh &&
                 stage &&
                 !stage.flags.intentToAdd &&
+                stage.flags.stage === 0 &&
                 oid === stage.oid &&
                 (!trustMode || stats.mode === stage.mode) &&
                 compareStats(stats, stage, trustMode, trustino)

@@ -95,11 +95,16 @@ async function stageWithMode({ fs, dir, gitdir }, filepath, mode) {
   return oid
 }
 
+// Run `callback` on the index of the repository.
+async function withIndex(repo, callback) {
+  const { fs } = repo
+  const gitdir = await discoverGitdir({ fsp: fs, dotgit: repo.gitdir })
+  return GitIndexManager.acquire({ fs, gitdir, cache: {} }, callback)
+}
+
 // Replace the staged `filepath` with the sides of a conflict. `modes` gives the
 // mode of each side: stage 1 is the base, 2 is our side, 3 is their side.
 async function stageConflict(repo, filepath, modes) {
-  const { fs } = repo
-  const gitdir = await discoverGitdir({ fsp: fs, dotgit: repo.gitdir })
   const zeroStats = {
     ctimeSeconds: 0,
     ctimeNanoseconds: 0,
@@ -120,7 +125,7 @@ async function stageConflict(repo, filepath, modes) {
       oid: await writeBlob({ ...repo, blob }),
     })
   }
-  await GitIndexManager.acquire({ fs, gitdir, cache: {} }, index => {
+  await withIndex(repo, index => {
     index.delete({ filepath })
     for (const { stage, mode, oid } of sides) {
       index.insert({ filepath, stats: { ...zeroStats, mode }, oid, stage })
@@ -268,6 +273,19 @@ describe('a file system that reports no file modes', () => {
       expect(counts).toEqual({ reads: 1, indexWrites: 1 })
     })
   }
+
+  it('statusMatrix leaves a conflict unresolved', async () => {
+    // Setup: the working file is the base of the conflict.
+    const repo = await makeRepo()
+    await setConfig({ ...repo, path: 'core.filemode', value: true })
+    const modes = { 1: 0o100755, 2: 0o100755, 3: 0o100755 }
+    await stageConflict(repo, 'run.sh', modes)
+    await repo.fs.write(`${repo.dir}/run.sh`, 'side 1\n')
+    // Test
+    await statusMatrix(repo)
+    const unmergedPaths = await withIndex(repo, index => index.unmergedPaths)
+    expect(unmergedPaths).toEqual(['run.sh'])
+  })
 
   it('status reads an unchanged executable file once', async () => {
     // Setup
