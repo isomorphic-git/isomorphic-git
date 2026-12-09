@@ -194,6 +194,23 @@ export async function writeTreeChanges({
   return _writeTree({ fs, gitdir, tree: treeEntries })
 }
 
+function isRemoval(op) {
+  return op.method === 'rm' || op.method === 'rmdir'
+}
+
+function depth(filepath) {
+  return filepath.split('/').length
+}
+
+// Orders removals so files come before directories, and deeper directories
+// before the directories that contain them.
+function compareRemovals(a, b) {
+  return (
+    (a.method === 'rmdir') - (b.method === 'rmdir') ||
+    depth(b.filepath) - depth(a.filepath)
+  )
+}
+
 export async function applyTreeChanges({
   fs,
   dir,
@@ -260,15 +277,7 @@ export async function applyTreeChanges({
   // before its files. Remove files first, then directories deepest first, so
   // each directory is empty by the time it is removed. Creations and writes
   // keep the walk's order, which puts each parent before its children.
-  const isRemoval = op => op.method === 'rm' || op.method === 'rmdir'
-  const depth = filepath => filepath.split('/').length
-  const removals = ops
-    .filter(isRemoval)
-    .sort(
-      (a, b) =>
-        (a.method === 'rmdir') - (b.method === 'rmdir') ||
-        depth(b.filepath) - depth(a.filepath)
-    )
+  const removals = ops.filter(isRemoval).sort(compareRemovals)
   const additions = ops.filter(op => !isRemoval(op))
 
   // apply the changes to work dir
