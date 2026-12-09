@@ -153,8 +153,6 @@ export class GitWalkerFs {
             entry,
             stage
           )
-          // Content already read against another index entry: hash it, so
-          // the oid matches it
           const stale = entry._stage !== undefined && entry._stage !== stage
           if (changed || stale) {
             // `content` cannot take the index lock while it is held here
@@ -243,6 +241,7 @@ export class GitWalkerFs {
   async _cleanOid(entry) {
     const stage = (await this._indexSnapshot()).entriesMap.get(entry._fullpath)
     if (!stage) return false
+    if (entry._stage !== undefined && entry._stage !== stage) return false
     const { changed } = await this._checkStats(entry, stage)
     if (changed) return false
     // So `content` uses the same index entry as this oid
@@ -270,7 +269,6 @@ export class GitWalkerFs {
         index.entriesMap.get(entry._fullpath)
       )
     }
-    // So `oid` knows which index entry the content used
     entry._stage = stage || null
     return hasCrlfInIndex({ fs, cache, gitdir, entry: stage })
   }
