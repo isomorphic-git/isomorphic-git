@@ -1050,5 +1050,43 @@ describe('checkout', () => {
       expect(await fs.exists(`${dir}/d/sub/f`)).toBe(true)
       expect(await listFiles({ fs, dir })).toEqual(['d/sub/f'])
     })
+
+    it('leaves the directory alone when only a path inside it is checked out', async () => {
+      const { fs, dir, dirCommit, fileCommit } = await setup()
+      await checkout({ fs, dir, ref: dirCommit })
+      await fs.write(`${dir}/d/sub/f`, 'edited')
+
+      let error = null
+      try {
+        await checkout({
+          fs,
+          dir,
+          ref: fileCommit,
+          filepaths: ['d/sub/f'],
+          force: true,
+        })
+      } catch (e) {
+        error = e
+      }
+
+      expect(error).toBeInstanceOf(Errors.CheckoutConflictError)
+      expect(error.data.filepaths).toEqual(['d'])
+      expect(await fs.read(`${dir}/d/sub/f`, 'utf8')).toBe('edited')
+    })
+
+    it('leaves the file alone when only a path below it is checked out', async () => {
+      const { fs, dir, dirCommit } = await setup()
+
+      let error = null
+      try {
+        await checkout({ fs, dir, ref: dirCommit, filepaths: ['d/missing'] })
+      } catch (e) {
+        error = e
+      }
+
+      expect(error).toBeInstanceOf(Errors.CheckoutConflictError)
+      expect(error.data.filepaths).toEqual(['d'])
+      expect(await fs.read(`${dir}/d`, 'utf8')).toBe('file\n')
+    })
   })
 })

@@ -1060,6 +1060,37 @@
       "contributions": [
         "code"
       ]
+    },
+    {
+      "login": "bardbess",
+      "name": "Bardoe Bess",
+      "avatar_url": "https://avatars.githubusercontent.com/u/603684?v=4",
+      "profile": "https://github.com/bardbess",
+      "contributions": [
+        "code",
+        "test"
+      ]
+    },
+    {
+      "login": "SebTardif",
+      "name": "Sebastien Tardif",
+      "avatar_url": "https://avatars.githubusercontent.com/u/1413412?v=4",
+      "profile": "https://linkedin.com/in/sebastien-tardif",
+      "contributions": [
+        "code",
+        "test"
+      ]
+    },
+    {
+      "login": "luantaraschi",
+      "name": "Luan Taraschi",
+      "avatar_url": "https://avatars.githubusercontent.com/u/130802253?v=4",
+      "profile": "https://github.com/luantaraschi",
+      "contributions": [
+        "code",
+        "review",
+        "maintenance"
+      ]
     }
   ],
   "commitConvention": "angular"
