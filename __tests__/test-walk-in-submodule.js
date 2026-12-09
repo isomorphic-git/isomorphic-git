@@ -844,7 +844,7 @@ describe('walk', () => {
     let reading = 0
     let maxReading = 0
     // Hold reads until 16 are in flight, so the count does not depend on
-    // how fast each read is. The timeout lets a lower limit fail fast.
+    // how fast each read is. With a lower limit the test times out.
     let saturated
     const allSlotsUsed = new Promise(resolve => (saturated = resolve))
     const read = fs.read.bind(fs)
@@ -853,10 +853,7 @@ describe('walk', () => {
       if (hashed) {
         maxReading = Math.max(maxReading, ++reading)
         if (reading >= 16) saturated()
-        await Promise.race([
-          allSlotsUsed,
-          new Promise(resolve => setTimeout(resolve, 100)),
-        ])
+        await allSlotsUsed
       }
       try {
         return await read(filepath, ...args)
