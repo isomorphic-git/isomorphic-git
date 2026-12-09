@@ -13,6 +13,7 @@ import {
   checkout,
   readCommit,
   resolveRef,
+  listFiles,
   log,
   remove,
   setConfig,
@@ -745,6 +746,84 @@ describe('cherryPick', () => {
       expect(error.code).toBe(Errors.MergeConflictError.code)
       expect(await fs.read(join(dir, 'file.txt'), 'utf8')).toContain('<<<<<<<')
       expect(await fs.read(join(dir, 'untracked.txt'), 'utf8')).toBe(
+        'untracked\n'
+      )
+    })
+  })
+
+  describe('deleting the last file in a directory', () => {
+    const author = {
+      name: 'Tester',
+      email: 'test@example.com',
+      timestamp: 1600000000,
+      timezoneOffset: 0,
+    }
+
+    // master: keep.txt, a/b/gone.txt
+    // feature: a/b/gone.txt deleted, so a/ and a/b/ are gone from its tree
+    async function setup(name) {
+      const { fs, dir, gitdir } = await makeFixture(name)
+      await init({ fs, dir, gitdir })
+      await fs._writeFile(join(dir, 'keep.txt'), 'keep\n')
+      await fs.mkdir(join(dir, 'a', 'b'))
+      await fs._writeFile(join(dir, 'a', 'b', 'gone.txt'), 'gone\n')
+      await add({ fs, dir, gitdir, filepath: '.' })
+      await gitCommit({ fs, dir, gitdir, message: 'base', author })
+
+      await branch({ fs, dir, gitdir, ref: 'feature', checkout: true })
+      await remove({ fs, dir, gitdir, filepath: 'a/b/gone.txt' })
+      await fs.rm(join(dir, 'a', 'b', 'gone.txt'))
+      const featureOid = await gitCommit({
+        fs,
+        dir,
+        gitdir,
+        message: 'delete a/b/gone.txt',
+        author,
+      })
+
+      await checkout({ fs, dir, gitdir, ref: 'master' })
+      return { fs, dir, gitdir, featureOid }
+    }
+
+    it('removes the file and its emptied directories', async () => {
+      const { fs, dir, gitdir, featureOid } = await setup(
+        'tmp-cherry-delete-last-in-dir'
+      )
+      expect(await fs.exists(join(dir, 'a', 'b', 'gone.txt'))).toBe(true)
+
+      const newOid = await cherryPick({
+        fs,
+        dir,
+        gitdir,
+        oid: featureOid,
+        committer: author,
+      })
+
+      expect(await resolveRef({ fs, gitdir, ref: 'HEAD' })).toBe(newOid)
+      expect(await listFiles({ fs, gitdir, ref: newOid })).toEqual(['keep.txt'])
+      expect(await fs.exists(join(dir, 'a', 'b', 'gone.txt'))).toBe(false)
+      expect(await fs.exists(join(dir, 'a', 'b'))).toBe(false)
+      expect(await fs.exists(join(dir, 'a'))).toBe(false)
+      expect(await fs.read(join(dir, 'keep.txt'), 'utf8')).toBe('keep\n')
+    })
+
+    it('keeps a directory that still holds an untracked file', async () => {
+      const { fs, dir, gitdir, featureOid } = await setup(
+        'tmp-cherry-delete-last-in-dir-untracked'
+      )
+      await fs._writeFile(join(dir, 'a', 'notes.txt'), 'untracked\n')
+
+      const newOid = await cherryPick({
+        fs,
+        dir,
+        gitdir,
+        oid: featureOid,
+        committer: author,
+      })
+
+      expect(await resolveRef({ fs, gitdir, ref: 'HEAD' })).toBe(newOid)
+      expect(await fs.exists(join(dir, 'a', 'b'))).toBe(false)
+      expect(await fs.read(join(dir, 'a', 'notes.txt'), 'utf8')).toBe(
         'untracked\n'
       )
     })
