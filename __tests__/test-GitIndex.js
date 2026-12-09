@@ -235,6 +235,32 @@ describe('GitIndex', () => {
     })
   })
 
+  it('discards cached index changes when serializing the index fails', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-GitIndex')
+    const oid = 'e965047ad7c57865823c7d992b1d046ea66edf78'
+    const cache = {}
+    let before
+    await GitIndexManager.acquire({ fs, gitdir, cache }, async index => {
+      before = index.render()
+    })
+    // Test
+    const failure = new Error('cannot serialize the index')
+    await expect(
+      GitIndexManager.acquire({ fs, gitdir, cache }, async index => {
+        index.insert({ filepath: 'ghost.txt', oid })
+        index.toObject = async () => {
+          throw failure
+        }
+      })
+    ).rejects.toBe(failure)
+    // An index that cannot be serialized must not stay in the cache -
+    // otherwise every later acquire fails on it too.
+    await GitIndexManager.acquire({ fs, gitdir, cache }, async index => {
+      expect(index.render()).toEqual(before)
+    })
+  })
+
   it('GitIndex.from(buffer) - version 3 extended flags', async () => {
     // Setup: an index written by canonical git after
     // `git update-index --skip-worktree c.txt` and `git add -N b.txt`

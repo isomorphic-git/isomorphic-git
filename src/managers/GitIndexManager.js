@@ -114,8 +114,8 @@ export class GitIndexManager {
       if (index._dirty) {
         // Acquire a file lock while we're writing the index file
         // let fileLock = await Lock(filepath)
-        const buffer = await index.toObject()
         try {
+          const buffer = await index.toObject()
           await fs.write(filepath, buffer)
         } catch (err) {
           // The change never reached the disk. Drop the cached index, as for
