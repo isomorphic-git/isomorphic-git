@@ -1,0 +1,114 @@
+/* eslint-env node, jasmine */
+import { promises as fsp } from 'fs'
+import { join } from 'path'
+
+import * as git from 'isomorphic-git'
+
+import { makeFixture } from './__helpers__/FixtureFS.js'
+
+const author = { name: 't', email: 't@t', timestamp: 1000, timezoneOffset: 0 }
+
+describe('stash push and checkout preserve symlinks and executables (node-only)', () => {
+  it('stash push and pop preserve symlink (120000) and retargeted symlinks', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-stash-symlink')
+    await git.init({ fs, dir, gitdir })
+    await git.setConfig({ fs, dir, gitdir, path: 'user.name', value: 't' })
+    await git.setConfig({
+      fs,
+      dir,
+      gitdir,
+      path: 'user.email',
+      value: 't@t',
+    })
+
+    await fsp.writeFile(join(dir, 'target.txt'), 'one\n')
+    await fsp.writeFile(join(dir, 'other.txt'), 'two\n')
+    await fsp.symlink('target.txt', join(dir, 'alias'))
+    await git.add({ fs, dir, gitdir, filepath: '.' })
+    await git.commit({ fs, dir, gitdir, message: 'init', author })
+
+    // Retarget existing symlink and add a new staged symlink
+    await fsp.rm(join(dir, 'alias'))
+    await fsp.symlink('other.txt', join(dir, 'alias'))
+    await fsp.symlink('target.txt', join(dir, 'newlink'))
+    await git.add({ fs, dir, gitdir, filepath: 'newlink' })
+
+    if (process.platform !== 'win32') {
+      await git.setConfig({
+        fs,
+        dir,
+        gitdir,
+        path: 'core.filemode',
+        value: 'true',
+      })
+      await fsp.writeFile(join(dir, 'run.sh'), '#!/bin/sh\necho ok\n', {
+        mode: 0o755,
+      })
+      await git.add({ fs, dir, gitdir, filepath: 'run.sh' })
+    }
+
+    await git.stash({ fs, dir, gitdir, op: 'push' })
+
+    // Checkout reset during stash push must restore the retargeted symlink cleanly
+    expect(await fsp.readlink(join(dir, 'alias'))).toBe('target.txt')
+
+    const stashOid = await git.resolveRef({
+      fs,
+      dir,
+      gitdir,
+      ref: 'refs/stash',
+    })
+    const stashCommit = await git.readCommit({ fs, dir, gitdir, oid: stashOid })
+    const { tree } = await git.readTree({
+      fs,
+      dir,
+      gitdir,
+      oid: stashCommit.commit.tree,
+    })
+
+    const aliasEntry = tree.find(e => e.path === 'alias')
+    const newlinkEntry = tree.find(e => e.path === 'newlink')
+    expect(aliasEntry?.mode).toBe('120000')
+    expect(newlinkEntry?.mode).toBe('120000')
+    if (process.platform !== 'win32') {
+      const runEntry = tree.find(e => e.path === 'run.sh')
+      expect(runEntry?.mode).toBe('100755')
+    }
+
+    await git.stash({ fs, dir, gitdir, op: 'pop' })
+    expect(await fsp.readlink(join(dir, 'alias'))).toBe('other.txt')
+    expect(await fsp.readlink(join(dir, 'newlink'))).toBe('target.txt')
+    if (process.platform !== 'win32') {
+      expect((await fsp.lstat(join(dir, 'run.sh'))).mode & 0o777).toBe(0o755)
+    }
+  })
+
+  it('checkout updates retargeted symlinks without EEXIST', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-checkout-symlink')
+    await git.init({ fs, dir, gitdir })
+    await fsp.writeFile(join(dir, 'a.txt'), 'a\n')
+    await fsp.writeFile(join(dir, 'b.txt'), 'b\n')
+    await fsp.symlink('a.txt', join(dir, 'link'))
+    await git.add({ fs, dir, gitdir, filepath: '.' })
+    await git.commit({ fs, dir, gitdir, message: 'branch a', author })
+
+    await git.branch({ fs, dir, gitdir, ref: 'branch-b', checkout: true })
+    await fsp.rm(join(dir, 'link'))
+    await fsp.symlink('b.txt', join(dir, 'link'))
+    await git.add({ fs, dir, gitdir, filepath: 'link' })
+    await git.commit({ fs, dir, gitdir, message: 'branch b', author })
+
+    await git.checkout({ fs, dir, gitdir, ref: 'master', force: true })
+    expect(await fsp.readlink(join(dir, 'link'))).toBe('a.txt')
+
+    await git.checkout({
+      fs,
+      dir,
+      gitdir,
+      ref: 'branch-b',
+      nonBlocking: true,
+      force: true,
+    })
+    expect(await fsp.readlink(join(dir, 'link'))).toBe('b.txt')
+  })
+})
