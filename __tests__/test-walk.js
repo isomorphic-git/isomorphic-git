@@ -948,4 +948,50 @@ describe('walk', () => {
       oid: crlfOid,
     })
   })
+
+  it('returns the oid of the content it returned when a file with blank stats is staged again during a walk with core.autocrlf', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    await init({ fs, dir, gitdir })
+    const crlf = 'one\r\ntwo\r\n'
+    await fs.write(`${dir}/b.txt`, crlf)
+    const { oid: crlfOid } = await hashBlob({ object: crlf })
+    await writeBlob({ fs, dir, gitdir, blob: Buffer.from(crlf) })
+    const lfOid = await writeBlob({
+      fs,
+      dir,
+      gitdir,
+      blob: Buffer.from('one\ntwo\n'),
+    })
+    // A CRLF blob with blank stat info in the index
+    await updateIndex({
+      fs,
+      dir,
+      gitdir,
+      filepath: 'b.txt',
+      oid: crlfOid,
+      add: true,
+    })
+    await setConfig({ fs, dir, gitdir, path: 'core.autocrlf', value: true })
+    // Test
+    const [result] = await walk({
+      fs,
+      dir,
+      gitdir,
+      trees: [WORKDIR()],
+      map: async (filepath, [workdir]) => {
+        // The root reads the index before b.txt is staged again
+        if (filepath === '.') return workdir.oid()
+        // Another writer, with its own cache, stages b.txt as LF. Then
+        // `add` keeps LF and writes stats that match the file.
+        await updateIndex({ fs, dir, gitdir, filepath, oid: lfOid })
+        await add({ fs, dir, gitdir, filepath })
+        const content = Buffer.from(await workdir.content()).toString()
+        return { content, oid: await workdir.oid() }
+      },
+    })
+    // The walk's index has the CRLF blob, so the content stays CRLF and the
+    // oid must be the CRLF blob's, not the LF blob's in the new index
+    expect(result).toEqual({ content: crlf, oid: crlfOid })
+  })
 })
