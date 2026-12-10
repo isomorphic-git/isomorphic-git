@@ -47,7 +47,7 @@ const schema = {
 // subsection is specified between double quotes, where \ escapes the next character
 // a comment, or a variable, can follow the section header on the same line
 const SECTION_LINE_REGEX =
-  /^\[([A-Za-z0-9-.]+)(?:[ \t]+"((?:[^"\\]|\\.)*)")?\][ \t]*(.*)$/
+  /^\[([A-Za-z0-9-.]+)(?:[ \t]+"((?:[^"\\]|\\.)*)")?\][ \t]*([\s\S]*)$/
 const SECTION_REGEX = /^[A-Za-z0-9-.]+$/
 
 // variable lines contain a name, and equal sign and then a value
@@ -56,7 +56,7 @@ const SECTION_REGEX = /^[A-Za-z0-9-.]+$/
 // variable name starts with an alphabetic character
 // variable name is case insensitive
 // whitespace (spaces or tabs) around the equal sign is ignored
-const VARIABLE_LINE_REGEX = /^([A-Za-z][A-Za-z0-9-]*)(?:\s*=\s*(.*))?$/
+const VARIABLE_LINE_REGEX = /^([A-Za-z][A-Za-z0-9-]*)(?:\s*=\s*([\s\S]*))?$/
 const VARIABLE_NAME_REGEX = /^[A-Za-z][A-Za-z0-9-]*$/
 
 const extractSectionLine = line => {
@@ -106,9 +106,10 @@ const continuesOnNextLine = rawValue => {
   return false
 }
 
-// Like canonical git, drop a backslash that ends a value, and the newline after
-// it: the value goes on on the next line, whatever that line looks like. Each
-// group of lines is read as one, and keeps its lines to be written back as is.
+// Like canonical git, a value that ends with a backslash goes on on the next
+// line, whatever that line looks like. Each group of lines is read as one text,
+// where the backslash and a newline stay for parseValue to drop, and keeps its
+// lines to be written back as is.
 const joinContinuedLines = lines => {
   const joined = []
   let continues = false
@@ -116,17 +117,15 @@ const joinContinuedLines = lines => {
     const last = joined[joined.length - 1]
     if (continues) {
       last.lines.push(line)
-      last.text = last.text.trimEnd().slice(0, -1) + line
+      last.text = `${last.text.trimEnd()}\n${line}`
     } else {
       joined.push({ lines: [line], text: line })
     }
-    continues = endsWithContinuation(joined[joined.length - 1].text.trim())
-  }
-  // Like canonical git, the end of the file ends a backslash's line as a
-  // newline would, so a value that ends the file with one goes on into nothing.
-  if (continues) {
-    const last = joined[joined.length - 1]
-    last.text = last.text.trimEnd().slice(0, -1)
+    // Whether its last line goes on. Its whitespace at the end is dropped, but
+    // not a newline: an empty line after a backslash ends the value.
+    continues = endsWithContinuation(
+      joined[joined.length - 1].text.trimStart().replace(/[ \t\r\v\f]+$/, '')
+    )
   }
   return joined
 }
@@ -153,7 +152,9 @@ const ESCAPED_CHARS = new Map([
 // removed, # and ; outside of quotes start a comment, whitespace outside of
 // quotes is kept between words but trimmed at the end, and \t, \b, \n, \\ and
 // \" are unescaped. Canonical git rejects any other escape sequence, here the
-// backslash is kept as is.
+// backslash is kept as is. A backslash before a newline, or at the end of the
+// file, continues the value: like any character other than whitespace, it keeps
+// the whitespace before it, and then adds nothing.
 const parseValue = rawValue => {
   let value = ''
   let pendingSpace = ''
@@ -167,7 +168,9 @@ const parseValue = rawValue => {
     if (!inQuotes && (c === '#' || c === ';')) break
     value += pendingSpace
     pendingSpace = ''
-    if (c === '\\' && ESCAPED_CHARS.has(rawValue[i + 1])) {
+    if (c === '\\' && (rawValue[i + 1] === '\n' || i === rawValue.length - 1)) {
+      i++
+    } else if (c === '\\' && ESCAPED_CHARS.has(rawValue[i + 1])) {
       value += ESCAPED_CHARS.get(rawValue[++i])
     } else if (c === '"') {
       inQuotes = !inQuotes

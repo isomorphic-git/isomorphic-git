@@ -285,11 +285,30 @@ z = 2`
     it('ends with the file, without the backslash', async () => {
       const config = GitConfig.from(`[core] bare = true\\`)
       expect(await config.get('core.bare')).toBe(true)
-      const other = GitConfig.from(`[a]
-	k = 1 \\`)
-      expect(await other.get('a.k')).toEqual('1')
-      expect(other.toString()).toEqual(`[a]
-	k = 1 \\`)
+      expect(config.toString()).toEqual(`[core]
+	bare = true\\`)
+    })
+
+    it('keeps the whitespace before the backslash', async () => {
+      const values = [
+        ['k = 1 \\', '1 '],
+        ['k = 1  \\', '1  '],
+        ['k = 1 \\\n', '1 '],
+        ['k = 1 \\\n2 \\', '1 2 '],
+        ['k = "x" \\', 'x '],
+      ]
+      for (const [line, value] of values) {
+        const text = `[a]\n\t${line}`
+        const config = GitConfig.from(text)
+        expect(await config.get('a.k')).toEqual(value)
+        expect(config.toString()).toEqual(text)
+      }
+      const config = GitConfig.from(`[a]
+	k = 1 \\
+
+	z = 2`)
+      expect(await config.get('a.k')).toEqual('1 ')
+      expect(await config.get('a.z')).toEqual('2')
     })
 
     it('is replaced with all its lines by set, and removed by delete', async () => {
