@@ -122,6 +122,12 @@ const joinContinuedLines = lines => {
     }
     continues = endsWithContinuation(joined[joined.length - 1].text.trim())
   }
+  // Like canonical git, the end of the file ends a backslash's line as a
+  // newline would, so a value that ends the file with one goes on into nothing.
+  if (continues) {
+    const last = joined[joined.length - 1]
+    last.text = last.text.trimEnd().slice(0, -1)
+  }
   return joined
 }
 

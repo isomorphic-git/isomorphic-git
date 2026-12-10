@@ -282,6 +282,16 @@ z = 2`
 	z = 3`)
     })
 
+    it('ends with the file, without the backslash', async () => {
+      const config = GitConfig.from(`[core] bare = true\\`)
+      expect(await config.get('core.bare')).toBe(true)
+      const other = GitConfig.from(`[a]
+	k = 1 \\`)
+      expect(await other.get('a.k')).toEqual('1')
+      expect(other.toString()).toEqual(`[a]
+	k = 1 \\`)
+    })
+
     it('is replaced with all its lines by set, and removed by delete', async () => {
       const config = GitConfig.from(`[a]
 	k = 1\\
