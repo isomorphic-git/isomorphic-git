@@ -488,4 +488,30 @@ describe('statusMatrix', () => {
     await statusMatrix({ fs, dir, gitdir, filepaths })
     expect(indexWrites).toBe(1)
   })
+
+  it('statusMatrix skips the files of a submodule that is staged but not committed', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-statusMatrix')
+    // A checked out submodule, staged as a gitlink like `git submodule add` does
+    await fs.mkdir(path.join(dir, 'sub'))
+    await fs.write(path.join(dir, 'sub/.git'), 'gitdir: ../.git/modules/sub\n')
+    await fs.write(path.join(dir, 'sub/s.txt'), 'submodule file')
+    await updateIndex({
+      fs,
+      dir,
+      gitdir,
+      filepath: 'sub',
+      oid: '0123456789abcdef0123456789abcdef01234567',
+      mode: 0o160000,
+      add: true,
+    })
+    // Test
+    const matrix = await statusMatrix({ fs, dir, gitdir })
+    expect(matrix).toEqual([
+      ['a.txt', 1, 1, 1],
+      ['b.txt', 1, 2, 1],
+      ['c.txt', 1, 0, 1],
+      ['d.txt', 0, 2, 0],
+    ])
+  })
 })
