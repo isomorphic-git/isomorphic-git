@@ -1,5 +1,5 @@
 /* eslint-env node, browser, jasmine */
-import { writeTag } from 'isomorphic-git'
+import { readTag, writeTag } from 'isomorphic-git'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
 
@@ -44,5 +44,35 @@ dBWrLc3kdnemrlhSRzR2
       },
     })
     expect(oid).toEqual('6e90dfd7573404a225888071ecaa572882b4e45c')
+  })
+
+  it('strips newlines and angle brackets from the tagger', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-writeTag')
+    // Test
+    const oid = await writeTag({
+      fs,
+      gitdir,
+      tag: {
+        object: 'af4d84a6a9fa7a74acdad07fddf9f17ff3a974ae',
+        type: 'commit',
+        tag: 'v0.0.9',
+        tagger: {
+          name: 'Alice\nInjected <Name>',
+          email: 'alice@<example>.com\n',
+          timestamp: 1700000000,
+          timezoneOffset: 0,
+        },
+        message: '0.0.9',
+      },
+    })
+    const { tag } = await readTag({ fs, gitdir, oid })
+    expect(tag.tagger).toEqual({
+      name: 'AliceInjected Name',
+      email: 'alice@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    })
+    expect(tag.message).toEqual('0.0.9\n')
   })
 })

@@ -1,6 +1,15 @@
 export function formatAuthor({ name, email, timestamp, timezoneOffset }) {
   timezoneOffset = formatTimezoneOffset(timezoneOffset)
-  return `${name} <${email}> ${timestamp} ${timezoneOffset}`
+  return `${stripDelimiters(name)} <${stripDelimiters(
+    email
+  )}> ${timestamp} ${timezoneOffset}`
+}
+
+// Like git, drop the characters that delimit an identity in an object header.
+// A newline in a name would otherwise end the header early and leave an object
+// that cannot be parsed.
+function stripDelimiters(str) {
+  return `${str}`.replace(/[\n<>]/g, '')
 }
 
 // The amount of effort that went into crafting these cases to handle
