@@ -1,0 +1,55 @@
+import { GitIndex, discoverGitdir } from 'isomorphic-git/internal-apis'
+
+/**
+ * Rewrite the stats of every index entry the way native git records them on a
+ * file system that reports every field: an inode, an owner and a group, a
+ * ctime that differs from the mtime, and nanoseconds within the millisecond.
+ *
+ * @param {any} fs - The fixture's FileSystem, as returned by makeFixture.
+ * @param {string} dir
+ * @param {string} gitdir
+ */
+export async function writeNativeIndex(fs, dir, gitdir) {
+  const indexPath = `${await discoverGitdir({ fsp: fs, dotgit: gitdir })}/index`
+  const index = await GitIndex.from(await fs.read(indexPath))
+  for (const [i, entry] of index.entries.entries()) {
+    const stats = await fs.lstat(`${dir}/${entry.path}`)
+    const ms = Math.floor(stats.mtimeMs)
+    entry.mtimeSeconds = Math.floor(ms / 1000)
+    entry.mtimeNanoseconds = (ms % 1000) * 1000000 + 123456
+    entry.ctimeSeconds = entry.mtimeSeconds
+    entry.ctimeNanoseconds = entry.mtimeNanoseconds + 1000
+    entry.ino = 1000 + i
+    entry.uid = 501
+    entry.gid = 20
+  }
+  await fs.write(indexPath, await index.toObject())
+}
+
+/**
+ * Make `fs.lstat` report stats the way browser file systems (the File System
+ * Access API, for example) do: no inode, owner or group (all 0), a ctime equal
+ * to the mtime, and the mtime in whole milliseconds.
+ *
+ * @param {any} fs - The fixture's FileSystem, as returned by makeFixture.
+ */
+export function useBrowserStats(fs) {
+  const lstat = fs._lstat
+  fs._lstat = async filepath => {
+    const stats = await lstat(filepath)
+    const mtimeMs = Math.floor(stats.mtimeMs)
+    return {
+      isFile: () => stats.isFile(),
+      isDirectory: () => stats.isDirectory(),
+      isSymbolicLink: () => stats.isSymbolicLink(),
+      mode: stats.mode,
+      size: stats.size,
+      dev: stats.dev,
+      ino: 0,
+      uid: 0,
+      gid: 0,
+      mtimeMs,
+      ctimeMs: mtimeMs,
+    }
+  }
+}

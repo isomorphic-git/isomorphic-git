@@ -10,6 +10,10 @@ import {
 } from 'isomorphic-git'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
+import {
+  useBrowserStats,
+  writeNativeIndex,
+} from './__helpers__/browserStats.js'
 
 describe('statusMatrix', () => {
   it('statusMatrix', async () => {
@@ -487,5 +491,32 @@ describe('statusMatrix', () => {
     // The stat info is up to date now, so the next walk has nothing to write
     await statusMatrix({ fs, dir, gitdir, filepaths })
     expect(indexWrites).toBe(1)
+  })
+
+  it('does not read unchanged files staged by native git on a file system that cannot see every stat', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    const filepaths = ['a.txt', 'b.txt']
+    for (const filepath of filepaths) {
+      await fs.write(path.join(dir, filepath), filepath)
+    }
+    await add({ fs, dir, gitdir, filepath: filepaths })
+    await writeNativeIndex(fs, dir, gitdir)
+    useBrowserStats(fs)
+    const workdirFiles = filepaths.map(filepath => path.join(dir, filepath))
+    const reads = []
+    const read = fs.read.bind(fs)
+    fs.read = (filepath, ...args) => {
+      if (workdirFiles.includes(filepath)) reads.push(filepath)
+      return read(filepath, ...args)
+    }
+    // Test
+    const matrix = await statusMatrix({ fs, dir, gitdir, refresh: false })
+    expect(matrix).toEqual([
+      ['a.txt', 0, 2, 2],
+      ['b.txt', 0, 2, 2],
+    ])
+    // Neither file was read to be hashed
+    expect(reads).toEqual([])
   })
 })
