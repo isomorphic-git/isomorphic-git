@@ -175,7 +175,7 @@ export class GitWalkerFs {
                 !stage.flags.intentToAdd &&
                 oid === stage.oid &&
                 (!filemode || stats.mode === stage.mode) &&
-                compareStats(stats, stage, filemode, trustino())
+                compareStats(stage, stats, filemode, trustino())
               ) {
                 if (self.flushed) {
                   // The walk is finished and `flush` already ran, so write
@@ -254,7 +254,7 @@ export class GitWalkerFs {
     const stats = await entry.stat()
     const config = await this._getGitConfig(this.fs, this.gitdir)
     const filemode = await config.get('core.filemode')
-    const changed = !stage || compareStats(stats, stage, filemode, trustino())
+    const changed = !stage || compareStats(stage, stats, filemode, trustino())
     return { stats, filemode, changed }
   }
 
