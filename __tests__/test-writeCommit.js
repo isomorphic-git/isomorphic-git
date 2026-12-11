@@ -1,5 +1,5 @@
 /* eslint-env node, browser, jasmine */
-import { writeCommit } from 'isomorphic-git'
+import { readCommit, writeCommit } from 'isomorphic-git'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
 
@@ -47,5 +47,38 @@ Qixh2bmPgr3h9nxq2Dmn
       },
     })
     expect(oid).toEqual('e10ebb90d03eaacca84de1af0a59b444232da99e')
+  })
+
+  it('strips newlines and angle brackets from identities', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-writeCommit')
+    const identity = {
+      name: 'Alice\nInjected <Name>',
+      email: 'alice@<example>.com\n',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+    // Test
+    const oid = await writeCommit({
+      fs,
+      gitdir,
+      commit: {
+        author: identity,
+        committer: identity,
+        message: 'msg\n',
+        parent: [],
+        tree: 'e0b8f3574060ee24e03e4af3896f65dd208a60cc',
+      },
+    })
+    const { commit } = await readCommit({ fs, gitdir, oid })
+    const expected = {
+      name: 'AliceInjected Name',
+      email: 'alice@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+    expect(commit.author).toEqual(expected)
+    expect(commit.committer).toEqual(expected)
+    expect(commit.message).toEqual('msg\n')
   })
 })
