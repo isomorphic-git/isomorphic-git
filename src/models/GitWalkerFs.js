@@ -181,7 +181,7 @@ export class GitWalkerFs {
                 stage.flags.stage === 0 &&
                 oid === stage.oid &&
                 (!trustMode || stats.mode === stage.mode) &&
-                compareStats(stats, stage, trustMode, trustino())
+                compareStats(stage, stats, trustMode, trustino())
               ) {
                 // A refresh renews the cached stats of an unchanged file,
                 // never its mode.
@@ -270,7 +270,7 @@ export class GitWalkerFs {
     // With no mode from the file system there is none to compare, as with
     // `core.filemode` false.
     const trustMode = entry._modeUnknown ? false : filemode
-    const changed = !stage || compareStats(stats, stage, trustMode, trustino())
+    const changed = !stage || compareStats(stage, stats, trustMode, trustino())
     return { stats, trustMode, changed }
   }
 

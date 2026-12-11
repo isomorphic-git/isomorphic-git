@@ -52,4 +52,56 @@ describe('utils/compareStats', () => {
   it('invalidates a same-size file whose change time advanced within the same second', () => {
     expect(compareStats(entry, { ...stats, ctimeMs: 1200 })).toBe(true)
   })
+
+  describe('a file system that cannot see the inode, owner or group', () => {
+    // As native git records it
+    const nativeEntry = {
+      ctimeSeconds: 1,
+      ctimeNanoseconds: 100124456,
+      mtimeSeconds: 1,
+      mtimeNanoseconds: 100123456,
+      dev: 16777230,
+      ino: 1234,
+      mode: 0o100644,
+      uid: 501,
+      gid: 20,
+      size: 16,
+    }
+    // As a browser file system reports it
+    const browserStats = {
+      ctimeMs: 1100,
+      mtimeMs: 1100,
+      dev: 0,
+      ino: 0,
+      mode: 0o100644,
+      uid: 0,
+      gid: 0,
+      size: 16,
+    }
+
+    it('matches an unchanged file staged by native git', () => {
+      expect(compareStats(nativeEntry, browserStats)).toBe(false)
+    })
+
+    it('invalidates a same-size file modified one millisecond later', () => {
+      expect(
+        compareStats(nativeEntry, { ...browserStats, mtimeMs: 1101 })
+      ).toBe(true)
+    })
+
+    it('invalidates a file whose size changed', () => {
+      expect(compareStats(nativeEntry, { ...browserStats, size: 17 })).toBe(
+        true
+      )
+    })
+
+    it('compares every field when the file system reports an inode', () => {
+      // `stats` reports an inode but no owner or group, as Node.js on Windows
+      expect(compareStats(entry, { ...stats, ino: 2 })).toBe(true)
+      expect(compareStats(entry, { ...stats, mtimeMs: 1100.5 })).toBe(true)
+      // An index entry without inode, owner or group is still compared in full
+      const blindEntry = { ...entry, ino: 0, ctimeNanoseconds: 0 }
+      expect(compareStats(blindEntry, stats, true, false)).toBe(true)
+    })
+  })
 })
