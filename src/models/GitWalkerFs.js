@@ -8,6 +8,9 @@ import { shasum } from '../utils/shasum.js'
 
 import { GitObject } from './GitObject.js'
 
+// Bounds memory: each file being hashed is held in full.
+const MAX_PARALLEL_HASHES = 16
+
 // A function, not a constant: reading `process` at load time stops tree-shaking
 function trustino() {
   return typeof process !== 'undefined' ? !(process.platform === 'win32') : true
@@ -27,6 +30,8 @@ export class GitWalkerFs {
 
     this.configPromise = null
     this.indexPromise = null
+    this.hashing = 0
+    this.hashWaiters = []
     const walker = this
     this.ConstructEntry = class WorkdirEntry {
       constructor(fullpath) {
@@ -145,9 +150,9 @@ export class GitWalkerFs {
       const { fs, gitdir, cache } = this
       let oid
       // See if we can use the SHA1 hash in the index.
-      await GitIndexManager.acquire(
+      await self._acquireWalkIndex(
         { fs, gitdir, cache },
-        async function (index) {
+        async function (index, locked) {
           const stage = index.entriesMap.get(entry._fullpath)
           const { stats, filemode, changed } = await self._checkStats(
             entry,
@@ -155,7 +160,7 @@ export class GitWalkerFs {
           )
           const stale = entry._stage !== undefined && entry._stage !== stage
           if (changed || stale) {
-            // `content` cannot take the index lock while it is held here
+            // `content` must not take the index lock: it may be held here
             if (!stale) entry._stage = stage || null
             const content = await entry.content()
             if (content === undefined) {
@@ -177,10 +182,21 @@ export class GitWalkerFs {
                 (!filemode || stats.mode === stage.mode) &&
                 compareStats(stats, stage, filemode, trustino())
               ) {
-                if (self.flushed) {
+                if (locked) {
                   // The walk is finished and `flush` already ran, so write
                   // it right away.
                   index.insert({ filepath: entry._fullpath, stats, oid })
+                } else if (self.flushed) {
+                  // The walk ended while this file was hashed without the
+                  // lock, so take it now.
+                  await GitIndexManager.acquire(
+                    { fs, gitdir, cache },
+                    index => {
+                      if (index.entriesMap.get(entry._fullpath) !== stage)
+                        return
+                      index.insert({ filepath: entry._fullpath, stats, oid })
+                    }
+                  )
                 } else {
                   // Queue the refresh so `flush` can write all of them to the
                   // index in one go when the walk is finished.
@@ -224,9 +240,20 @@ export class GitWalkerFs {
     })
   }
 
-  // Until `flush` the walk only reads the index, so it reads one copy
-  // without the lock.
-  async _indexSnapshot() {
+  // Until `flush` the walk only reads the index, so check clean files
+  // against one copy without the lock. Returns false for any other file.
+  async _cleanOid(entry) {
+    const stage = (await this._walkIndex()).entriesMap.get(entry._fullpath)
+    if (!stage) return false
+    if (entry._stage !== undefined && entry._stage !== stage) return false
+    const { changed } = await this._checkStats(entry, stage)
+    if (changed) return false
+    // So `content` uses the same index entry as this oid
+    entry._stage = stage
+    return stage.oid
+  }
+
+  _walkIndex() {
     const { fs, gitdir, cache } = this
     if (!this.indexPromise) {
       this.indexPromise = GitIndexManager.acquire(
@@ -237,16 +264,24 @@ export class GitWalkerFs {
     return this.indexPromise
   }
 
-  // Check clean files against the snapshot. Returns false for any other file.
-  async _cleanOid(entry) {
-    const stage = (await this._indexSnapshot()).entriesMap.get(entry._fullpath)
-    if (!stage) return false
-    if (entry._stage !== undefined && entry._stage !== stage) return false
-    const { changed } = await this._checkStats(entry, stage)
-    if (changed) return false
-    // So `content` uses the same index entry as this oid
-    entry._stage = stage
-    return stage.oid
+  // Until `flush` the walk only reads the index, so changed files can use
+  // the walk's copy without the lock, at most `MAX_PARALLEL_HASHES` at a time.
+  // The limit is per walk, so it lives here, not in a manager.
+  async _acquireWalkIndex(opts, closure) {
+    if (this.flushed) {
+      return GitIndexManager.acquire(opts, index => closure(index, true))
+    }
+    const index = await this._walkIndex()
+    if (this.hashing < MAX_PARALLEL_HASHES) this.hashing++
+    else await new Promise(resolve => this.hashWaiters.push(resolve))
+    try {
+      return await closure(index, false)
+    } finally {
+      // Hand the slot to the next waiter, or free it
+      const next = this.hashWaiters.shift()
+      if (next) next()
+      else this.hashing--
+    }
   }
 
   // `changed` is true if the file's stats differ from its index entry.
@@ -263,7 +298,7 @@ export class GitWalkerFs {
     let stage = entry._stage
     if (stage === undefined && !this.flushed) {
       // Same index as `_cleanOid`, so content and oid agree
-      stage = (await this._indexSnapshot()).entriesMap.get(entry._fullpath)
+      stage = (await this._walkIndex()).entriesMap.get(entry._fullpath)
     } else if (stage === undefined) {
       stage = await GitIndexManager.acquire({ fs, gitdir, cache }, index =>
         index.entriesMap.get(entry._fullpath)

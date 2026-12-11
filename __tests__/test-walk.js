@@ -846,7 +846,7 @@ describe('walk', () => {
     expect(staged).toBe(changed)
   })
 
-  it('checks the index once per walk, plus once per changed file', async () => {
+  it('checks the index once per walk, changed files included', async () => {
     // Setup
     const { fs, dir, gitdir } = await makeFixture('test-walk')
     const files = ['f1.txt', 'f2.txt', 'f3.txt', 'f4.txt', 'f5.txt']
@@ -876,8 +876,128 @@ describe('walk', () => {
           ? workdir.oid()
           : undefined,
     })
-    // One for the walk, and one for e.txt, whose stats differ
-    expect(indexChecks).toBe(2)
+    expect(indexChecks).toBe(1)
+  })
+  it('hashes at most 16 changed files at a time', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-walk')
+    // Tracked, unmodified files with blank stat info in the index
+    const files = []
+    for (let i = 0; i < 40; i++) {
+      const filepath = `h${i}.txt`
+      files.push(filepath)
+      await fs.write(`${dir}/${filepath}`, filepath)
+      const { oid } = await hashBlob({ object: filepath })
+      await updateIndex({ fs, dir, gitdir, filepath, oid, add: true })
+    }
+    let reading = 0
+    let maxReading = 0
+    // Hold reads until 16 are in flight, so the count does not depend on
+    // how fast each read is. With a lower limit the test times out.
+    let saturated
+    const allSlotsUsed = new Promise(resolve => (saturated = resolve))
+    const read = fs.read.bind(fs)
+    fs.read = async (filepath, ...args) => {
+      const hashed = files.some(f => filepath.endsWith(`/${f}`))
+      if (hashed) {
+        maxReading = Math.max(maxReading, ++reading)
+        if (reading >= 16) saturated()
+        await allSlotsUsed
+      }
+      try {
+        return await read(filepath, ...args)
+      } finally {
+        if (hashed) reading--
+      }
+    }
+    // Test
+    const firstOids = []
+    let firstBatchDone
+    const firstBatch = new Promise(resolve => (firstBatchDone = resolve))
+    setTimeout(async function check() {
+      if (firstOids.length < 20) return setTimeout(check, 1)
+      await Promise.all(firstOids)
+      firstBatchDone()
+    }, 1)
+    await walk({
+      fs,
+      dir,
+      gitdir,
+      trees: [WORKDIR({ refresh: false })],
+      // The second batch asks only once the first is done, so it needs
+      // the slots the first batch gave back
+      map: async (filepath, [workdir]) => {
+        const i = files.indexOf(filepath)
+        if (i === -1) return
+        if (i >= 20) await firstBatch
+        const oid = workdir.oid()
+        if (i < 20) firstOids.push(oid)
+        return oid
+      },
+    })
+    // In parallel, but bounded so memory does not grow with the tree
+    expect(maxReading).toBe(16)
+  })
+  it('writes stat refreshes that finish after the walk', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-walk')
+    // Tracked, unmodified files with blank stat info in the index
+    const files = []
+    for (let i = 0; i < 10; i++) {
+      const filepath = `r${i}.txt`
+      files.push(filepath)
+      await fs.write(`${dir}/${filepath}`, filepath)
+      const { oid } = await hashBlob({ object: filepath })
+      await updateIndex({ fs, dir, gitdir, filepath, oid, add: true })
+    }
+    // Hold each file read until the walk has finished
+    let release
+    const walkDone = new Promise(resolve => (release = resolve))
+    const readStarted = new Map()
+    const started = new Map(
+      files.map(f => [f, new Promise(resolve => readStarted.set(f, resolve))])
+    )
+    const read = fs.read.bind(fs)
+    fs.read = async (filepath, ...args) => {
+      const f = files.find(f => filepath.endsWith(`/${f}`))
+      if (f) {
+        readStarted.get(f)()
+        await walkDone
+      }
+      return read(filepath, ...args)
+    }
+    // Test
+    const pending = []
+    await walk({
+      fs,
+      dir,
+      gitdir,
+      trees: [WORKDIR()],
+      // Start hashing, but let the walk finish before any hash does
+      map: async (filepath, [workdir]) => {
+        if (!files.includes(filepath)) return
+        pending.push(workdir.oid())
+        await started.get(filepath)
+      },
+    })
+    release()
+    await Promise.all(pending)
+    // Every refresh reached .git/index, so a second walk has none to write
+    let indexWrites = 0
+    const write = fs.write.bind(fs)
+    fs.write = (filepath, ...args) => {
+      if (filepath === `${gitdir}/index`) indexWrites++
+      return write(filepath, ...args)
+    }
+    await walk({
+      fs,
+      dir,
+      gitdir,
+      trees: [WORKDIR()],
+      map: async (filepath, [workdir]) =>
+        files.includes(filepath) ? workdir.oid() : undefined,
+    })
+    expect(indexWrites).toBe(0)
   })
 
   it('returns the oid of the content it returned when the index changes during a walk with core.autocrlf', async () => {
