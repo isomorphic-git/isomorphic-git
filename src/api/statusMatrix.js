@@ -218,11 +218,12 @@ export async function statusMatrix({
         // For now, bail on directories unless the file is also a blob in another tree
         if ((headType === 'tree' || headType === 'special') && !isBlob) return
         if (headType === 'commit') return null
+        // Skip submodules staged in the index before descending into their working directory
+        if (stageType === 'commit') return null
 
         if ((workdirType === 'tree' || workdirType === 'special') && !isBlob)
           return
 
-        if (stageType === 'commit') return null
         if ((stageType === 'tree' || stageType === 'special') && !isBlob) return
 
         // Figure out the oids for files, using the staged oid for the working dir oid if the stats match.
