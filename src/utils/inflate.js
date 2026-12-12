@@ -13,7 +13,7 @@ export async function inflate(buffer, maxSize) {
     supportsDecompressionStream = testDecompressionStream()
   }
   try {
-    if (typeof maxSize === 'number') {
+    if (maxSize != null) {
       // Chunked pako can stop after one output block. The native stream may
       // hand back the whole result in a single read, which is the allocation
       // this limit exists to avoid.
@@ -35,6 +35,8 @@ function inflateBounded(buffer, maxSize) {
   const inflator = new pako.Inflate()
   let produced = 0
   inflator.onData = chunk => {
+    // A function reads the limit from the first output block.
+    if (typeof maxSize === 'function') maxSize = maxSize(chunk)
     produced += chunk.length
     if (produced > maxSize) {
       throw new DecompressionError('inflated data exceeds the expected size')
