@@ -4,6 +4,7 @@ import { UnmergedPathsError } from '../errors/UnmergedPathsError.js'
 import { GitIndex } from '../models/GitIndex.js'
 import { compareStats } from '../utils/compareStats.js'
 import { acquireLock } from '../utils/lock.js'
+import { normalizeStats } from '../utils/normalizeStats.js'
 
 const IndexCache = Symbol('IndexCache')
 
@@ -55,6 +56,21 @@ async function isIndexStale(fs, filepath, cache) {
   return compareStats(savedStats, currStats)
 }
 
+// A file as new as the index may have changed without advancing its timestamp.
+function racyTimestampCheck(indexStat) {
+  let indexTimes
+  return entry => {
+    if (!indexStat) return false
+    if (!indexTimes) indexTimes = normalizeStats(indexStat)
+    const { mtimeSeconds, mtimeNanoseconds } = indexTimes
+    return (
+      entry.mtimeSeconds > mtimeSeconds ||
+      (entry.mtimeSeconds === mtimeSeconds &&
+        entry.mtimeNanoseconds >= mtimeNanoseconds)
+    )
+  }
+}
+
 export class GitIndexManager {
   /**
    * Manages access to the Git index file, ensuring thread-safe operations and caching.
@@ -64,7 +80,7 @@ export class GitIndexManager {
    * @param {string} opts.gitdir - The path to the `.git` directory.
    * @param {object} opts.cache - A shared cache object for storing index data.
    * @param {boolean} [opts.allowUnmerged=true] - Whether to allow unmerged paths in the index.
-   * @param {function(GitIndex): any} closure - A function to execute with the Git index.
+   * @param {function(GitIndex, function(Stat): boolean): any} closure - Receives the index and a check for racily clean timestamps.
    * @returns {Promise<any>} The result of the closure function.
    * @throws {UnmergedPathsError} If unmerged paths exist and `allowUnmerged` is `false`.
    */
@@ -92,7 +108,10 @@ export class GitIndexManager {
         throw new UnmergedPathsError(unmergedPaths)
 
       try {
-        result = await closure(index)
+        result = await closure(
+          index,
+          racyTimestampCheck(theIndexCache.stats.get(filepath))
+        )
       } catch (err) {
         // A failed closure may already have mutated the in-memory index. Drop
         // it so the next acquire reloads the unchanged index from disk, rather

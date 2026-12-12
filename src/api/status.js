@@ -79,14 +79,12 @@ export async function status({
       tree: headTree,
       path: filepath,
     })
-    const indexEntry = await GitIndexManager.acquire(
+    const { indexEntry, isRacyTimestamp } = await GitIndexManager.acquire(
       { fs, gitdir: updatedGitdir, cache },
-      async function (index) {
-        for (const entry of index) {
-          if (entry.path === filepath) return entry
-        }
-        return null
-      }
+      (index, isRacyTimestamp) => ({
+        indexEntry: index.entriesMap.get(filepath) || null,
+        isRacyTimestamp,
+      })
     )
     // .gitignore governs untracked files. A file in HEAD or in the index is
     // tracked, so canonical git keeps reporting its real state, and
@@ -118,7 +116,8 @@ export async function status({
       (H || I || (await hasExactCasePath({ fs, dir, filepath })))
 
     const getWorkdirOid = async () => {
-      if (I && !compareStats(indexEntry, stats)) {
+      const statsMatch = I && !compareStats(indexEntry, stats)
+      if (statsMatch && !isRacyTimestamp(indexEntry)) {
         return indexEntry.oid
       } else {
         // Read through the same core.autocrlf normalisation GitWalkerFs uses,
@@ -146,6 +145,7 @@ export async function status({
         if (
           refresh &&
           I &&
+          !statsMatch &&
           !indexEntry.flags.intentToAdd &&
           indexEntry.oid === workdirOid
         ) {

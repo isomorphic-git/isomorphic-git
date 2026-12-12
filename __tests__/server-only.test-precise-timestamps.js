@@ -5,7 +5,7 @@ import { tmpdir } from 'os'
 import { join, normalize } from 'path'
 import { fileURLToPath } from 'url'
 
-import { statusMatrix } from '../index.cjs'
+import { add, commit, init, status, statusMatrix } from '../index.cjs'
 import { withPreciseTimestamps } from '../src/utils/withPreciseTimestamps.node.js'
 
 it('reads exact timestamps through the native Node filesystem', async () => {
@@ -111,6 +111,82 @@ it('reuses a native Git index and detects a same-size CRLF edit with unchanged m
         cleanWithPreciseTimestamps: 0,
         afterEditWithPreciseTimestamps: 1,
       })
+    }
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('checks content when matching file stats are as new as the index', async () => {
+  const dir = await fs.promises.mkdtemp(join(tmpdir(), 'git-racy-status-'))
+  const filepath = 'file.txt'
+  const worktreePath = join(dir, filepath)
+  const indexPath = join(dir, '.git', 'index')
+  const seconds = 1760000000
+  let indexNanoseconds = 124
+  let worktreeReads = 0
+  const client = {
+    ...fs.promises,
+    async lstat(path) {
+      const stats = await fs.promises.lstat(path)
+      const filename = normalize(path)
+      if (filename === worktreePath) {
+        return Object.assign(stats, {
+          mtimeSeconds: seconds,
+          mtimeNanoseconds: 123,
+          ctimeSeconds: seconds,
+          ctimeNanoseconds: 123,
+        })
+      }
+      if (filename === indexPath) {
+        return Object.assign(stats, {
+          mtimeSeconds: seconds,
+          mtimeNanoseconds: indexNanoseconds,
+        })
+      }
+      return stats
+    },
+    async readFile(path, options) {
+      if (typeof path === 'string' && normalize(path) === worktreePath) {
+        worktreeReads++
+      }
+      return fs.promises.readFile(path, options)
+    },
+  }
+
+  try {
+    await init({ fs: client, dir })
+    await fs.promises.writeFile(worktreePath, 'Hi')
+    await add({ fs: client, dir, filepath })
+    await commit({
+      fs: client,
+      dir,
+      author: { name: 'Test', email: 'test@example.com' },
+      message: 'Fixture',
+    })
+
+    const options = { fs: client, dir }
+    worktreeReads = 0
+    expect(await status({ ...options, filepath })).toBe('unmodified')
+    expect(await statusMatrix(options)).toEqual([[filepath, 1, 1, 1]])
+    expect(worktreeReads).toBe(0)
+
+    // Hashing a clean, racy entry must not advance the index timestamp.
+    indexNanoseconds = 123
+    await fs.promises.utimes(indexPath, seconds, seconds)
+    const indexBefore = await fs.promises.lstat(indexPath, { bigint: true })
+    expect(await status({ ...options, filepath })).toBe('unmodified')
+    expect(await statusMatrix(options)).toEqual([[filepath, 1, 1, 1]])
+    expect(worktreeReads).toBe(2)
+    const indexAfter = await fs.promises.lstat(indexPath, { bigint: true })
+    expect(indexAfter.mtimeNs).toBe(indexBefore.mtimeNs)
+
+    // Model an edit on a filesystem whose stat timestamps did not advance.
+    await fs.promises.writeFile(worktreePath, 'Ho')
+    for (const nanoseconds of [123, 122]) {
+      indexNanoseconds = nanoseconds
+      expect(await status({ ...options, filepath })).toBe('*modified')
+      expect(await statusMatrix(options)).toEqual([[filepath, 1, 2, 1]])
     }
   } finally {
     await fs.promises.rm(dir, { recursive: true, force: true })
