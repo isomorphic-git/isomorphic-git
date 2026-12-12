@@ -33,6 +33,7 @@ export class GitWalkerFs {
         this._fullpath = fullpath
         this._type = false
         this._mode = false
+        this._modeUnknown = false
         this._stat = false
         this._content = false
         this._oid = false
@@ -97,6 +98,9 @@ export class GitWalkerFs {
         type = 'special'
       }
       entry._type = type
+      // A file system that cannot tell a file's mode reports none (0, or
+      // BrowserFS's -1).
+      entry._modeUnknown = !(stat.mode > 0)
       stat = normalizeStats(stat)
       entry._mode = stat.mode
       // workaround for a BrowserFS edge case
@@ -149,7 +153,7 @@ export class GitWalkerFs {
         { fs, gitdir, cache },
         async function (index) {
           const stage = index.entriesMap.get(entry._fullpath)
-          const { stats, filemode, changed } = await self._checkStats(
+          const { stats, trustMode, changed } = await self._checkStats(
             entry,
             stage
           )
@@ -169,25 +173,34 @@ export class GitWalkerFs {
               // 2) and only if we need to (because other stats differ)
               // 3) and only if the caller opted in to refreshing the index
               // 4) and not for an intent-to-add entry, which inserting would stage
+              // 5) and not for a conflict entry, which inserting would resolve
               if (
                 self.refresh &&
                 stage &&
                 !stage.flags.intentToAdd &&
+                stage.flags.stage === 0 &&
                 oid === stage.oid &&
-                (!filemode || stats.mode === stage.mode) &&
-                compareStats(stats, stage, filemode, trustino())
+                (!trustMode || stats.mode === stage.mode) &&
+                compareStats(stats, stage, trustMode, trustino())
               ) {
+                // A refresh renews the cached stats of an unchanged file,
+                // never its mode.
+                const refreshedStats = { ...stats, mode: stage.mode }
                 if (self.flushed) {
                   // The walk is finished and `flush` already ran, so write
                   // it right away.
-                  index.insert({ filepath: entry._fullpath, stats, oid })
+                  index.insert({
+                    filepath: entry._fullpath,
+                    stats: refreshedStats,
+                    oid,
+                  })
                 } else {
                   // Queue the refresh so `flush` can write all of them to the
                   // index in one go when the walk is finished.
                   self.refreshQueue.push({
                     filepath: entry._fullpath,
                     stage,
-                    stats,
+                    stats: refreshedStats,
                     oid,
                   })
                 }
@@ -254,8 +267,11 @@ export class GitWalkerFs {
     const stats = await entry.stat()
     const config = await this._getGitConfig(this.fs, this.gitdir)
     const filemode = await config.get('core.filemode')
-    const changed = !stage || compareStats(stats, stage, filemode, trustino())
-    return { stats, filemode, changed }
+    // With no mode from the file system there is none to compare, as with
+    // `core.filemode` false.
+    const trustMode = entry._modeUnknown ? false : filemode
+    const changed = !stage || compareStats(stats, stage, trustMode, trustino())
+    return { stats, trustMode, changed }
   }
 
   async _hasCrlfInIndex(entry) {

@@ -118,7 +118,8 @@ export async function status({
       (H || I || (await hasExactCasePath({ fs, dir, filepath })))
 
     const getWorkdirOid = async () => {
-      if (I && !compareStats(indexEntry, stats)) {
+      // With no mode from the file system there is none to compare.
+      if (I && !compareStats(indexEntry, stats, stats.mode > 0)) {
         return indexEntry.oid
       } else {
         // Read through the same core.autocrlf normalisation GitWalkerFs uses,
