@@ -384,16 +384,12 @@ export class GitRemoteLocal {
       // GitShallowManager.read inside this lock, as acquireLock is not
       // reentrant and the nested call would wait forever).
       const currentOids = new Set()
-      try {
-        const text = await fs.read(shallowFilepath, { encoding: 'utf8' })
-        if (text && text.trim() !== '') {
-          text
-            .trim()
-            .split('\n')
-            .forEach(oid => currentOids.add(oid))
-        }
-      } catch (_) {
-        // no file -> empty set
+      const text = await fs.read(shallowFilepath, { encoding: 'utf8' })
+      if (text && text.trim() !== '') {
+        text
+          .trim()
+          .split('\n')
+          .forEach(oid => currentOids.add(oid))
       }
 
       // Merge: start with current boundaries, add source boundaries seen,
