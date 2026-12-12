@@ -297,25 +297,42 @@ export async function mergeTree({
 
   if (unmergedFiles.length !== 0) {
     if (dir && !abortOnConflict) {
-      await _walk({
-        fs,
-        cache,
-        dir,
-        gitdir,
-        trees: [TREE({ ref: results.oid })],
-        map: async function (filepath, [entry]) {
-          if ((await entry.type()) === 'blob') {
-            await writeWorkingTreeEntry({
-              fs,
-              dir,
-              filepath,
-              mode: await entry.mode(),
-              content: await entry.content(),
-            })
-          }
-          return true
-        },
-      })
+      // On a case-insensitive filesystem a symlink `X` and an entry `x` are one
+      // path, so a symlink created while `x` (or anything below it) is being
+      // written would redirect that write. Symlinks are written first, one at a
+      // time, so each write checks the symlinks already on disk; the other
+      // entries follow concurrently and replace or refuse them like any other.
+      for (const symlinks of [true, false]) {
+        await _walk({
+          fs,
+          cache,
+          dir,
+          gitdir,
+          trees: [TREE({ ref: results.oid })],
+          iterate: symlinks
+            ? async (walk, children) => {
+                const walked = []
+                for (const child of children) walked.push(await walk(child))
+                return walked
+              }
+            : undefined,
+          map: async function (filepath, [entry]) {
+            if ((await entry.type()) === 'blob') {
+              const mode = await entry.mode()
+              if ((mode === 0o120000) === symlinks) {
+                await writeWorkingTreeEntry({
+                  fs,
+                  dir,
+                  filepath,
+                  mode,
+                  content: await entry.content(),
+                })
+              }
+            }
+            return true
+          },
+        })
+      }
     }
     return new MergeConflictError(
       unmergedFiles,
