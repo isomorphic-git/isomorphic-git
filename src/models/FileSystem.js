@@ -7,6 +7,7 @@ import { isAutocrlf } from '../utils/isAutocrlf.js'
 import { mkdirp } from '../utils/mkdirp.js'
 import { rmRecursive } from '../utils/rmRecursive.js'
 import { isPromiseLike } from '../utils/types.js'
+import { withPreciseTimestamps } from '../utils/withPreciseTimestamps.js'
 
 // React Native file systems on iOS report a missing file with codes like
 // ENSCOCOAERRORDOMAIN260 instead of ENOENT.
@@ -55,6 +56,8 @@ function bindFs(target, fs) {
       target[`_${command}`] = pify(fs[command].bind(fs))
     }
   }
+
+  target._lstat = withPreciseTimestamps(fs.lstat, target._lstat)
 
   // Handle the special cases of `rm` and `cp`
   if (isPromiseFs(fs)) {

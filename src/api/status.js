@@ -79,14 +79,12 @@ export async function status({
       tree: headTree,
       path: filepath,
     })
-    const indexEntry = await GitIndexManager.acquire(
+    const { indexEntry, isRacyTimestamp } = await GitIndexManager.acquire(
       { fs, gitdir: updatedGitdir, cache },
-      async function (index) {
-        for (const entry of index) {
-          if (entry.path === filepath) return entry
-        }
-        return null
-      }
+      (index, isRacyTimestamp) => ({
+        indexEntry: index.entriesMap.get(filepath) || null,
+        isRacyTimestamp,
+      })
     )
     // .gitignore governs untracked files. A file in HEAD or in the index is
     // tracked, so canonical git keeps reporting its real state, and
@@ -118,24 +116,32 @@ export async function status({
       (H || I || (await hasExactCasePath({ fs, dir, filepath })))
 
     const getWorkdirOid = async () => {
-      if (I && !compareStats(indexEntry, stats)) {
+      const statsMatch = I && !compareStats(indexEntry, stats)
+      if (statsMatch && !isRacyTimestamp(indexEntry)) {
         return indexEntry.oid
       } else {
-        // Read through the same core.autocrlf normalisation GitWalkerFs uses,
-        // so the working copy hashes to the blob that was stored. Without it a
-        // CRLF checkout of an LF blob reads as modified.
-        const config = await GitConfigManager.get({ fs, gitdir: updatedGitdir })
-        const autocrlf = await config.get('core.autocrlf')
-        const object = await fs.read(join(dir, filepath), {
-          autocrlf,
-          hasCrlfInIndex: () =>
-            hasCrlfInIndex({
-              fs,
-              cache,
-              gitdir: updatedGitdir,
-              entry: indexEntry,
-            }),
-        })
+        const workdirPath = join(dir, filepath)
+        let object
+        if (stats.isSymbolicLink()) {
+          object = await fs.readlink(workdirPath)
+        } else {
+          // Normalize regular file contents the same way as GitWalkerFs.
+          const config = await GitConfigManager.get({
+            fs,
+            gitdir: updatedGitdir,
+          })
+          const autocrlf = await config.get('core.autocrlf')
+          object = await fs.read(workdirPath, {
+            autocrlf,
+            hasCrlfInIndex: () =>
+              hasCrlfInIndex({
+                fs,
+                cache,
+                gitdir: updatedGitdir,
+                entry: indexEntry,
+              }),
+          })
+        }
         const workdirOid = await hashObject({
           gitdir: updatedGitdir,
           type: 'blob',
@@ -146,6 +152,7 @@ export async function status({
         if (
           refresh &&
           I &&
+          !statsMatch &&
           !indexEntry.flags.intentToAdd &&
           indexEntry.oid === workdirOid
         ) {
