@@ -11,6 +11,7 @@ export * from './managers/GitIgnoreManager.js'
 export * from './managers/GitIndexManager.js'
 export * from './managers/GitRefManager.js'
 export * from './managers/GitRemoteHTTP.js'
+export * from './managers/GitRemoteLocal.js'
 export * from './managers/GitRemoteManager.js'
 export * from './managers/GitShallowManager.js'
 

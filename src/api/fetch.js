@@ -23,7 +23,7 @@ import { join } from '../utils/join.js'
  *
  * @param {object} args
  * @param {FsClient} args.fs - a file system client
- * @param {HttpClient} args.http - an HTTP client
+ * @param {HttpClient} [args.http] - an HTTP client. Not required when the remote is a local path or `file://` URL.
  * @param {ProgressCallback} [args.onProgress] - optional progress event callback
  * @param {MessageCallback} [args.onMessage] - optional message event callback
  * @param {AuthCallback} [args.onAuth] - optional auth fill callback
@@ -31,7 +31,7 @@ import { join } from '../utils/join.js'
  * @param {AuthSuccessCallback} [args.onAuthSuccess] - optional auth approved callback
  * @param {string} [args.dir] - The [working tree](dir-vs-gitdir.md) directory path
  * @param {string} [args.gitdir=join(dir,'.git')] - [required] The [git directory](dir-vs-gitdir.md) path
- * @param {string} [args.url] - The URL of the remote repository. The default is the value set in the git config for that remote. If the remote isn't in the git config, its branches are saved under `refs/remotes/<remote>/`.
+ * @param {string} [args.url] - The URL of the remote repository, or a local path or `file://` URL of a repository on the local filesystem. The default is the value set in the git config for that remote. If the remote isn't in the git config, its branches are saved under `refs/remotes/<remote>/`.
  * @param {string} [args.remote] - If URL is not specified, determines which remote to use.
  * @param {boolean} [args.singleBranch = false] - Instead of the default behavior of fetching all the branches, only fetch a single branch.
  * @param {string} [args.ref] - Which branch to fetch if `singleBranch` is true. By default this is the current branch or the remote's default branch.
@@ -93,7 +93,9 @@ export async function fetch({
 }) {
   try {
     assertParameter('fs', fs)
-    assertParameter('http', http)
+    // `http` is only asserted in `_fetch` when the remote actually
+    // needs it, so fetching from a local path works without one (even
+    // when the local path comes from the git config, not `url`).
     assertParameter('gitdir', gitdir)
 
     const fsp = new FileSystem(fs)
