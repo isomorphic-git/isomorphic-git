@@ -59,19 +59,22 @@ export class GitRemoteLocal {
       candidate = candidate.replace(/\/+$/, '')
       if (candidate.length === 0) candidate = '/'
     }
-    // A bare repository, or a `.git` directory passed directly.
+    // A `.git` directory or file passed directly, or contained in a working tree.
+    // Prefer `.git` over `HEAD` to avoid identifying a repository from `HEAD`
+    // alone (e.g. a working tree with a tracked root file named `HEAD`).
+    const dotgit = join(candidate, '.git')
+    const dotgitStat = await fs.lstat(dotgit)
+    if (dotgitStat && dotgitStat.isDirectory()) {
+      return discoverGitdir({ fsp: fs, dotgit })
+    }
+    if (dotgitStat && dotgitStat.isFile()) {
+      return discoverGitdir({ fsp: fs, dotgit })
+    }
+    // A bare repository, identified by the presence of `HEAD` without `.git`.
+    // Only check for `HEAD` if no `.git` was found, to avoid identifying
+    // a working tree from a root-level `HEAD` file alone.
     if (await fs.exists(join(candidate, 'HEAD'))) {
       return candidate
-    }
-    // A `.git` file passed directly (worktree or submodule).
-    const stat = await fs.lstat(candidate)
-    if (stat && stat.isFile()) {
-      return discoverGitdir({ fsp: fs, dotgit: candidate })
-    }
-    // A working tree containing a `.git` directory or file.
-    const dotgit = join(candidate, '.git')
-    if (await fs.exists(dotgit)) {
-      return discoverGitdir({ fsp: fs, dotgit })
     }
     throw new NotFoundError(path)
   }
@@ -86,6 +89,26 @@ export class GitRemoteLocal {
    * @param {string} args.gitdir - The git directory of the source repository.
    * @returns {Promise<{refs: Map<string, string>, symrefs: Map<string, string>}>}
    */
+  /**
+   * Resolve a ref name through the symrefs and refs maps, following
+   * symbolic chains with a cycle bound. Returns the final oid if found,
+   * or undefined if a cycle is detected or the ref is not resolved.
+   */
+  static _resolveRefName(refName, refs, symrefs) {
+    let depth = 0
+    let current = refName
+    while (depth < 10) {
+      if (refs.has(current)) return refs.get(current)
+      if (symrefs.has(current)) {
+        current = symrefs.get(current)
+        depth++
+        continue
+      }
+      return undefined
+    }
+    return undefined // cycle detected
+  }
+
   static async listRefs({ fs, gitdir }) {
     const refs = new Map()
     const symrefs = new Map()
@@ -108,7 +131,11 @@ export class GitRemoteLocal {
       if (!text) continue
       const value = text.trim()
       if (value.startsWith('ref: ')) {
-        symrefs.set(ref, value.slice('ref: '.length).trim())
+        const target = value.slice('ref: '.length).trim()
+        symrefs.set(ref, target)
+        // Resolve the target oid through the refs/symrefs maps and add to refs
+        const oid = GitRemoteLocal._resolveRefName(target, refs, symrefs)
+        if (oid) refs.set(ref, oid)
       } else if (/^[0-9a-f]{40}$/.test(value)) {
         refs.set(ref, value)
       }
@@ -121,7 +148,8 @@ export class GitRemoteLocal {
       if (value.startsWith('ref: ')) {
         const target = value.slice('ref: '.length).trim()
         symrefs.set('HEAD', target)
-        const oid = refs.get(target)
+        // Resolve the full symbolic chain and add the final oid to refs
+        const oid = GitRemoteLocal._resolveRefName(target, refs, symrefs)
         if (oid) refs.set('HEAD', oid)
       } else if (/^[0-9a-f]{40}$/.test(value)) {
         refs.set('HEAD', value)
@@ -147,7 +175,43 @@ export class GitRemoteLocal {
       throw new UrlParseError(url)
     }
     const gitdir = await GitRemoteLocal.resolveGitdir({ fs, path: localPath })
-    const { refs, symrefs } = await GitRemoteLocal.listRefs({ fs, gitdir })
+    let { refs, symrefs } = await GitRemoteLocal.listRefs({ fs, gitdir })
+    // For linked worktrees, discoverGitdir returns the worktree's private gitdir,
+    // but branch refs and objects reside in the common directory (identified by
+    // commondir). Read shared refs from the common directory while retaining the
+    // worktree-specific HEAD.
+    if (localPath) {
+      const dotgit = join(localPath, '.git')
+      const dotgitStat = await fs.lstat(dotgit).catch(() => null)
+      if (dotgitStat && dotgitStat.isFile()) {
+        // Worktree: .git is a file; read the common gitdir from its content.
+        const dotgitContents = await fs.read(dotgit, { encoding: 'utf8' })
+        const commonGitdirParam = dotgitContents.trimRight().substr(8) // strip "gitdir: "
+        let commonGitdir
+        if (/^[a-zA-Z]:/.test(commonGitdirParam)) {
+          commonGitdir = commonGitdirParam
+        } else {
+          commonGitdir = join(dirname(dotgit), commonGitdirParam)
+        }
+        const commonGitdirLstat = await fs.lstat(commonGitdir).catch(() => null)
+        if (commonGitdirLstat && commonGitdirLstat.isDirectory()) {
+          const commonRefs = await GitRemoteLocal.listRefs({ fs, gitdir: commonGitdir })
+          for (const [ref, oid] of commonRefs.entries()) {
+            if (!refs.has(ref)) refs.set(ref, oid)
+          }
+          // Preserve worktree-specific HEAD in symrefs
+          const head = toText(
+            await fs.read(join(gitdir, 'HEAD'), { encoding: 'utf8' })
+          )
+          if (head) {
+            const value = head.trim()
+            if (value.startsWith('ref: ') && !symrefs.has('HEAD')) {
+              symrefs.set('HEAD', value.slice('ref: '.length).trim())
+            }
+          }
+        }
+      }
+    }
     return {
       refs,
       symrefs,
@@ -173,24 +237,28 @@ export class GitRemoteLocal {
    * @returns {Promise<void>}
    */
   static async copyObjects({ fs, cache = {}, gitdir, sourceGitdir, wants }) {
+    const shallowOids = await GitShallowManager.read({ fs, gitdir: sourceGitdir })
     const seen = new Set()
     const queue = [...wants]
     while (queue.length > 0) {
       const oid = queue.pop()
       if (!oid || seen.has(oid)) continue
       seen.add(oid)
-      if (await hasObject({ fs, cache, gitdir, oid })) continue
       const { type, object } = await readObject({
         fs,
         cache,
         gitdir: sourceGitdir,
         oid,
       })
-      await writeObject({ fs, gitdir, type, object })
+      if (!await hasObject({ fs, cache, gitdir, oid })) {
+        await writeObject({ fs, gitdir, type, object })
+      }
       if (type === 'commit') {
         const { tree, parent } = new GitCommit(object).headers()
         if (tree) queue.push(tree)
-        for (const parentOid of parent) queue.push(parentOid)
+        for (const parentOid of parent) {
+          if (!shallowOids.has(parentOid)) queue.push(parentOid)
+        }
       } else if (type === 'tree') {
         for (const entry of new GitTree(object).entries()) {
           if (entry.type !== 'commit') queue.push(entry.oid)
@@ -200,6 +268,7 @@ export class GitRemoteLocal {
         if (target) queue.push(target)
       }
     }
+    await GitShallowManager.write({ fs, gitdir, oids: shallowOids })
   }
 
   /**

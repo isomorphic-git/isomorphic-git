@@ -63,9 +63,8 @@ function parseFileUrl(url) {
     } else if (rest === 'localhost') {
       rest = '/'
     } else if (!rest.startsWith('/')) {
-      // `file://host/path` names a host we cannot use; treat the rest as
-      // a rooted path so `file://tmp/repo` still resolves to `/tmp/repo`.
-      rest = `/${rest}`
+      // `file://host/path` names a host we cannot use; reject non-local hosts.
+      return null
     }
   }
   // `file:///C:/repo` becomes `/C:/repo`; drop the slash before the drive.
