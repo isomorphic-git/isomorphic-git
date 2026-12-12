@@ -5,6 +5,7 @@ import { _walk } from '../commands/walk.js'
 import { _writeTree } from '../commands/writeTree.js'
 import { InternalError } from '../errors/InternalError.js'
 import { NotFoundError } from '../errors/NotFoundError.js'
+import { GitConfigManager } from '../managers/GitConfigManager.js'
 import { GitIgnoreManager } from '../managers/GitIgnoreManager.js'
 import { GitIndexManager } from '../managers/GitIndexManager.js'
 import { _readObject } from '../storage/readObject.js'
@@ -15,6 +16,7 @@ import { assertNoSymlinkInLeadingPath } from './assertNoSymlinkInLeadingPath.js'
 import { join } from './join.js'
 // Re-exported so existing importers (e.g. commands/stash.js) keep working.
 import { acquireLock } from './lock.js'
+import { normalizeStats } from './normalizeStats.js'
 import { posixifyPathBuffer } from './posixifyPathBuffer.js'
 import { writeWorkingTreeEntry } from './writeWorkingTreeEntry.js'
 
@@ -78,7 +80,7 @@ async function processTreeEntries({ fs, dir, gitdir, entries }) {
         entry.path,
         entry.oid
       )
-      entry.mode = 0o100644 // file
+      entry.mode = entry.mode || 0o100644 // file
     }
 
     // remove path from entry.path
@@ -96,7 +98,11 @@ export async function writeTreeChanges({
   treePair, // [TREE({ ref: 'HEAD' }), 'STAGE'] would be the equivalent of `git write-tree`
 }) {
   const isStage = treePair[1] === 'stage'
+  const config = await GitConfigManager.get({ fs, gitdir })
+  const filemode = (await config.get('core.filemode')) !== false
   const trees = treePair.map(t => (typeof t === 'string' ? _TreeMap[t]() : t))
+
+  const isRegularFile = mode => mode === 0o100644 || mode === 0o100755
 
   const changedEntries = []
   // transform WalkerEntry objects into the desired format
@@ -109,18 +115,31 @@ export async function writeTreeChanges({
     }
 
     if (stage) {
-      if (
-        !head ||
-        ((await head.oid()) !== (await stage.oid()) &&
-          (await stage.oid()) !== undefined)
-      ) {
+      const type = await stage.type()
+      const stageMode = await stage.mode()
+      const headMode = head ? await head.mode() : undefined
+      // With core.filemode=false (e.g. Windows), preserve tracked regular-file
+      // executable bits from the baseline tree instead of downgrading them to 100644.
+      const mode =
+        !isStage &&
+        !filemode &&
+        isRegularFile(headMode) &&
+        isRegularFile(stageMode)
+          ? headMode
+          : stageMode
+      const stageOid = await stage.oid()
+      const oidChanged =
+        head && stageOid !== undefined && (await head.oid()) !== stageOid
+      const modeChanged = head && type === 'blob' && headMode !== mode
+
+      if (!head || oidChanged || modeChanged) {
         changedEntries.push([head, stage])
       }
       return {
-        mode: await stage.mode(),
+        mode,
         path: filepath,
-        oid: await stage.oid(),
-        type: await stage.type(),
+        oid: stageOid,
+        type,
       }
     }
   }
@@ -247,17 +266,15 @@ export async function applyTreeChanges({
       }
 
       const oid = await stash.oid()
-      if (!parent || (await parent.oid()) !== oid) {
+      if (
+        !parent ||
+        (await parent.oid()) !== oid ||
+        (type === 'blob' && (await parent.mode()) !== (await stash.mode()))
+      ) {
         // only apply changes if changed from the parent commit or doesn't exist in the parent commit
         if (type === 'tree') {
           return { method: 'mkdir', filepath }
         } else {
-          if (wasStaged)
-            stageUpdated.push({
-              filepath,
-              oid,
-              stats: await fs.lstat(join(dir, filepath)),
-            })
           return {
             method: 'write',
             filepath,
@@ -317,6 +334,17 @@ export async function applyTreeChanges({
               mode: op.mode,
               content: object,
             })
+            if (wasStaged) {
+              const lstats = await fs.lstat(currentFilepath)
+              stageUpdated.push({
+                filepath: op.filepath,
+                oid: op.oid,
+                stats: {
+                  ...(lstats ? normalizeStats(lstats) : {}),
+                  mode: op.mode,
+                },
+              })
+            }
           }
           break
       }

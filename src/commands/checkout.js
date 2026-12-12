@@ -368,31 +368,15 @@ export async function _checkout({
                         gitdir,
                         oid,
                       })
-                      if (chmod) {
-                        // Note: the mode option of fs.write only works when creating files,
-                        // not updating them. Since the `fs` plugin doesn't expose `chmod` this
-                        // is our only option.
-                        await fs.rm(filepath)
-                      }
-                      if (mode !== 0o120000) {
-                        await removeSymlinkAt(fs, filepath)
-                      }
-                      if (mode === 0o100644) {
-                        // regular file
-                        await fs.write(filepath, object)
-                      } else if (mode === 0o100755) {
-                        // executable file
-                        await fs.write(filepath, object, { mode: 0o777 })
-                      } else if (mode === 0o120000) {
-                        // symlink
-                        await fs.writelink(filepath, object)
-                      } else {
-                        throw new InternalError(
-                          `Invalid mode 0o${mode.toString(
-                            8
-                          )} detected in blob ${oid}`
-                        )
-                      }
+                      await writeCheckoutEntry({
+                        fs,
+                        filepath,
+                        oid,
+                        object,
+                        mode,
+                        chmod,
+                        method,
+                      })
                     }
 
                     const stats = await fs.lstat(filepath)
@@ -894,26 +878,15 @@ async function updateWorkingDir(
   if (method !== 'create-index' && method !== 'mkdir-index') {
     await assertNoSymlinkInLeadingPath(fs, dir, fullpath)
     const { object } = await readObject({ fs, cache, gitdir, oid })
-    if (chmod) {
-      await fs.rm(filepath)
-    }
-    if (mode !== 0o120000) {
-      await removeSymlinkAt(fs, filepath)
-    }
-    if (mode === 0o100644) {
-      // regular file
-      await fs.write(filepath, object)
-    } else if (mode === 0o100755) {
-      // executable file
-      await fs.write(filepath, object, { mode: 0o777 })
-    } else if (mode === 0o120000) {
-      // symlink
-      await fs.writelink(filepath, object)
-    } else {
-      throw new InternalError(
-        `Invalid mode 0o${mode.toString(8)} detected in blob ${oid}`
-      )
-    }
+    await writeCheckoutEntry({
+      fs,
+      filepath,
+      oid,
+      object,
+      mode,
+      chmod,
+      method,
+    })
   }
   const stats = await fs.lstat(filepath)
   if (mode === 0o100755) {
@@ -923,6 +896,42 @@ async function updateWorkingDir(
     stats.mode = 0o160000
   }
   return [fullpath, oid, stats]
+}
+
+async function writeCheckoutEntry({
+  fs,
+  filepath,
+  oid,
+  object,
+  mode,
+  chmod,
+  method,
+}) {
+  if (chmod) {
+    // Note: the mode option of fs.write only works when creating files,
+    // not updating them. Since the `fs` plugin doesn't expose `chmod` this
+    // is our only option.
+    await fs.rm(filepath)
+  }
+  if (mode !== 0o120000 || method === 'update') {
+    // When updating a symlink, remove only an existing symlink so retargeting
+    // succeeds while a colliding regular destination still rejects with EEXIST.
+    await removeSymlinkAt(fs, filepath)
+  }
+  if (mode === 0o100644) {
+    // regular file
+    await fs.write(filepath, object)
+  } else if (mode === 0o100755) {
+    // executable file
+    await fs.write(filepath, object, { mode: 0o777 })
+  } else if (mode === 0o120000) {
+    // symlink
+    await fs.writelink(filepath, object)
+  } else {
+    throw new InternalError(
+      `Invalid mode 0o${mode.toString(8)} detected in blob ${oid}`
+    )
+  }
 }
 
 /**
