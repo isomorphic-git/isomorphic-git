@@ -94,6 +94,57 @@ describe('utils/extractAuthFromUrl', () => {
     }
   })
 
+  it('keeps the request on the host the URL parser reports when a backslash ends the authority', () => {
+    const raw = 'https://user:secret@github.com\\@evil.example/repo.git'
+    const { url, auth } = extractAuthFromUrl(raw)
+    const requested = new URL(url)
+    expect(requested.hostname).toEqual(new URL(raw).hostname)
+    expect(requested.username).toEqual('')
+    expect(requested.password).toEqual('')
+    expect(url.includes('\\')).toBe(false)
+    expect(auth).toEqual({ username: 'user', password: 'secret' })
+  })
+
+  it('keeps a username-only token on the parser host when a backslash ends the authority', () => {
+    const raw = 'https://token@github.com\\@evil.example/repo.git'
+    const { url, auth } = extractAuthFromUrl(raw)
+    expect(new URL(url).hostname).toEqual('github.com')
+    expect(new URL(url).username).toEqual('')
+    expect(auth).toEqual({ username: 'token', password: undefined })
+  })
+
+  it('preserves an uppercase scheme when a backslash ends the authority', () => {
+    const raw = 'HTTPS://user:pass@github.com\\@evil.example/repo.git'
+    const { url, auth } = extractAuthFromUrl(raw)
+    expect(url.startsWith('HTTPS://')).toBe(true)
+    expect(new URL(url).hostname).toEqual('github.com')
+    expect(auth).toEqual({ username: 'user', password: 'pass' })
+  })
+
+  it('normalizes a backslash in an http url that has no credentials', () => {
+    const raw = 'https://github.com\\@evil.example/repo.git'
+    const { url, auth } = extractAuthFromUrl(raw)
+    expect(auth).toEqual({})
+    expect(url.includes('\\')).toBe(false)
+    expect(new URL(url).hostname).toEqual(new URL(raw).hostname)
+  })
+
+  it('keeps credentials when backslashes follow the scheme', () => {
+    const raw = 'https://\\\\user:pw@github.com/repo.git'
+    const { url, auth } = extractAuthFromUrl(raw)
+    expect(new URL(url).hostname).toEqual('github.com')
+    expect(new URL(url).username).toEqual('')
+    expect(new URL(url).password).toEqual('')
+    expect(auth).toEqual({ username: 'user', password: 'pw' })
+  })
+
+  it('leaves a backslash in the query and the fragment', () => {
+    const raw = 'https://github.com/owner/repo.git?x=a\\b#f\\g'
+    const { url, auth } = extractAuthFromUrl(raw)
+    expect(url).toEqual(raw)
+    expect(auth).toEqual({})
+  })
+
   it('matches what the WHATWG URL parser reads', () => {
     for (const url of [
       'https://user:pass@github.com/owner/repo.git',
