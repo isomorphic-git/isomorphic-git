@@ -14,6 +14,7 @@ import { basename } from '../utils/basename.js'
 import { dirname } from '../utils/dirname.js'
 import { discoverGitdir } from '../utils/discoverGitdir.js'
 import { join } from '../utils/join.js'
+import { acquireLock } from '../utils/lock.js'
 import { parseLocalPath } from '../utils/parseLocalPath.js'
 
 import { GitRefManager } from './GitRefManager.js'
@@ -332,7 +333,9 @@ export class GitRemoteLocal {
       fs,
       gitdir: sourceGitdir,
     })
-    const targetShallow = await GitShallowManager.read({ fs, gitdir })
+    const shallowFilepath = join(gitdir, 'shallow')
+
+    // Process objects (outside lock).
     const seen = new Set()
     const commitParents = new Map()
     const queue = [...wants]
@@ -369,33 +372,66 @@ export class GitRemoteLocal {
         if (target) queue.push(target)
       }
     }
-    // Merge shallow boundaries instead of overwriting the target's: keep
-    // every existing target boundary, and add only the source boundaries
-    // reached by the fetched history. Writing an (empty) source set alone
-    // would delete unrelated target boundaries whose parents this fetch
-    // did not supply, leaving `log` to read absent parents.
-    const oids = new Set(targetShallow)
-    for (const oid of sourceShallow) {
-      if (seen.has(oid)) oids.add(oid)
-    }
-    // Drop a boundary only when the objects copied by this fetch complete
-    // its ancestry (every parent was reached and copied above).
-    for (const oid of [...oids]) {
-      let parents = commitParents.get(oid)
-      if (!parents) {
-        try {
-          const { type, object } = await readObject({ fs, cache, gitdir, oid })
-          if (type !== 'commit') continue
-          parents = new GitCommit(object).headers().parent
-        } catch (_) {
-          continue
+
+    // Merge shallow boundaries and write (inside lock for atomicity).
+    // Holding one acquireLock on the shallow file path from the target read
+    // through the write prevents concurrent local fetches from racing: two
+    // fetches that both read an empty set will each apply their additions under
+    // the lock, and the second write will merge with the first fetch's changes
+    // instead of overwriting them.
+    await acquireLock(shallowFilepath, async function () {
+      // Re-read the current target shallow boundaries directly (do not use
+      // GitShallowManager.read inside this lock, as acquireLock is not
+      // reentrant and the nested call would wait forever).
+      const currentOids = new Set()
+      try {
+        const text = await fs.read(shallowFilepath, { encoding: 'utf8' })
+        if (text && text.trim() !== '') {
+          text
+            .trim()
+            .split('\n')
+            .forEach(oid => currentOids.add(oid))
+        }
+      } catch (_) {
+        // no file -> empty set
+      }
+
+      // Merge: start with current boundaries, add source boundaries seen,
+      // remove boundaries whose parents were completed by this fetch.
+      const oids = new Set(currentOids)
+      for (const oid of sourceShallow) {
+        if (seen.has(oid)) oids.add(oid)
+      }
+      for (const oid of [...oids]) {
+        let parents = commitParents.get(oid)
+        if (!parents) {
+          try {
+            const { type, object } = await readObject({
+              fs,
+              cache,
+              gitdir,
+              oid,
+            })
+            if (type !== 'commit') continue
+            parents = new GitCommit(object).headers().parent
+          } catch (_) {
+            continue
+          }
+        }
+        if (parents.every(parentOid => seen.has(parentOid))) {
+          oids.delete(oid)
         }
       }
-      if (parents.every(parentOid => seen.has(parentOid))) {
-        oids.delete(oid)
+
+      // Write the result directly (do not use GitShallowManager.write inside
+      // this lock, as acquireLock is not reentrant).
+      if (oids.size > 0) {
+        const text = [...oids].join('\n') + '\n'
+        await fs.write(shallowFilepath, text, { encoding: 'utf8' })
+      } else {
+        await fs.rm(shallowFilepath)
       }
-    }
-    await GitShallowManager.write({ fs, gitdir, oids })
+    })
   }
 
   /**
