@@ -3,27 +3,36 @@ import { execFileSync } from 'child_process'
 import fs from 'fs'
 import { tmpdir } from 'os'
 import { join, normalize } from 'path'
-import { fileURLToPath } from 'url'
 
 import { add, commit, init, status, statusMatrix } from '../index.cjs'
 import { withPreciseTimestamps } from '../src/utils/withPreciseTimestamps.node.js'
 
-it('reads exact timestamps through the native Node filesystem', async () => {
+it('preserves Node Stats and reads exact timestamps', async () => {
+  const dir = await fs.promises.mkdtemp(join(tmpdir(), 'git-node-stats-'))
+  const filename = join(dir, 'file.txt')
   const lstat = withPreciseTimestamps(fs.promises.lstat, fs.promises.lstat)
-  const filename = fileURLToPath(import.meta.url)
-  const precise = await fs.promises.lstat(filename, {
-    bigint: true,
-  })
-  const stats = await lstat(filename)
   const ns = 1000000000n
-  expect(BigInt(stats.mtimeSeconds) * ns + BigInt(stats.mtimeNanoseconds)).toBe(
-    precise.mtimeNs
-  )
-  expect(BigInt(stats.ctimeSeconds) * ns + BigInt(stats.ctimeNanoseconds)).toBe(
-    precise.ctimeNs
-  )
-  expect(stats.isFile()).toBe(true)
-  expect(stats.size).toBe(Number(precise.size))
+
+  try {
+    await fs.promises.writeFile(filename, 'Hi')
+    await fs.promises.utimes(filename, 1760000000, 1760000000.12375)
+    const native = await fs.promises.lstat(filename)
+    const precise = await fs.promises.lstat(filename, { bigint: true })
+    const stats = await lstat(filename)
+
+    expect(
+      BigInt(stats.mtimeSeconds) * ns + BigInt(stats.mtimeNanoseconds)
+    ).toBe(precise.mtimeNs)
+    expect(
+      BigInt(stats.ctimeSeconds) * ns + BigInt(stats.ctimeNanoseconds)
+    ).toBe(precise.ctimeNs)
+    expect(stats.isFile()).toBe(true)
+    expect(stats.size).toBe(native.size)
+    expect(stats.mtimeMs).toBe(native.mtimeMs)
+    expect(stats.mtime).toEqual(native.mtime)
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true })
+  }
 })
 
 it('preserves a custom filesystem adapter', () => {
