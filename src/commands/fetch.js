@@ -6,6 +6,7 @@ import { MissingParameterError } from '../errors/MissingParameterError.js'
 import { RemoteCapabilityError } from '../errors/RemoteCapabilityError.js'
 import { GitConfigManager } from '../managers/GitConfigManager.js'
 import { GitRefManager } from '../managers/GitRefManager.js'
+import { GitRemoteLocal } from '../managers/GitRemoteLocal.js'
 import { GitRemoteManager } from '../managers/GitRemoteManager.js'
 import { GitShallowManager } from '../managers/GitShallowManager.js'
 import { GitCommit } from '../models/GitCommit.js'
@@ -20,6 +21,7 @@ import { extractAuthFromUrl } from '../utils/extractAuthFromUrl.js'
 import { filterCapabilities } from '../utils/filterCapabilities.js'
 import { forAwait } from '../utils/forAwait.js'
 import { join } from '../utils/join.js'
+import { parseLocalPath } from '../utils/parseLocalPath.js'
 import { pkg } from '../utils/pkg.js'
 import { splitLines } from '../utils/splitLines.js'
 import { parseUploadPackResponse } from '../wire/parseUploadPackResponse.js'
@@ -118,6 +120,29 @@ export async function _fetch({
 
   if (corsProxy === undefined) {
     corsProxy = await config.get('http.corsProxy')
+  }
+
+  // Local paths are fetched straight from the file system; no HTTP
+  // client (and no pack protocol) is involved. Like canonical git's
+  // `--local` clone, `depth` / `since` / `exclude` are ignored here and
+  // the full history reachable from the wanted refs is copied.
+  if (parseLocalPath(url) !== null) {
+    return _fetchLocal({
+      fs,
+      cache,
+      gitdir,
+      url,
+      remote,
+      remoteRef,
+      refspecs,
+      singleBranch,
+      tags,
+      prune,
+      pruneTags,
+    })
+  }
+  if (!http) {
+    throw new MissingParameterError('http')
   }
 
   const GitRemoteHTTP = GitRemoteManager.getRemoteHelperFor({ url })
@@ -389,6 +414,148 @@ export async function _fetch({
       onProgress,
     })
     await fs.write(fullpath.replace(/\.pack$/, '.idx'), await idx.toBuffer())
+  }
+  return res
+}
+
+/**
+ * Fetch from a repository on the local filesystem, mirroring the HTTP
+ * path above: resolve the requested ref, copy the objects reachable
+ * from the wanted refs, then update the remote-tracking refs.
+ *
+ * @param {object} args
+ * @param {import('../models/FileSystem.js').FileSystem} args.fs
+ * @param {any} args.cache
+ * @param {string} args.gitdir
+ * @param {string} args.url
+ * @param {string} args.remote
+ * @param {string} args.remoteRef
+ * @param {string[]} [args.refspecs]
+ * @param {boolean} args.singleBranch
+ * @param {boolean} args.tags
+ * @param {boolean} args.prune
+ * @param {boolean} args.pruneTags
+ *
+ * @returns {Promise<FetchResult>}
+ * @see FetchResult
+ */
+async function _fetchLocal({
+  fs,
+  cache,
+  gitdir,
+  url,
+  remote,
+  remoteRef,
+  refspecs,
+  singleBranch,
+  tags,
+  prune,
+  pruneTags,
+}) {
+  const remoteLocal = await GitRemoteLocal.discover({ fs, url })
+  const remoteRefs = remoteLocal.refs
+  const symrefs = remoteLocal.symrefs
+  // For the special case of an empty repository with no refs, return null.
+  if (remoteRefs.size === 0) {
+    return {
+      defaultBranch: null,
+      fetchHead: null,
+      fetchHeadDescription: null,
+    }
+  }
+  // Figure out the SHA for the requested ref
+  const { oid, fullref } = GitRefManager.resolveAgainstMap({
+    ref: remoteRef,
+    map: remoteRefs,
+  })
+  // Filter out refs we want to ignore: only keep ref we're fetching, HEAD, branches, and tags (if we're keeping them)
+  for (const ref of [...remoteRefs.keys()]) {
+    if (
+      ref === fullref ||
+      ref === 'HEAD' ||
+      ref.startsWith('refs/heads/') ||
+      (tags && ref.startsWith('refs/tags/'))
+    ) {
+      continue
+    }
+    remoteRefs.delete(ref)
+  }
+  const wants = singleBranch ? [oid] : [...remoteRefs.values()]
+  await GitRemoteLocal.copyObjects({
+    fs,
+    cache,
+    gitdir,
+    sourceGitdir: remoteLocal.gitdir,
+    wants,
+  })
+  // Update local remote refs
+  let pruned = []
+  if (singleBranch) {
+    const refs = new Map([[fullref, oid]])
+    // But wait, maybe it was a symref, like 'HEAD'!
+    // We need to save all the refs in the symref chain (sigh).
+    const singleSymrefs = new Map()
+    let bail = 10
+    let key = fullref
+    while (bail--) {
+      const value = symrefs.get(key)
+      if (value === undefined) break
+      singleSymrefs.set(key, value)
+      key = value
+    }
+    // final value must not be a symref but a real ref
+    const realRef = remoteRefs.get(key)
+    // There may be no ref at all if we've fetched a specific commit hash
+    if (realRef) {
+      refs.set(key, realRef)
+    }
+    ;({ pruned } = await GitRefManager.updateRemoteRefs({
+      fs,
+      gitdir,
+      remote,
+      refs,
+      symrefs: singleSymrefs,
+      tags,
+      refspecs,
+      prune,
+    }))
+  } else {
+    ;({ pruned } = await GitRefManager.updateRemoteRefs({
+      fs,
+      gitdir,
+      remote,
+      refs: remoteRefs,
+      symrefs,
+      tags,
+      refspecs,
+      prune,
+      pruneTags,
+    }))
+  }
+  // We need this value later for the `clone` command.
+  let defaultBranch = symrefs.get('HEAD')
+  // A repository whose HEAD is not a symref: reverse engineer it from
+  // the branch that has the same SHA as HEAD, like the HTTP path does.
+  if (defaultBranch === undefined) {
+    const headOid = remoteRefs.get('HEAD')
+    if (headOid) {
+      for (const [key, value] of remoteRefs.entries()) {
+        if (key !== 'HEAD' && value === headOid) {
+          defaultBranch = key
+          break
+        }
+      }
+    }
+  }
+  const noun = fullref.startsWith('refs/tags') ? 'tag' : 'branch'
+  const { url: urlWithoutAuth } = extractAuthFromUrl(url)
+  const res = {
+    defaultBranch,
+    fetchHead: oid,
+    fetchHeadDescription: `${noun} '${abbreviateRef(fullref)}' of ${urlWithoutAuth}`,
+  }
+  if (prune) {
+    res.pruned = pruned
   }
   return res
 }
