@@ -120,21 +120,28 @@ export async function status({
       if (statsMatch && !isRacyTimestamp(indexEntry)) {
         return indexEntry.oid
       } else {
-        // Read through the same core.autocrlf normalisation GitWalkerFs uses,
-        // so the working copy hashes to the blob that was stored. Without it a
-        // CRLF checkout of an LF blob reads as modified.
-        const config = await GitConfigManager.get({ fs, gitdir: updatedGitdir })
-        const autocrlf = await config.get('core.autocrlf')
-        const object = await fs.read(join(dir, filepath), {
-          autocrlf,
-          hasCrlfInIndex: () =>
-            hasCrlfInIndex({
-              fs,
-              cache,
-              gitdir: updatedGitdir,
-              entry: indexEntry,
-            }),
-        })
+        const workdirPath = join(dir, filepath)
+        let object
+        if (stats.isSymbolicLink()) {
+          object = await fs.readlink(workdirPath)
+        } else {
+          // Normalize regular file contents the same way as GitWalkerFs.
+          const config = await GitConfigManager.get({
+            fs,
+            gitdir: updatedGitdir,
+          })
+          const autocrlf = await config.get('core.autocrlf')
+          object = await fs.read(workdirPath, {
+            autocrlf,
+            hasCrlfInIndex: () =>
+              hasCrlfInIndex({
+                fs,
+                cache,
+                gitdir: updatedGitdir,
+                entry: indexEntry,
+              }),
+          })
+        }
         const workdirOid = await hashObject({
           gitdir: updatedGitdir,
           type: 'blob',

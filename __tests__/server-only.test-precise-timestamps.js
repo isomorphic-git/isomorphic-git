@@ -201,3 +201,43 @@ it('checks content when matching file stats are as new as the index', async () =
     await fs.promises.rm(dir, { recursive: true, force: true })
   }
 })
+
+it('hashes symlink text when the symlink timestamp matches the index', async () => {
+  const dir = await fs.promises.mkdtemp(join(tmpdir(), 'git-racy-symlink-'))
+  const filepath = 'link'
+  const linkPath = join(dir, filepath)
+  const indexPath = join(dir, '.git', 'index')
+  const target = 'target.txt'
+  const client = {
+    ...fs.promises,
+    async lstat(path) {
+      const stats = await fs.promises.lstat(path)
+      const filename = normalize(path)
+      if (filename === linkPath || filename === indexPath) {
+        return Object.assign(stats, {
+          mtimeSeconds: 1760000000,
+          mtimeNanoseconds: 123,
+        })
+      }
+      return stats
+    },
+  }
+
+  try {
+    await init({ fs: client, dir })
+    await fs.promises.symlink(target, linkPath, 'file')
+    await add({ fs: client, dir, filepath })
+    await commit({
+      fs: client,
+      dir,
+      author: { name: 'Test', email: 'test@example.com' },
+      message: 'Fixture',
+    })
+
+    expect(await status({ fs: client, dir, filepath })).toBe('unmodified')
+    await fs.promises.writeFile(join(dir, target), 'Target contents')
+    expect(await status({ fs: client, dir, filepath })).toBe('unmodified')
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true })
+  }
+})
