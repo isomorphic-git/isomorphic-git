@@ -537,7 +537,11 @@ export class GitRefManager {
       files = await fs.readdirDeep(`${gitdir}/${filepath}`)
       files = files.map(x => x.replace(`${gitdir}/${filepath}/`, ''))
     } catch (err) {
-      files = []
+      if (err.code && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+        files = []
+      } else {
+        throw err
+      }
     }
 
     for (let key of packedMap.keys()) {
