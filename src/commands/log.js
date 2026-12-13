@@ -90,9 +90,13 @@ export async function _log({
   let lastFileMode
   let lastCommit
   let isOk
+  // Set when follow found the blob under another name. That commit is part
+  // of the history if the walk ends there. It is not an add boundary: a
+  // missing file on another parent must not emit it and stop.
+  let followedRename = false
 
   function endCommit(commit) {
-    if (isOk && filepath) pushCommit(commit)
+    if ((isOk || followedRename) && filepath) pushCommit(commit)
   }
 
   while (tips.length > 0) {
@@ -128,6 +132,7 @@ export async function _log({
         lastFileMode = vFileEntry.mode
         lastCommit = commit
         isOk = true
+        followedRename = false
       } catch (e) {
         if (e instanceof NotFoundError) {
           let found = follow && lastFileOid
@@ -176,10 +181,12 @@ export async function _log({
             if (!force && !follow) throw e
           }
           if (outsideSince) break
-          // This commit still contains the blob under another name. Leaving
-          // `isOk` false drops it when the rename's parent is that commit.
+          // Keep the rename parent eligible for the end of the walk, but
+          // leave `isOk` false. A missing file on another branch is not
+          // the commit that added the blob.
           lastCommit = commit
-          isOk = !!found
+          isOk = false
+          followedRename = !!found
         } else throw e
       }
     } else {

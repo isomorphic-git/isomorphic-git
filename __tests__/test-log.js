@@ -1412,6 +1412,76 @@ dGs=
     ])
   })
 
+  it('filepath follow keeps the add across a merge rename', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    const blob = await writeBlob({ fs, dir, blob: Buffer.from('same\n') })
+    const note = await writeBlob({ fs, dir, blob: Buffer.from('note\n') })
+    const other = await writeBlob({ fs, dir, blob: Buffer.from('other\n') })
+    const empty = await writeTree({ fs, dir, tree: [] })
+    const added = await writeTree({
+      fs,
+      dir,
+      tree: [{ mode: '100644', path: 'old.txt', oid: blob, type: 'blob' }],
+    })
+    const changed = await writeTree({
+      fs,
+      dir,
+      tree: [
+        { mode: '100644', path: 'old.txt', oid: blob, type: 'blob' },
+        { mode: '100644', path: 'note.txt', oid: note, type: 'blob' },
+      ],
+    })
+    const side = await writeTree({
+      fs,
+      dir,
+      tree: [{ mode: '100644', path: 'other.txt', oid: other, type: 'blob' }],
+    })
+    const renamed = await writeTree({
+      fs,
+      dir,
+      tree: [
+        { mode: '100644', path: 'new.txt', oid: blob, type: 'blob' },
+        { mode: '100644', path: 'note.txt', oid: note, type: 'blob' },
+      ],
+    })
+    const make = (message, parent, tree, timestamp) => {
+      const person = {
+        name: 'Test',
+        email: 'test@example.com',
+        timestamp,
+        timezoneOffset: 0,
+      }
+      return writeCommit({
+        fs,
+        dir,
+        commit: {
+          message,
+          tree,
+          parent,
+          author: person,
+          committer: person,
+        },
+      })
+    }
+    const root = await make('R', [], empty, 500)
+    const add = await make('A', [root], added, 1000)
+    const sideCommit = await make('B', [root], side, 1900)
+    const parent = await make('P', [add], changed, 2000)
+    const merge = await make('M', [parent, sideCommit], renamed, 3000)
+
+    const commits = await log({
+      fs,
+      dir,
+      ref: merge,
+      filepath: 'new.txt',
+      follow: true,
+    })
+    expect(commits.map(({ commit }) => commit.message.trim())).toEqual([
+      'M',
+      'A',
+    ])
+  })
+
   it('filepath history since keeps the commit inside the window', async () => {
     const { fs, dir } = await makeFixture('test-init')
     await init({ fs, dir })
