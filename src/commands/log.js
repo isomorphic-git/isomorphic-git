@@ -100,13 +100,12 @@ export async function _log({
     // File history compares successive trees and may revisit a merge ancestor.
     if (filepath) scheduled.delete(commit.oid)
 
-    // Stop the log if we've hit the age limit
-    if (
+    // A filepath walk emits a commit only after comparing it with the next
+    // older tree. A commit older than `since` is that comparison, not a result.
+    const outsideSince =
       sinceTimestamp !== undefined &&
       commit.commit.committer.timestamp <= sinceTimestamp
-    ) {
-      break
-    }
+    if (outsideSince && !filepath) break
 
     if (filepath) {
       let vFileEntry
@@ -124,6 +123,7 @@ export async function _log({
         ) {
           pushCommit(lastCommit)
         }
+        if (outsideSince) break
         lastFileOid = vFileEntry.oid
         lastFileMode = vFileEntry.mode
         lastCommit = commit
@@ -175,17 +175,20 @@ export async function _log({
             }
             if (!force && !follow) throw e
           }
+          if (outsideSince) break
+          // This commit still contains the blob under another name. Leaving
+          // `isOk` false drops it when the rename's parent is that commit.
           lastCommit = commit
-          isOk = false
+          isOk = !!found
         } else throw e
       }
     } else {
       pushCommit(commit)
     }
 
-    // Stop the loop if we have enough commits now.
+    // `commits` already holds every filepath commit we can emit. The commit
+    // in hand is emitted later, when its parent differs, so do not add it here.
     if (depth !== undefined && commits.length === depth) {
-      endCommit(commit)
       break
     }
 
