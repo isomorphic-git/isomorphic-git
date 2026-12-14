@@ -1,6 +1,7 @@
 /* eslint-env node, browser, jasmine */
 import {
   STAGE,
+  WORKDIR,
   add,
   branch,
   checkout,
@@ -272,6 +273,39 @@ describe('a file system that reports no file modes', () => {
       expect(counts).toEqual({ reads: 1, indexWrites: 1 })
     })
   }
+
+  it.each([false, true])(
+    'walk preserves the assume-valid flag when the oid is requested after the walk: %s',
+    async afterWalk => {
+      const repo = await makeRepo()
+      const filepath = 'run.sh'
+      await withIndex(repo, index => {
+        index.entriesMap.get(filepath).flags.assumeValid = true
+        index._dirty = true
+      })
+      const { countingFs, counts } = countReadsAndIndexWrites(repo.fs, filepath)
+
+      const [entry] = await walk({
+        ...repo,
+        fs: countingFs,
+        trees: [WORKDIR()],
+        map: async (path, [workdir]) => {
+          if (path !== filepath || !workdir) return
+          if (!afterWalk) await workdir.oid()
+          return workdir
+        },
+      })
+      expect(counts.indexWrites).toBe(afterWalk ? 0 : 1)
+      await entry.oid()
+      expect(counts.indexWrites).toBe(1)
+      expect(
+        await withIndex(
+          repo,
+          index => index.entriesMap.get(filepath).flags.assumeValid
+        )
+      ).toBe(true)
+    }
+  )
 
   it('statusMatrix leaves a conflict unresolved', async () => {
     // Setup: the working file is the base of the conflict.

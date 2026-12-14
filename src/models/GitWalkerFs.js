@@ -196,6 +196,7 @@ export class GitWalkerFs {
                     filepath: entry._fullpath,
                     stats: refreshedStats,
                     oid,
+                    assumeValid: stage.flags.assumeValid,
                   })
                 } else {
                   // Queue the refresh so `flush` can write all of them to the
@@ -235,7 +236,12 @@ export class GitWalkerFs {
       for (const { filepath, stage, stats, oid } of refreshQueue) {
         // Only refresh entries that are still the ones we looked at.
         if (index.entriesMap.get(filepath) !== stage) continue
-        index.insert({ filepath, stats, oid })
+        index.insert({
+          filepath,
+          stats,
+          oid,
+          assumeValid: stage.flags.assumeValid,
+        })
       }
     })
   }
