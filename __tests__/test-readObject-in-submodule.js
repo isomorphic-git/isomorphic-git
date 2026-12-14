@@ -702,9 +702,10 @@ describe('readObject', () => {
       return { calls, restore }
     }
 
-    it('lists the packs once, and reads no loose object that is not there', async () => {
+    it('lists the packs once, and tries each loose directory once', async () => {
       const { fs, gitdir } = await makeFixtureAsSubmodule('test-readObject')
       const cache = {}
+      // In the directories 0b, 00 (three of them) and 01.
       const packed = [
         '0b8faa11b353db846b40eb064dfb299816542a46',
         '0001c3e2753b03648b6c43dd74ba7fe2f21123d6',
@@ -715,7 +716,8 @@ describe('readObject', () => {
       const loose = 'e10ebb90d03eaacca84de1af0a59b444232da99e'
       const { calls, restore } = spy(fs)
       try {
-        for (const oid of [...packed, loose]) {
+        // Twice: the second time, the cache has listed each directory.
+        for (const oid of [...packed, loose, ...packed, loose]) {
           const { oid: read } = await readObject({ fs, gitdir, oid, cache })
           expect(read).toBe(oid)
         }
@@ -725,11 +727,37 @@ describe('readObject', () => {
       expect(
         calls.readdir.filter(p => p.endsWith('objects/pack'))
       ).toHaveLength(1)
+      // A directory is listed only once a read in it failed.
+      // The paths from `objects` on, as a submodule's are not in `gitdir`.
+      const inObjects = paths =>
+        paths.map(p => p.slice(p.lastIndexOf('objects/'))).sort()
+      expect(
+        inObjects(calls.readdir.filter(p => /objects\/[0-9a-f]{2}$/.test(p)))
+      ).toEqual(['objects/00', 'objects/01', 'objects/0b'])
+      // One failed read for each of those directories, and the loose object read
+      // twice, as its directory was not listed.
       const looseReads = calls.readFile.filter(p =>
         /objects\/[0-9a-f]{2}\//.test(p)
       )
-      expect(looseReads).toHaveLength(1)
-      expect(looseReads[0].endsWith(`objects/e1/${loose.slice(2)}`)).toBe(true)
+      expect(inObjects(looseReads)).toEqual(
+        [packed[0], packed[1], packed[4], loose, loose]
+          .map(oid => `objects/${oid.slice(0, 2)}/${oid.slice(2)}`)
+          .sort()
+      )
+    })
+
+    it('reads a loose object without listing its directory', async () => {
+      const { fs, gitdir } = await makeFixtureAsSubmodule('test-readObject')
+      const oid = 'e10ebb90d03eaacca84de1af0a59b444232da99e'
+      const { calls, restore } = spy(fs)
+      try {
+        // Without a cache, and with one.
+        await readObject({ fs, gitdir, oid })
+        await readObject({ fs, gitdir, oid, cache: {} })
+      } finally {
+        restore()
+      }
+      expect(calls.readdir).toEqual([])
     })
 
     it('finds a pack added after the packs were listed', async () => {

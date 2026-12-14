@@ -1,7 +1,10 @@
 import { InternalError } from '../errors/InternalError.js'
 import { NotFoundError } from '../errors/NotFoundError.js'
 import { GitObject } from '../models/GitObject.js'
-import { mayHaveLooseObject } from '../storage/objectDirectories.js'
+import {
+  listLooseObjects,
+  mayHaveLooseObject,
+} from '../storage/objectDirectories.js'
 import { readObjectLoose } from '../storage/readObjectLoose.js'
 import { readObjectPacked } from '../storage/readObjectPacked.js'
 import { inflate } from '../utils/inflate.js'
@@ -86,8 +89,8 @@ export async function _readObject({
 }
 
 // Read a loose object, or else a packed one. Unless `fresh`, skip the loose read
-// when the cached listing of its directory does not have it, and look only in
-// the packs that the cache lists.
+// when the cached listing of its directory does not have it, list the directory
+// when the read fails, and look only in the packs that the cache lists.
 async function findObject({
   fs,
   cache,
@@ -96,9 +99,10 @@ async function findObject({
   getExternalRefDelta,
   fresh,
 }) {
-  if (fresh || (await mayHaveLooseObject({ fs, cache, gitdir, oid }))) {
+  if (fresh || (await mayHaveLooseObject({ cache, gitdir, oid }))) {
     const result = await readObjectLoose({ fs, gitdir, oid })
     if (result) return result
+    if (!fresh) await listLooseObjects({ fs, cache, gitdir, oid })
   }
   return readObjectPacked({
     fs,
