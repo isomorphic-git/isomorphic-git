@@ -135,5 +135,115 @@ describeIf(
       })
       expect(await fsp.readlink(join(dir, 'link'))).toBe('b.txt')
     })
+
+    it('stash push resets unstaged symlink/regular swap with identical bytes before pop', async () => {
+      const { fs, dir, gitdir } = await makeFixture(
+        'test-stash-same-bytes-swap'
+      )
+      await git.init({ fs, dir, gitdir })
+      await git.setConfig({ fs, dir, gitdir, path: 'user.name', value: 't' })
+      await git.setConfig({
+        fs,
+        dir,
+        gitdir,
+        path: 'user.email',
+        value: 't@t',
+      })
+
+      await fsp.writeFile(join(dir, 'as_file'), 'same-bytes')
+      await fsp.symlink('same-bytes', join(dir, 'as_link'))
+      await git.add({ fs, dir, gitdir, filepath: '.' })
+      await git.commit({ fs, dir, gitdir, message: 'init', author })
+
+      // Swap regular file and symlink while keeping exact same blob OID bytes
+      await fsp.rm(join(dir, 'as_file'))
+      await fsp.symlink('same-bytes', join(dir, 'as_file'))
+      await fsp.rm(join(dir, 'as_link'))
+      await fsp.writeFile(join(dir, 'as_link'), 'same-bytes')
+
+      await git.stash({ fs, dir, gitdir, op: 'push' })
+
+      // Working tree must match HEAD right after push, before popping
+      const asFileAfterPush = await fsp.lstat(join(dir, 'as_file'))
+      const asLinkAfterPush = await fsp.lstat(join(dir, 'as_link'))
+      expect(asFileAfterPush.isSymbolicLink()).toBe(false)
+      expect(asFileAfterPush.isFile()).toBe(true)
+      expect(asLinkAfterPush.isSymbolicLink()).toBe(true)
+      expect(await fsp.readlink(join(dir, 'as_link'))).toBe('same-bytes')
+      expect(await git.status({ fs, dir, gitdir, filepath: 'as_file' })).toBe(
+        'unmodified'
+      )
+      expect(await git.status({ fs, dir, gitdir, filepath: 'as_link' })).toBe(
+        'unmodified'
+      )
+
+      await git.stash({ fs, dir, gitdir, op: 'pop' })
+      expect((await fsp.lstat(join(dir, 'as_file'))).isSymbolicLink()).toBe(
+        true
+      )
+      expect(await fsp.readlink(join(dir, 'as_file'))).toBe('same-bytes')
+      expect((await fsp.lstat(join(dir, 'as_link'))).isSymbolicLink()).toBe(
+        false
+      )
+      expect((await fsp.lstat(join(dir, 'as_link'))).isFile()).toBe(true)
+    })
+
+    if (process.platform !== 'win32') {
+      it('stash push resets unstaged chmod +x and chmod -x before pop', async () => {
+        const { fs, dir, gitdir } = await makeFixture('test-stash-chmod-reset')
+        await git.init({ fs, dir, gitdir })
+        await git.setConfig({ fs, dir, gitdir, path: 'user.name', value: 't' })
+        await git.setConfig({
+          fs,
+          dir,
+          gitdir,
+          path: 'user.email',
+          value: 't@t',
+        })
+        await git.setConfig({
+          fs,
+          dir,
+          gitdir,
+          path: 'core.filemode',
+          value: 'true',
+        })
+
+        await fsp.writeFile(
+          join(dir, 'normal.sh'),
+          '#!/bin/sh\necho normal\n',
+          {
+            mode: 0o644,
+          }
+        )
+        await fsp.writeFile(join(dir, 'exec.sh'), '#!/bin/sh\necho exec\n', {
+          mode: 0o755,
+        })
+        await git.add({ fs, dir, gitdir, filepath: '.' })
+        await git.commit({ fs, dir, gitdir, message: 'init', author })
+
+        await fsp.chmod(join(dir, 'normal.sh'), 0o755)
+        await fsp.chmod(join(dir, 'exec.sh'), 0o644)
+
+        await git.stash({ fs, dir, gitdir, op: 'push' })
+
+        // Working tree must reset to HEAD modes right after push, before popping
+        expect((await fsp.lstat(join(dir, 'normal.sh'))).mode & 0o777).toBe(
+          0o644
+        )
+        expect((await fsp.lstat(join(dir, 'exec.sh'))).mode & 0o777).toBe(0o755)
+        expect(
+          await git.status({ fs, dir, gitdir, filepath: 'normal.sh' })
+        ).toBe('unmodified')
+        expect(await git.status({ fs, dir, gitdir, filepath: 'exec.sh' })).toBe(
+          'unmodified'
+        )
+
+        await git.stash({ fs, dir, gitdir, op: 'pop' })
+        expect((await fsp.lstat(join(dir, 'normal.sh'))).mode & 0o777).toBe(
+          0o755
+        )
+        expect((await fsp.lstat(join(dir, 'exec.sh'))).mode & 0o777).toBe(0o644)
+      })
+    }
   }
 )

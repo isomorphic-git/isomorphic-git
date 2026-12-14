@@ -1458,4 +1458,91 @@ describe('stash file mode preservation #2557', () => {
     expect(modeEntry).toBeDefined()
     expect(modeEntry.mode).toEqual('100755')
   })
+
+  it('stash push resets unstaged chmod +x and chmod -x before pop when core.filemode is true', async () => {
+    const { fs, dir, gitdir } = await makeFixtureStash('resetUnstagedModeOnly')
+    await addUserConfig(fs, dir, gitdir)
+    await setConfig({ fs, dir, gitdir, path: 'core.filemode', value: 'true' })
+
+    const simulatedModes = new Map()
+    const baseWrite = fs.write.bind(fs)
+    const baseRm = fs.rm.bind(fs)
+    const baseLstat = fs.lstat.bind(fs)
+    fs.write = async (filepath, contents, opts) => {
+      if (simulatedModes.has(filepath)) {
+        simulatedModes.set(
+          filepath,
+          opts && opts.mode && (opts.mode & 0o111) !== 0 ? 0o100755 : 0o100644
+        )
+      }
+      return baseWrite(filepath, contents, opts)
+    }
+    fs.rm = async filepath => {
+      if (simulatedModes.has(filepath)) {
+        simulatedModes.set(filepath, null)
+      }
+      return baseRm(filepath)
+    }
+    fs.lstat = async filepath => {
+      const st = await baseLstat(filepath)
+      const simMode = simulatedModes.get(filepath)
+      if (!st || simMode == null) return st
+      return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
+        mode: simMode,
+      })
+    }
+
+    const normalPath = `${dir}/normal.sh`
+    const execPath = `${dir}/exec.sh`
+    const content = Buffer.from('#!/bin/sh\necho mode-reset\n')
+    simulatedModes.set(normalPath, 0o100644)
+    simulatedModes.set(execPath, 0o100755)
+    await fs.write(normalPath, content)
+    await fs.write(execPath, content, { mode: 0o777 })
+    const blobOid = await writeBlob({ fs, dir, gitdir, blob: content })
+    await updateIndex({
+      fs,
+      dir,
+      gitdir,
+      filepath: 'normal.sh',
+      oid: blobOid,
+      mode: 0o100644,
+      add: true,
+    })
+    await updateIndex({
+      fs,
+      dir,
+      gitdir,
+      filepath: 'exec.sh',
+      oid: blobOid,
+      mode: 0o100755,
+      add: true,
+    })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      author: { name: 'test', email: 'test@example.com' },
+      message: 'commit normal and exec files',
+    })
+
+    // Unstaged chmod +x on normal.sh and chmod -x on exec.sh without changing bytes
+    simulatedModes.set(normalPath, 0o100755)
+    simulatedModes.set(execPath, 0o100644)
+
+    await stash({ fs, dir, gitdir, op: 'push' })
+
+    expect(simulatedModes.get(normalPath)).toEqual(0o100644)
+    expect(simulatedModes.get(execPath)).toEqual(0o100755)
+    expect(await status({ fs, dir, gitdir, filepath: 'normal.sh' })).toEqual(
+      'unmodified'
+    )
+    expect(await status({ fs, dir, gitdir, filepath: 'exec.sh' })).toEqual(
+      'unmodified'
+    )
+
+    await stash({ fs, dir, gitdir, op: 'pop' })
+    expect(simulatedModes.get(normalPath)).toEqual(0o100755)
+    expect(simulatedModes.get(execPath)).toEqual(0o100644)
+  })
 })

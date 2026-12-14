@@ -695,13 +695,26 @@ async function analyze({
                   (await commit.mode()) !== (await stage.mode()),
                 ]
               }
-              // Has file mode changed?
-              if ((await commit.mode()) !== (await stage.mode())) {
+              const commitMode = await commit.mode()
+              const stageMode = await stage.mode()
+              const workdirMode = workdir ? await workdir.mode() : undefined
+              const isTypeChange =
+                workdirMode !== undefined &&
+                (workdirMode >> 12 === 0b1010) !== (commitMode >> 12 === 0b1010)
+              const isFilemodeMismatch =
+                workdirMode !== undefined &&
+                (await getFilemode()) &&
+                workdirMode !== commitMode
+              // Has file mode changed? (With force, also reset unstaged workdir mode/type edits.)
+              if (
+                commitMode !== stageMode ||
+                (force && (isTypeChange || isFilemodeMismatch))
+              ) {
                 return [
                   'update',
                   fullpath,
                   await commit.oid(),
-                  await commit.mode(),
+                  commitMode,
                   true,
                 ]
               }
