@@ -135,4 +135,15 @@ describe('isIgnored', () => {
       await isIgnored({ fs, gitdir, dir, filepath: '.ci/publish/other.txt' })
     ).toBe(true)
   })
+  it('should not let a .gitignore inside an ignored directory re-include it', async () => {
+    // Setup
+    const { fs, gitdir, dir } = await makeFixture('test-isIgnored')
+    await writeGitIgnore(fs, dir, ['.ci/'])
+    await writeGitIgnore(fs, dir + '/.ci', ['!**'])
+    // Test
+    expect(await isIgnored({ fs, gitdir, dir, filepath: '.ci/' })).toBe(true)
+    expect(await isIgnored({ fs, gitdir, dir, filepath: '.ci/a.txt' })).toBe(
+      true
+    )
+  })
 })
