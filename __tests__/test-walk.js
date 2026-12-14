@@ -850,6 +850,18 @@ describe('walk', () => {
     // Setup
     const { fs, dir, gitdir } = await makeFixture('test-walk')
     const files = ['f1.txt', 'f2.txt', 'f3.txt', 'f4.txt', 'f5.txt']
+    let indexChecks = 0
+    const lstat = fs.lstat.bind(fs)
+    fs.lstat = async (filepath, ...args) => {
+      if (filepath === `${gitdir}/index`) indexChecks++
+      const stats = await lstat(filepath, ...args)
+      if (stats && files.some(file => filepath === `${dir}/${file}`)) {
+        // Keep clean files older than the index during both add and walk.
+        stats.mtimeSeconds = 946684800
+        stats.mtimeNanoseconds = 0
+      }
+      return stats
+    }
     for (const filepath of files) {
       await fs.write(`${dir}/${filepath}`, filepath)
       await add({ fs, dir, gitdir, filepath })
@@ -858,12 +870,7 @@ describe('walk', () => {
     await fs.write(`${dir}/e.txt`, 'e')
     const { oid } = await hashBlob({ object: 'e' })
     await updateIndex({ fs, dir, gitdir, filepath: 'e.txt', oid, add: true })
-    let indexChecks = 0
-    const lstat = fs.lstat.bind(fs)
-    fs.lstat = (filepath, ...args) => {
-      if (filepath === `${gitdir}/index`) indexChecks++
-      return lstat(filepath, ...args)
-    }
+    indexChecks = 0
     // Test
     await walk({
       fs,
