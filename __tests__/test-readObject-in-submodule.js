@@ -1,5 +1,5 @@
 /* eslint-env node, browser, jasmine */
-import { Errors, readObject, writeObject } from 'isomorphic-git'
+import { annotatedTag, Errors, readObject, writeObject } from 'isomorphic-git'
 import { GitObject, GitPackIndex, shasum } from 'isomorphic-git/internal-apis'
 import pako from 'pako'
 
@@ -674,7 +674,6 @@ describe('readObject', () => {
     })
   }
   describe('with a cache', () => {
-    // Count the calls to the file system that list or read `objects`.
     // Read an object as its content.
     async function readContent(args) {
       const result = await readObject({ ...args, format: 'content' })
@@ -682,6 +681,7 @@ describe('readObject', () => {
       return result
     }
 
+    // Count the calls to the file system that list or read `objects`.
     function spy(fs) {
       /** @type {{ readdir: string[], readFile: string[] }} */
       const calls = { readdir: [], readFile: [] }
@@ -806,6 +806,48 @@ describe('readObject', () => {
       const read = await readContent({ fs, gitdir, cache, oid })
       expect(read.type).toBe(type)
       expect(Buffer.from(read.object).equals(Buffer.from(object))).toBe(true)
+    })
+
+    it('does not find an object of a pack that was removed after it was read', async () => {
+      const { fs, gitdir, gitdirsmfullpath } =
+        await makeFixtureAsSubmodule('test-readObject')
+      const cache = {}
+      const name = `${gitdirsmfullpath}/objects/pack/pack-1a1e70d2f116e8cb0cb42d26019e5c7d0eb01888`
+      // Both objects are in the pack. Read one, so that the cache has the list
+      // of packs, the index and the pack in memory.
+      await readObject({
+        fs,
+        gitdir,
+        cache,
+        oid: '0b8faa11b353db846b40eb064dfb299816542a46',
+      })
+      // As `git gc` does with a pack that holds only unreachable objects.
+      await fs.rm(`${name}.pack`)
+      await fs.rm(`${name}.idx`)
+      // Test
+      const oid = '0001c3e2753b03648b6c43dd74ba7fe2f21123d6'
+      let error = null
+      try {
+        await readObject({ fs, gitdir, cache, oid })
+      } catch (err) {
+        error = err
+      }
+      expect(error instanceof Errors.NotFoundError).toBe(true)
+      error = null
+      try {
+        await annotatedTag({
+          fs,
+          gitdir,
+          cache,
+          ref: 'removed',
+          object: oid,
+          message: 'a tag of an object that is gone',
+          tagger: { name: 'Tagger', email: 'tagger@example.com' },
+        })
+      } catch (err) {
+        error = err
+      }
+      expect(error instanceof Errors.NotFoundError).toBe(true)
     })
   })
 })

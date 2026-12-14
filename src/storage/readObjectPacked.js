@@ -28,6 +28,19 @@ export async function readObjectPacked({
     if (p.offsets.has(oid)) {
       // Derive the .pack path from the .idx path
       const packFile = indexFile.replace(/idx$/, 'pack')
+      // The list of packs, and the index and pack read from them, are kept in the
+      // cache, so they outlive their files: `git gc` removes the packs that hold
+      // only unreachable objects. Unless the list was just read, the pack must
+      // still be on disk for the object to count as there. Without it, the
+      // caller reads the list again and the object is not found.
+      if (
+        !fresh &&
+        !(await Promise.all([fs.exists(indexFile), fs.exists(packFile)])).every(
+          Boolean
+        )
+      ) {
+        continue
+      }
       if (!p.pack) {
         const read = fs.read(packFile)
         p.pack = read
