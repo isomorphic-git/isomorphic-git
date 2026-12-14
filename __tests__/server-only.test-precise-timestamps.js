@@ -241,3 +241,70 @@ it('hashes symlink text when the symlink timestamp matches the index', async () 
     await fs.promises.rm(dir, { recursive: true, force: true })
   }
 })
+
+it.each([
+  ['an existing', true],
+  ['a dangling', false],
+])(
+  'recognizes %s symlink whose file mode is unavailable',
+  async (_, targetExists) => {
+    const dir = await fs.promises.mkdtemp(
+      join(tmpdir(), 'git-racy-modeless-link-')
+    )
+    const filepath = 'link'
+    const linkPath = join(dir, filepath)
+    const indexPath = join(dir, '.git', 'index')
+    const target = 'target.txt'
+    let reportMode = true
+    const client = {
+      ...fs.promises,
+      async lstat(path) {
+        const stats = await fs.promises.lstat(path)
+        const filename = normalize(path)
+        if (filename === linkPath) {
+          const isSymbolicLink = stats.isSymbolicLink()
+          return Object.assign(stats, {
+            mode: reportMode ? stats.mode : 0,
+            isSymbolicLink: () => isSymbolicLink,
+            mtimeSeconds: 1760000000,
+            mtimeNanoseconds: 123,
+          })
+        }
+        if (filename === indexPath) {
+          return Object.assign(stats, {
+            mtimeSeconds: 1760000000,
+            mtimeNanoseconds: 122,
+          })
+        }
+        return stats
+      },
+    }
+
+    try {
+      await init({ fs: client, dir })
+      if (targetExists) {
+        await fs.promises.writeFile(
+          join(dir, target),
+          'Different target contents'
+        )
+      }
+      await fs.promises.symlink(target, linkPath, 'file')
+      await add({ fs: client, dir, filepath })
+      await commit({
+        fs: client,
+        dir,
+        author: { name: 'Test', email: 'test@example.com' },
+        message: 'Fixture',
+      })
+
+      reportMode = false
+      const options = { fs: client, dir, refresh: false }
+      expect(await status({ ...options, filepath })).toBe('unmodified')
+      expect(await statusMatrix({ ...options, filepaths: [filepath] })).toEqual(
+        [[filepath, 1, 1, 1]]
+      )
+    } finally {
+      await fs.promises.rm(dir, { recursive: true, force: true })
+    }
+  }
+)

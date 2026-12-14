@@ -34,6 +34,7 @@ export class GitWalkerFs {
         this._type = false
         this._mode = false
         this._modeUnknown = false
+        this._isSymbolicLink = false
         this._stat = false
         this._content = false
         this._oid = false
@@ -94,7 +95,8 @@ export class GitWalkerFs {
         )
       }
       let type = stat.isDirectory() ? 'tree' : 'blob'
-      if (type === 'blob' && !stat.isFile() && !stat.isSymbolicLink()) {
+      entry._isSymbolicLink = stat.isSymbolicLink()
+      if (type === 'blob' && !stat.isFile() && !entry._isSymbolicLink) {
         type = 'special'
       }
       entry._type = type
@@ -119,7 +121,8 @@ export class GitWalkerFs {
         entry._content = undefined
       } else {
         let content
-        if ((await entry.mode()) >> 12 === 0b1010) {
+        // A missing file mode can normalize to a regular file even for a link.
+        if (entry._isSymbolicLink) {
           content = await fs.readlink(`${dir}/${entry._fullpath}`)
         } else {
           const config = await this._getGitConfig(fs, gitdir)
