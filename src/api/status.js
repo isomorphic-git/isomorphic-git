@@ -176,6 +176,7 @@ export async function status({
                   filepath,
                   stats: { ...refreshedStats, mode: indexEntry.mode },
                   oid: workdirOid,
+                  assumeValid: indexEntry.flags.assumeValid,
                 })
               }
             )

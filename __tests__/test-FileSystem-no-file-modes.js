@@ -303,7 +303,7 @@ describe('a file system that reports no file modes', () => {
     expect(await repo.fs.read(indexPath)).toEqual(before)
   })
 
-  it('status refreshes an unchanged symbolic link without changing its staged mode', async () => {
+  it('status refreshes an unchanged symbolic link without changing its mode or assume-valid flag', async () => {
     const repo = await makeRepo()
     const filepath = 'link'
     const target = Buffer.from('run.sh')
@@ -317,13 +317,23 @@ describe('a file system that reports no file modes', () => {
     const oid = await writeBlob({ ...repo, blob: target })
     await updateIndex({ ...repo, filepath, oid, mode: 0o120000, add: true })
     await commit({ ...repo, author, message: 'symbolic link' })
+    await withIndex(repo, index => {
+      index.entriesMap.get(filepath).flags.assumeValid = true
+      index._dirty = true
+    })
+    const assumeValid = () =>
+      withIndex(repo, index => index.entriesMap.get(filepath).flags.assumeValid)
     const { countingFs, counts } = countReadsAndIndexWrites(repo.fs, filepath)
     const statusArgs = { ...repo, fs: countingFs, filepath }
 
     expect(await status(statusArgs)).toBe('unmodified')
     expect(await stagedMode(repo, filepath)).toBe(0o120000)
+    expect(await assumeValid()).toBe(true)
     expect(await status(statusArgs)).toBe('unmodified')
     expect(counts).toEqual({ reads: 0, indexWrites: 1 })
+
+    await updateIndex({ ...repo, filepath, oid, mode: 0o120000 })
+    expect(await assumeValid()).toBe(false)
   })
 
   it('status reads an unchanged executable file once', async () => {

@@ -199,7 +199,7 @@ export class GitIndex {
     }
   }
 
-  insert({ filepath, stats, oid, stage = 0 }) {
+  insert({ filepath, stats, oid, stage = 0, assumeValid = false }) {
     const statsGiven = Boolean(stats)
     if (!stats) {
       stats = {
@@ -256,7 +256,7 @@ export class GitIndex {
       path: filepath,
       oid,
       flags: {
-        assumeValid: false,
+        assumeValid,
         extended: false,
         stage,
         nameLength: bfilepath.length < 0xfff ? bfilepath.length : 0xfff,
