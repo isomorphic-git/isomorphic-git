@@ -788,4 +788,42 @@ describe('walk', () => {
     })
     expect(staged).toBe(changed)
   })
+
+  it('checks the index once per walk, plus once per changed file', async () => {
+    // Setup
+    const {
+      fs,
+      dir,
+      gitdirsmfullpath: gitdir,
+    } = await makeFixtureAsSubmodule('test-walk')
+    const files = ['f1.txt', 'f2.txt', 'f3.txt', 'f4.txt', 'f5.txt']
+    for (const filepath of files) {
+      await fs.write(`${dir}/${filepath}`, filepath)
+      await add({ fs, dir, gitdir, filepath })
+    }
+    // A tracked, unmodified file with blank stat info in the index
+    await fs.write(`${dir}/e.txt`, 'e')
+    const { oid } = await hashBlob({ object: 'e' })
+    await updateIndex({ fs, dir, gitdir, filepath: 'e.txt', oid, add: true })
+    let indexChecks = 0
+    const lstat = fs.lstat.bind(fs)
+    fs.lstat = (filepath, ...args) => {
+      if (filepath === `${gitdir}/index`) indexChecks++
+      return lstat(filepath, ...args)
+    }
+    // Test
+    await walk({
+      fs,
+      dir,
+      gitdir,
+      // No stat refresh, so `flush` does not check the index
+      trees: [WORKDIR({ refresh: false })],
+      map: async (filepath, [workdir]) =>
+        files.includes(filepath) || filepath === 'e.txt'
+          ? workdir.oid()
+          : undefined,
+    })
+    // One for the walk, and one for e.txt, whose stats differ
+    expect(indexChecks).toBe(2)
+  })
 })
