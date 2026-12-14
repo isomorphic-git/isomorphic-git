@@ -846,45 +846,53 @@ describe('readObject', () => {
       expect(Buffer.from(read.object).equals(Buffer.from(object))).toBe(true)
     })
 
-    it('does not find an object of a pack that was removed after it was read', async () => {
-      const { fs, gitdir } = await makeFixture('test-readObject')
-      const cache = {}
-      const name = `${gitdir}/objects/pack/pack-1a1e70d2f116e8cb0cb42d26019e5c7d0eb01888`
-      // Both objects are in the pack. Read one, so that the cache has the list
-      // of packs, the index and the pack in memory.
-      await readObject({
-        fs,
-        gitdir,
-        cache,
-        oid: '0b8faa11b353db846b40eb064dfb299816542a46',
-      })
-      // As `git gc` does with a pack that holds only unreachable objects.
-      await fs.rm(`${name}.pack`)
-      await fs.rm(`${name}.idx`)
-      // Test
-      const oid = '0001c3e2753b03648b6c43dd74ba7fe2f21123d6'
-      let error = null
-      try {
-        await readObject({ fs, gitdir, cache, oid })
-      } catch (err) {
-        error = err
-      }
-      expect(error instanceof Errors.NotFoundError).toBe(true)
-      error = null
-      try {
-        await annotatedTag({
+    it.each([
+      ['pack', ['.pack', '.idx']],
+      // As on Windows, when the pack is held open and only its index goes.
+      ['pack index', ['.idx']],
+    ])(
+      'does not find an object of a %s that was removed after it was read',
+      async (_, extensions) => {
+        const { fs, gitdir } = await makeFixture('test-readObject')
+        const cache = {}
+        const name = `${gitdir}/objects/pack/pack-1a1e70d2f116e8cb0cb42d26019e5c7d0eb01888`
+        // Both objects are in the pack. Read one, so that the cache has the
+        // list of packs, the index and the pack in memory.
+        await readObject({
           fs,
           gitdir,
           cache,
-          ref: 'removed',
-          object: oid,
-          message: 'a tag of an object that is gone',
-          tagger: { name: 'Tagger', email: 'tagger@example.com' },
+          oid: '0b8faa11b353db846b40eb064dfb299816542a46',
         })
-      } catch (err) {
-        error = err
+        // As `git gc` does with a pack that holds only unreachable objects.
+        for (const extension of extensions) {
+          await fs.rm(`${name}${extension}`)
+        }
+        // Test
+        const oid = '0001c3e2753b03648b6c43dd74ba7fe2f21123d6'
+        let error = null
+        try {
+          await readObject({ fs, gitdir, cache, oid })
+        } catch (err) {
+          error = err
+        }
+        expect(error instanceof Errors.NotFoundError).toBe(true)
+        error = null
+        try {
+          await annotatedTag({
+            fs,
+            gitdir,
+            cache,
+            ref: 'removed',
+            object: oid,
+            message: 'a tag of an object that is gone',
+            tagger: { name: 'Tagger', email: 'tagger@example.com' },
+          })
+        } catch (err) {
+          error = err
+        }
+        expect(error instanceof Errors.NotFoundError).toBe(true)
       }
-      expect(error instanceof Errors.NotFoundError).toBe(true)
-    })
+    )
   })
 })

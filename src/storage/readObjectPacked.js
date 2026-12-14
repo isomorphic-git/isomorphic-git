@@ -32,11 +32,12 @@ export async function readObjectPacked({
       // The list of packs, and the index and pack read from them, are kept in the
       // cache, so they outlive their files: `git gc` removes the packs that hold
       // only unreachable objects. With `checkPacks`, when the list came from the
-      // cache, the pack must still be on disk for the object to count as there.
-      // Git removes a pack with its index, and the pack is what holds the object,
-      // so it is the file to check.
-      // Without it, the caller reads the list again and the object is not found.
-      if (checkPacks && !(await fs.exists(packFile))) {
+      // cache, the index must still be on disk for the object to count as there.
+      // Git finds a pack by its index, and a pack whose index is gone is gone to
+      // it too, as when the pack is held open on Windows and only the index is
+      // removed. Without the index, the caller reads the list again and the
+      // object is not found.
+      if (checkPacks && !(await fs.exists(indexFile))) {
         continue
       }
       if (!p.pack) {
