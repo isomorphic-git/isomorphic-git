@@ -850,12 +850,16 @@ describe('walk', () => {
     // Setup
     const { fs, dir, gitdir } = await makeFixture('test-walk')
     const files = ['f1.txt', 'f2.txt', 'f3.txt', 'f4.txt', 'f5.txt']
+    const toPosix = path => path.replace(/\\/g, '/')
+    const cleanPaths = new Set(files.map(file => toPosix(`${dir}/${file}`)))
+    const indexPath = toPosix(`${gitdir}/index`)
     let indexChecks = 0
     const lstat = fs.lstat.bind(fs)
     fs.lstat = async (filepath, ...args) => {
-      if (filepath === `${gitdir}/index`) indexChecks++
+      const normalizedPath = toPosix(filepath)
+      if (normalizedPath === indexPath) indexChecks++
       const stats = await lstat(filepath, ...args)
-      if (stats && files.some(file => filepath === `${dir}/${file}`)) {
+      if (stats && cleanPaths.has(normalizedPath)) {
         // Keep clean files older than the index during both add and walk.
         stats.mtimeSeconds = 946684800
         stats.mtimeNanoseconds = 0
