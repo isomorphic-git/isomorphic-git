@@ -516,10 +516,24 @@ describe('GitPackIndex', () => {
       ...blobs.map(blob => packEntry(3, blob)),
       Buffer.alloc(20),
     ])
-    const [p, calls] = await countReadSlice(() =>
-      GitPackIndex.fromPack({ pack })
+    // Count the digests that run at once.
+    let running = 0
+    let peak = 0
+    const [p, calls] = await withDigest(
+      async (digest, ...args) => {
+        peak = Math.max(peak, ++running)
+        try {
+          return await digest(...args)
+        } finally {
+          running--
+        }
+      },
+      () => countReadSlice(() => GitPackIndex.fromPack({ pack }))
     )
     expect(calls).toBe(0)
+    // More than one at once, but no more than the cap of 64.
+    expect(peak).toBeGreaterThan(1)
+    expect(peak).toBeLessThanOrEqual(64)
     const oids = await Promise.all(
       blobs.map(object => shasum(GitObject.wrap({ type: 'blob', object })))
     )
