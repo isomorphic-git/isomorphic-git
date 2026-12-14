@@ -286,6 +286,46 @@ describe('a file system that reports no file modes', () => {
     expect(unmergedPaths).toEqual(['run.sh'])
   })
 
+  it('status leaves the index unchanged when the worktree matches a conflict stage', async () => {
+    const repo = await makeRepo()
+    const filepath = 'run.sh'
+    await stageConflict(repo, filepath, {
+      1: 0o100755,
+      2: 0o100755,
+      3: 0o100755,
+    })
+    await repo.fs.write(`${repo.dir}/${filepath}`, 'side 1\n')
+    const indexPath = `${repo.gitdir}/index`
+    const before = await repo.fs.read(indexPath)
+
+    await status({ ...repo, filepath })
+
+    expect(await repo.fs.read(indexPath)).toEqual(before)
+  })
+
+  it('status refreshes an unchanged symbolic link without changing its staged mode', async () => {
+    const repo = await makeRepo()
+    const filepath = 'link'
+    const target = Buffer.from('run.sh')
+    try {
+      await repo.fs.writelink(`${repo.dir}/${filepath}`, target)
+    } catch (error) {
+      // Windows can deny symlink creation without Developer Mode.
+      if (error.code === 'EPERM' || error.code === 'ENOSYS') return
+      throw error
+    }
+    const oid = await writeBlob({ ...repo, blob: target })
+    await updateIndex({ ...repo, filepath, oid, mode: 0o120000, add: true })
+    await commit({ ...repo, author, message: 'symbolic link' })
+    const { countingFs, counts } = countReadsAndIndexWrites(repo.fs, filepath)
+    const statusArgs = { ...repo, fs: countingFs, filepath }
+
+    expect(await status(statusArgs)).toBe('unmodified')
+    expect(await stagedMode(repo, filepath)).toBe(0o120000)
+    expect(await status(statusArgs)).toBe('unmodified')
+    expect(counts).toEqual({ reads: 0, indexWrites: 1 })
+  })
+
   it('status reads an unchanged executable file once', async () => {
     // Setup
     const repo = await makeRepo()

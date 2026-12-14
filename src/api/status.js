@@ -15,6 +15,7 @@ import { discoverGitdir } from '../utils/discoverGitdir.js'
 import { hasCrlfInIndex } from '../utils/hasCrlfInIndex.js'
 import { hashObject } from '../utils/hashObject.js'
 import { join } from '../utils/join.js'
+import { normalizeStats } from '../utils/normalizeStats.js'
 
 /**
  * Tell whether a file has been changed
@@ -117,7 +118,8 @@ export async function status({
 
     const getWorkdirOid = async () => {
       // With no mode from the file system there is none to compare.
-      const statsMatch = I && !compareStats(indexEntry, stats, stats.mode > 0)
+      const trustMode = stats.mode > 0
+      const statsMatch = I && !compareStats(indexEntry, stats, trustMode)
       if (statsMatch && !isRacyTimestamp(indexEntry)) {
         return indexEntry.oid
       } else {
@@ -149,22 +151,32 @@ export async function status({
           object,
         })
         // If the oid in the index === working dir oid but stats differed update cache.
-        // An intent-to-add entry is left alone: inserting it again would stage it.
+        // Inserting an intent-to-add or conflict entry would stage it.
         if (
           refresh &&
           I &&
           !statsMatch &&
           !indexEntry.flags.intentToAdd &&
+          indexEntry.flags.stage === 0 &&
           indexEntry.oid === workdirOid
         ) {
           // and as long as our fs.stats aren't bad.
           // size of -1 happens over a BrowserFS HTTP Backend that doesn't serve Content-Length headers
           // (like the Karma webserver) because BrowserFS HTTP Backend uses HTTP HEAD requests to do fs.stat
-          if (stats.size !== -1) {
+          const refreshedStats = normalizeStats(stats)
+          if (
+            stats.size !== -1 &&
+            (!trustMode || refreshedStats.mode === indexEntry.mode)
+          ) {
             await GitIndexManager.acquire(
               { fs, gitdir: updatedGitdir, cache },
-              async function (index) {
-                index.insert({ filepath, stats, oid: workdirOid })
+              index => {
+                if (index.entriesMap.get(filepath) !== indexEntry) return
+                index.insert({
+                  filepath,
+                  stats: { ...refreshedStats, mode: indexEntry.mode },
+                  oid: workdirOid,
+                })
               }
             )
           }
