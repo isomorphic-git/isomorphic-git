@@ -41,6 +41,23 @@ export function readPackList({ fs, cache, gitdir, fresh = false }) {
 }
 
 /**
+ * Whether the cache holds the list of pack indexes, which an earlier read listed.
+ *
+ * Until it does, nothing that the cache keeps can be out of date, so a read
+ * checks nothing on disk and lists no loose object directory: a read with a new
+ * cache, as each command without one from its caller has, costs what it does
+ * without a cache.
+ *
+ * @param {object} args
+ * @param {any} args.cache
+ * @param {string} args.gitdir
+ * @returns {boolean}
+ */
+export function hasPackList({ cache, gitdir }) {
+  return cache[PackListCache]?.has(gitdir) ?? false
+}
+
+/**
  * Whether the loose object `oid` may be in its directory of `objects`.
  *
  * Most objects of a repository are packed, so most reads of a loose object fail.

@@ -11,6 +11,7 @@ export async function readObjectPacked({
   format = 'content',
   getExternalRefDelta,
   fresh = true,
+  checkPacks = false,
 }) {
   // Check to see if it's in a packfile.
   // Iterate through all the .idx files
@@ -30,15 +31,12 @@ export async function readObjectPacked({
       const packFile = indexFile.replace(/idx$/, 'pack')
       // The list of packs, and the index and pack read from them, are kept in the
       // cache, so they outlive their files: `git gc` removes the packs that hold
-      // only unreachable objects. Unless the list was just read, the pack must
-      // still be on disk for the object to count as there. Without it, the
-      // caller reads the list again and the object is not found.
-      if (
-        !fresh &&
-        !(await Promise.all([fs.exists(indexFile), fs.exists(packFile)])).every(
-          Boolean
-        )
-      ) {
+      // only unreachable objects. With `checkPacks`, when the list came from the
+      // cache, the pack must still be on disk for the object to count as there.
+      // Git removes a pack with its index, and the pack is what holds the object,
+      // so it is the file to check.
+      // Without it, the caller reads the list again and the object is not found.
+      if (checkPacks && !(await fs.exists(packFile))) {
         continue
       }
       if (!p.pack) {

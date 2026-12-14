@@ -2,6 +2,7 @@ import { InternalError } from '../errors/InternalError.js'
 import { NotFoundError } from '../errors/NotFoundError.js'
 import { GitObject } from '../models/GitObject.js'
 import {
+  hasPackList,
   listLooseObjects,
   mayHaveLooseObject,
 } from '../storage/objectDirectories.js'
@@ -89,8 +90,10 @@ export async function _readObject({
 }
 
 // Read a loose object, or else a packed one. Unless `fresh`, skip the loose read
-// when the cached listing of its directory does not have it, list the directory
-// when the read fails, and look only in the packs that the cache lists.
+// when the cached listing of its directory does not have it, and look only in
+// the packs that the cache lists. When an earlier read filled the cache, list the
+// directory once the loose read fails, and count a pack only if it is still on
+// disk.
 async function findObject({
   fs,
   cache,
@@ -99,10 +102,11 @@ async function findObject({
   getExternalRefDelta,
   fresh,
 }) {
+  const warm = !fresh && hasPackList({ cache, gitdir })
   if (fresh || (await mayHaveLooseObject({ cache, gitdir, oid }))) {
     const result = await readObjectLoose({ fs, gitdir, oid })
     if (result) return result
-    if (!fresh) await listLooseObjects({ fs, cache, gitdir, oid })
+    if (warm) await listLooseObjects({ fs, cache, gitdir, oid })
   }
   return readObjectPacked({
     fs,
@@ -111,5 +115,6 @@ async function findObject({
     oid,
     getExternalRefDelta,
     fresh,
+    checkPacks: warm,
   })
 }

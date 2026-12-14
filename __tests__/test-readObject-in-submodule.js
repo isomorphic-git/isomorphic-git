@@ -734,30 +734,44 @@ describe('readObject', () => {
       expect(
         inObjects(calls.readdir.filter(p => /objects\/[0-9a-f]{2}$/.test(p)))
       ).toEqual(['objects/00', 'objects/01', 'objects/0b'])
-      // One failed read for each of those directories, and the loose object read
-      // twice, as its directory was not listed.
+      // One failed read for each of those directories, and one more in 0b, read
+      // first, while the cache was new. The loose object is read twice, as its
+      // directory was not listed.
       const looseReads = calls.readFile.filter(p =>
         /objects\/[0-9a-f]{2}\//.test(p)
       )
       expect(inObjects(looseReads)).toEqual(
-        [packed[0], packed[1], packed[4], loose, loose]
+        [packed[0], packed[0], packed[1], packed[4], loose, loose]
           .map(oid => `objects/${oid.slice(0, 2)}/${oid.slice(2)}`)
           .sort()
       )
     })
 
-    it('reads a loose object without listing its directory', async () => {
+    it('reads with a new cache as without a cache', async () => {
       const { fs, gitdir } = await makeFixtureAsSubmodule('test-readObject')
-      const oid = 'e10ebb90d03eaacca84de1af0a59b444232da99e'
       const { calls, restore } = spy(fs)
+      const stat = fs._stat
+      const stats = []
+      fs._stat = (path, ...args) => {
+        stats.push(path)
+        return stat(path, ...args)
+      }
       try {
-        // Without a cache, and with one.
-        await readObject({ fs, gitdir, oid })
-        await readObject({ fs, gitdir, oid, cache: {} })
+        // A packed object and a loose one, each without a cache and with a new one.
+        for (const oid of [
+          '0b8faa11b353db846b40eb064dfb299816542a46',
+          'e10ebb90d03eaacca84de1af0a59b444232da99e',
+        ]) {
+          await readObject({ fs, gitdir, oid })
+          await readObject({ fs, gitdir, oid, cache: {} })
+        }
       } finally {
         restore()
+        fs._stat = stat
       }
-      expect(calls.readdir).toEqual([])
+      // No loose object directory is listed, and no pack is checked on disk.
+      expect(calls.readdir.every(p => p.endsWith('objects/pack'))).toBe(true)
+      expect(stats.filter(p => p.includes('objects/pack'))).toEqual([])
     })
 
     it('finds a pack added after the packs were listed', async () => {
