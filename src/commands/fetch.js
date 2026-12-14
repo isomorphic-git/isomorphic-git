@@ -101,6 +101,15 @@ export async function _fetch({
   if (typeof url === 'undefined') {
     throw new MissingParameterError('remote OR url')
   }
+  // A url for a remote that isn't in the config (e.g. after a `noConfig`
+  // clone) saves branches with the refspec `addRemote` would have written.
+  const refspecs =
+    _url && !(await config.hasSection('remote', remote))
+      ? [
+          `+HEAD:refs/remotes/${remote}/HEAD`,
+          `+refs/heads/*:refs/remotes/${remote}/*`,
+        ]
+      : undefined
   // Figure out what remote ref to use.
   const remoteRef =
     _remoteRef ||
@@ -258,6 +267,55 @@ export async function _fetch({
     oids.delete(oid)
   }
   await GitShallowManager.write({ fs, gitdir, oids })
+  // Update local remote refs
+  if (singleBranch) {
+    const refs = new Map([[fullref, oid]])
+    // But wait, maybe it was a symref, like 'HEAD'!
+    // We need to save all the refs in the symref chain (sigh).
+    const symrefs = new Map()
+    let bail = 10
+    let key = fullref
+    while (bail--) {
+      const value = remoteHTTP.symrefs.get(key)
+      if (value === undefined) break
+      symrefs.set(key, value)
+      key = value
+    }
+    // final value must not be a symref but a real ref
+    const realRef = remoteRefs.get(key)
+    // There may be no ref at all if we've fetched a specific commit hash
+    if (realRef) {
+      refs.set(key, realRef)
+    }
+    const { pruned } = await GitRefManager.updateRemoteRefs({
+      fs,
+      gitdir,
+      remote,
+      refs,
+      symrefs,
+      tags,
+      refspecs,
+      prune,
+    })
+    if (prune) {
+      response.pruned = pruned
+    }
+  } else {
+    const { pruned } = await GitRefManager.updateRemoteRefs({
+      fs,
+      gitdir,
+      remote,
+      refs: remoteRefs,
+      symrefs: remoteHTTP.symrefs,
+      tags,
+      refspecs,
+      prune,
+      pruneTags,
+    })
+    if (prune) {
+      response.pruned = pruned
+    }
+  }
   // We need this value later for the `clone` command.
   response.HEAD = remoteHTTP.symrefs.get('HEAD')
   // AWS CodeCommit doesn't list HEAD as a symref, but we can reverse engineer it

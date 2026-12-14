@@ -16,6 +16,7 @@ import { join } from './join.js'
 // Re-exported so existing importers (e.g. commands/stash.js) keep working.
 import { acquireLock } from './lock.js'
 import { posixifyPathBuffer } from './posixifyPathBuffer.js'
+import { writeWorkingTreeEntry } from './writeWorkingTreeEntry.js'
 
 export { acquireLock }
 
@@ -193,6 +194,13 @@ export async function writeTreeChanges({
   return _writeTree({ fs, gitdir, tree: treeEntries })
 }
 
+/**
+ * Writes the changes between two commits to the working tree and, with `wasStaged`, to the index.
+ *
+ * @param {object} args
+ * @param {boolean} [args.stageDeletions = false] - with `wasStaged`, remove files the change deletes from the index
+ * (cherry-pick); without it their index entries keep the parent's version (stash apply)
+ */
 export async function applyTreeChanges({
   fs,
   dir,
@@ -200,6 +208,7 @@ export async function applyTreeChanges({
   stashCommit,
   parentCommit,
   wasStaged,
+  stageDeletions = false,
 }) {
   const dirRemoved = []
   const stageUpdated = []
@@ -227,8 +236,13 @@ export async function applyTreeChanges({
       if (!stash && parent) {
         const method = type === 'tree' ? 'rmdir' : 'rm'
         if (type === 'tree') dirRemoved.push(filepath)
-        if (type === 'blob' && wasStaged)
-          stageUpdated.push({ filepath, oid: await parent.oid() }) // stats is undefined, will stage the deletion with index.insert
+        if (type === 'blob' && wasStaged) {
+          stageUpdated.push(
+            stageDeletions
+              ? { filepath, deleted: true }
+              : { filepath, oid: await parent.oid() } // stats is undefined: index.insert keeps the entry with the parent's oid
+          )
+        }
         return { method, filepath }
       }
 
@@ -248,6 +262,7 @@ export async function applyTreeChanges({
             method: 'write',
             filepath,
             oid,
+            mode: await stash.mode(),
           }
         }
       }
@@ -260,6 +275,9 @@ export async function applyTreeChanges({
       const currentFilepath = join(dir, op.filepath)
       switch (op.method) {
         case 'rmdir':
+          // A symlinked leading directory would point the removal outside the
+          // working tree, the same way it would for mkdir and write below.
+          await assertNoSymlinkInLeadingPath(fs, dir, op.filepath)
           await fs.rmdir(currentFilepath)
           break
         case 'mkdir':
@@ -271,6 +289,7 @@ export async function applyTreeChanges({
           await fs.mkdir(currentFilepath)
           break
         case 'rm':
+          await assertNoSymlinkInLeadingPath(fs, dir, op.filepath)
           await fs.rm(currentFilepath)
           break
         case 'write':
@@ -280,21 +299,24 @@ export async function applyTreeChanges({
               currentFilepath.startsWith(removedDir)
             )
           ) {
-            // Don't write through a symlinked leading path (see checkout): a
-            // parent component that is a symlink could redirect the write to a
-            // location outside the working tree.
-            await assertNoSymlinkInLeadingPath(fs, dir, op.filepath)
             const { object } = await _readObject({
               fs,
               cache: {},
               gitdir,
               oid: op.oid,
             })
-            // just like checkout, since mode only applicable to create, not update, delete first
-            if (await fs.exists(currentFilepath)) {
-              await fs.rm(currentFilepath)
-            }
-            await fs.write(currentFilepath, object) // only handles regular files for now
+            // writeWorkingTreeEntry checks the leading path and replaces the
+            // destination instead of updating it. It uses lstat, so a
+            // destination that is itself a symlink is removed rather than
+            // written through; fs.exists follows symlinks, so a symlink to a
+            // missing file would otherwise escape the working tree.
+            await writeWorkingTreeEntry({
+              fs,
+              dir,
+              filepath: op.filepath,
+              mode: op.mode,
+              content: object,
+            })
           }
           break
       }
@@ -303,8 +325,9 @@ export async function applyTreeChanges({
 
   // update the stage
   await GitIndexManager.acquire({ fs, gitdir, cache: {} }, async index => {
-    stageUpdated.forEach(({ filepath, stats, oid }) => {
-      index.insert({ filepath, stats, oid })
+    stageUpdated.forEach(({ filepath, stats, oid, deleted }) => {
+      if (deleted) index.delete({ filepath })
+      else index.insert({ filepath, stats, oid })
     })
   })
 }

@@ -132,6 +132,16 @@ export class GitPackIndex {
     reader.seek(reader.tell() + 4 * 255)
     // Get hashes
     const size = reader.readUInt32BE()
+    // slice() past the end of the buffer returns an empty value and still
+    // advances, so a count larger than the bytes left would loop until
+    // memory is gone. Each object is a 20 byte hash, a 4 byte CRC, and a
+    // 4 byte offset, and the table is followed by the 20 byte pack checksum.
+    const need = size * 28 + 20
+    if (need > idx.byteLength - reader.tell()) {
+      throw new InternalError(
+        `Pack index says it contains ${size} objects but the file is too short to hold them.`
+      )
+    }
     const hashes = []
     for (let i = 0; i < size; i++) {
       const hash = reader.slice(20).toString('hex')
@@ -282,6 +292,10 @@ export class GitPackIndex {
           continue
         }
       }
+      // Keep the first copy of an object that the pack holds twice. A later copy
+      // can be a ref-delta whose base is that same object, and reading it
+      // through the index would then never end.
+      if (offsets.has(o.oid)) continue
       hashes.push(o.oid)
       offsets.set(o.oid, offset)
       crcs[o.oid] = o.crc
@@ -344,7 +358,7 @@ export class GitPackIndex {
     this.pack = null
   }
 
-  async read({ oid }) {
+  async read({ oid, chain }) {
     if (!this.offsets.get(oid)) {
       if (this.getExternalRefDelta) {
         this.externalReadDepth++
@@ -354,13 +368,21 @@ export class GitPackIndex {
       }
     }
     const start = this.offsets.get(oid)
-    return this.readSlice({ start })
+    return this.readSlice({ start, chain })
   }
 
-  async readSlice({ start }) {
+  async readSlice({ start, chain = new Set() }) {
     if (this.offsetCache[start]) {
       return Object.assign({}, this.offsetCache[start])
     }
+    // An index can point a ref-delta back at itself, directly or through other
+    // deltas. A ref-delta base may come after the delta, so check the chain, not the order.
+    if (chain.has(start)) {
+      throw new InternalError(
+        `Packfile object at offset ${start}: delta chain loops back to itself`
+      )
+    }
+    chain.add(start)
     this.readDepth++
     const types = {
       0b0010000: 'commit',
@@ -401,15 +423,24 @@ export class GitPackIndex {
     if (type === 'ofs_delta') {
       const offset = decodeVarInt(reader)
       const baseOffset = start - offset
-      ;({ object: base, type } = await this.readSlice({ start: baseOffset }))
+      // The base must come before the delta, or the read never ends. Same check as native git.
+      if (baseOffset <= 0 || baseOffset >= start) {
+        throw new InternalError(
+          `Packfile object at offset ${start}: delta base offset is out of bound`
+        )
+      }
+      ;({ object: base, type } = await this.readSlice({
+        start: baseOffset,
+        chain,
+      }))
     }
     if (type === 'ref_delta') {
       const oid = reader.slice(20).toString('hex')
-      ;({ object: base, type } = await this.read({ oid }))
+      ;({ object: base, type } = await this.read({ oid, chain }))
     }
     // Handle undeltified objects
     const buffer = raw.slice(reader.tell())
-    object = Buffer.from(await inflate(buffer))
+    object = Buffer.from(await inflate(buffer, length))
     // Assert that the object length is as expected.
     if (object.byteLength !== length) {
       throw new InternalError(
