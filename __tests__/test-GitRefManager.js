@@ -1,5 +1,13 @@
 /* eslint-env node, browser, jasmine */
-import { Errors, branch } from 'isomorphic-git'
+import {
+  Errors,
+  branch,
+  checkout,
+  currentBranch,
+  deleteBranch,
+  listBranches,
+  tag,
+} from 'isomorphic-git'
 import { GitRefManager, join } from 'isomorphic-git/internal-apis'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
@@ -578,5 +586,41 @@ describe('GitRefManager', () => {
     expect(await GitRefManager.resolve({ fs, gitdir, ref: 'config' })).toEqual(
       oid
     )
+  })
+  it('expand skips a directory that shares the short name of a branch', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-checkout')
+    // `release` is a branch, while `refs/tags/release/` is only a directory
+    // holding the tag `release/1.0`; git resolves `release` to the branch.
+    await branch({ fs, dir, gitdir, ref: 'release', checkout: false })
+    await tag({ fs, dir, gitdir, ref: 'release/1.0' })
+    expect(await GitRefManager.expand({ fs, gitdir, ref: 'release' })).toEqual(
+      'refs/heads/release'
+    )
+    expect(
+      await GitRefManager.exists({ fs, gitdir, ref: 'refs/tags/release' })
+    ).toBe(false)
+    await checkout({ fs, dir, gitdir, ref: 'release' })
+    expect(await currentBranch({ fs, dir, gitdir })).toEqual('release')
+  })
+
+  it('creating a ref replaces an empty directory left by a deleted nested ref', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-checkout')
+    await branch({ fs, dir, gitdir, ref: 'feature/x', checkout: false })
+    await deleteBranch({ fs, dir, gitdir, ref: 'feature/x' })
+    await branch({ fs, dir, gitdir, ref: 'feature', checkout: false })
+    expect(await listBranches({ fs, dir, gitdir })).toContain('feature')
+  })
+
+  it('creating a ref still fails while a directory of the same name has refs in it', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-checkout')
+    await branch({ fs, dir, gitdir, ref: 'feature/x', checkout: false })
+    let error = null
+    try {
+      await branch({ fs, dir, gitdir, ref: 'feature', checkout: false })
+    } catch (err) {
+      error = err
+    }
+    expect(error).not.toBeNull()
+    expect(await listBranches({ fs, dir, gitdir })).toContain('feature/x')
   })
 })

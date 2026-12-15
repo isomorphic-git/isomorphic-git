@@ -47,6 +47,17 @@ function assertWritableRef(ref) {
   }
 }
 
+// Deleting `refs/heads/feature/x` leaves an empty `refs/heads/feature`
+// directory behind. Git removes such leftovers when it creates `feature`;
+// a non-empty directory is left alone so the write still fails.
+async function removeEmptyDirectory(fs, filepath) {
+  const stats = await fs.lstat(filepath)
+  if (stats && stats.isDirectory()) {
+    const entries = await fs.readdir(filepath)
+    if (entries && entries.length === 0) await fs.rmdir(filepath)
+  }
+}
+
 /**
  * A class for managing Git references, including reading, writing, deleting, and resolving refs.
  */
@@ -228,9 +239,10 @@ export class GitRefManager {
     if (!value.match(/[0-9a-f]{40}/)) {
       throw new InvalidOidError(value)
     }
-    await acquireLock(ref, async () =>
-      fs.write(join(gitdir, ref), `${value.trim()}\n`, 'utf8')
-    )
+    await acquireLock(ref, async () => {
+      await removeEmptyDirectory(fs, join(gitdir, ref))
+      await fs.write(join(gitdir, ref), `${value.trim()}\n`, 'utf8')
+    })
   }
 
   /**
@@ -245,9 +257,10 @@ export class GitRefManager {
    */
   static async writeSymbolicRef({ fs, gitdir, ref, value }) {
     assertWritableRef(ref)
-    await acquireLock(ref, async () =>
-      fs.write(join(gitdir, ref), 'ref: ' + `${value.trim()}\n`, 'utf8')
-    )
+    await acquireLock(ref, async () => {
+      await removeEmptyDirectory(fs, join(gitdir, ref))
+      await fs.write(join(gitdir, ref), 'ref: ' + `${value.trim()}\n`, 'utf8')
+    })
   }
 
   /**
@@ -434,9 +447,12 @@ export class GitRefManager {
     // Look in all the proper paths, in this order
     const allpaths = refpaths(ref).filter(p => !GIT_FILES.includes(p)) // exclude git system files (#709)
     for (const ref of allpaths) {
-      const refExists = await acquireLock(ref, async () =>
-        fs.exists(`${gitdir}/${ref}`)
-      )
+      // A directory such as `refs/tags/release` (holding `release/1.0`) is not
+      // a ref, so it must not shadow a later candidate like `refs/heads/release`.
+      const refExists = await acquireLock(ref, async () => {
+        const stats = await fs.lstat(`${gitdir}/${ref}`)
+        return stats !== null && !stats.isDirectory()
+      })
       if (refExists) return ref
       if (packedMap.has(ref)) return ref
     }
