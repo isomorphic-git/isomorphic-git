@@ -967,11 +967,14 @@ describe('walk', () => {
       return read(filepath, ...args)
     }
     // Test
+    // One cache, so the late refreshes see the index that is staged below
+    const cache = {}
     const pending = []
     await walk({
       fs,
       dir,
       gitdir,
+      cache,
       trees: [WORKDIR()],
       // Start hashing, but let the walk finish before any hash does
       map: async (filepath, [workdir]) => {
@@ -980,8 +983,28 @@ describe('walk', () => {
         await started.get(filepath)
       },
     })
+    const { oid: stagedOid } = await hashBlob({ object: 'staged' })
+    await updateIndex({
+      fs,
+      dir,
+      gitdir,
+      cache,
+      filepath: files[0],
+      oid: stagedOid,
+    })
     release()
     await Promise.all(pending)
+    // The late refresh did not put the old oid back
+    const [stagedNow] = await walk({
+      fs,
+      dir,
+      gitdir,
+      cache,
+      trees: [STAGE()],
+      map: async (filepath, [stage]) =>
+        filepath === files[0] ? stage.oid() : undefined,
+    })
+    expect(stagedNow).toBe(stagedOid)
     // Every refresh reached .git/index, so a second walk has none to write
     let indexWrites = 0
     const write = fs.write.bind(fs)
