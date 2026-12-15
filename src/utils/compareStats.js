@@ -9,10 +9,16 @@ export function compareStats(entry, stats, filemode = true, trustino = true) {
   const s = normalizeStats(stats)
   // Browser file systems (the File System Access API, for example) cannot see
   // the inode, owner or group, so they report all three as 0. Most also
-  // report no ctime (0 or the mtime) and the mtime in whole milliseconds. For
-  // them, compare only what they see, or every file native git staged looks
-  // changed. A ctime or sub-millisecond mtime they do report is compared.
-  const blind = s.ino === 0 && s.uid === 0 && s.gid === 0
+  // report no ctime (0 or the mtime) and the mtime in whole milliseconds. When
+  // native git staged the file (the entry has them), compare only what the
+  // file system sees, or every file native git staged looks changed. A ctime
+  // or sub-millisecond mtime it does report is compared. An entry the same
+  // kind of file system staged is compared in full.
+  const blind =
+    s.ino === 0 &&
+    s.uid === 0 &&
+    s.gid === 0 &&
+    (e.ino !== 0 || e.uid !== 0 || e.gid !== 0)
   const noCtime =
     blind &&
     ((s.ctimeSeconds === 0 && s.ctimeNanoseconds === 0) ||

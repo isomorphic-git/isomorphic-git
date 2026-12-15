@@ -1771,7 +1771,7 @@ describe('checkout', () => {
     expect(await fs.read(`${dir}/d/file`, 'utf8')).toBe('hello')
   })
 
-  it('keeps a local edit that only the ctime or sub-millisecond mtime shows on a file system without inode, owner or group', async () => {
+  it('keeps a local edit that only the ctime or sub-millisecond mtime shows on a file system without inode, owner or group that staged the file', async () => {
     // The times when the file is staged, then after the edit
     const cases = [
       // The ctime advances, the mtime stays in the same millisecond
@@ -1783,6 +1783,16 @@ describe('checkout', () => {
       [
         { mtimeMs: 1100.25, ctimeMs: 1100.25 },
         { mtimeMs: 1100.5, ctimeMs: 1100.5 },
+      ],
+      // The ctime advances to the mtime
+      [
+        { mtimeMs: 1100, ctimeMs: 1099 },
+        { mtimeMs: 1100, ctimeMs: 1100 },
+      ],
+      // The sub-millisecond part of the timestamps goes away
+      [
+        { mtimeMs: 1100.25, ctimeMs: 1100.25 },
+        { mtimeMs: 1100, ctimeMs: 1100 },
       ],
     ]
     for (const [staged, edited] of cases) {
