@@ -878,7 +878,7 @@ describe('walk', () => {
     })
     expect(indexChecks).toBe(1)
   })
-  it('hashes at most 16 changed files at a time', async () => {
+  it('hashes at most 8 changed files at a time', async () => {
     // Setup
     const { fs, dir, gitdir } = await makeFixture('test-walk')
     // Tracked, unmodified files with blank stat info in the index
@@ -892,7 +892,7 @@ describe('walk', () => {
     }
     let reading = 0
     let maxReading = 0
-    // Hold reads until 16 are in flight, so the count does not depend on
+    // Hold reads until 8 are in flight, so the count does not depend on
     // how fast each read is. With a lower limit the test times out.
     let saturated
     const allSlotsUsed = new Promise(resolve => (saturated = resolve))
@@ -901,7 +901,7 @@ describe('walk', () => {
       const hashed = files.some(f => filepath.endsWith(`/${f}`))
       if (hashed) {
         maxReading = Math.max(maxReading, ++reading)
-        if (reading >= 16) saturated()
+        if (reading >= 8) saturated()
         await allSlotsUsed
       }
       try {
@@ -936,14 +936,15 @@ describe('walk', () => {
       },
     })
     // In parallel, but bounded so memory does not grow with the tree
-    expect(maxReading).toBe(16)
+    expect(maxReading).toBe(8)
   })
   it('writes stat refreshes that finish after the walk', async () => {
     // Setup
     const { fs, dir, gitdir } = await makeFixture('test-walk')
     // Tracked, unmodified files with blank stat info in the index
     const files = []
-    for (let i = 0; i < 10; i++) {
+    // No more files than hash slots: every read is held until the walk ends
+    for (let i = 0; i < 8; i++) {
       const filepath = `r${i}.txt`
       files.push(filepath)
       await fs.write(`${dir}/${filepath}`, filepath)

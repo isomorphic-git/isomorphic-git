@@ -9,7 +9,7 @@ import { shasum } from '../utils/shasum.js'
 import { GitObject } from './GitObject.js'
 
 // Bounds memory: each file being hashed is held in full.
-const MAX_PARALLEL_HASHES = 16
+const MAX_PARALLEL_HASHES = 8
 
 // A function, not a constant: reading `process` at load time stops tree-shaking
 function trustino() {
