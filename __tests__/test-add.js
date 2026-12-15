@@ -7,6 +7,7 @@ import {
   walk,
   STAGE,
   status,
+  statusMatrix,
   getConfig,
   setConfig,
   writeBlob,
@@ -463,5 +464,37 @@ describe('add', () => {
         converts ? '610a620a' : '610d0a620d0a',
       ])
     }
+  })
+
+  it('a failed index write leaves nothing staged when the cache is shared', async () => {
+    // Setup
+    const { fs, dir } = await makeFixture('test-add')
+    const cache = {}
+    await init({ fs, dir })
+    await add({ fs, dir, filepath: 'b.txt', cache })
+    const failure = new Error('ENOSPC: no space left on device')
+    let failing = true
+    const write = fs.write.bind(fs)
+    fs.write = async (filepath, ...args) => {
+      if (failing && filepath.replace(/\\/g, '/').endsWith('/index')) {
+        throw failure
+      }
+      return write(filepath, ...args)
+    }
+    // Test
+    await expect(add({ fs, dir, filepath: 'a.txt', cache })).rejects.toBe(
+      failure
+    )
+    // a.txt never reached the index on disk, so it is not staged. Reading the
+    // status writes nothing, so it works while the index cannot be written.
+    const untracked = [['a.txt', 0, 2, 0]]
+    expect(
+      await statusMatrix({ fs, dir, filepaths: ['a.txt'], cache })
+    ).toEqual(untracked)
+    failing = false
+    expect(
+      await statusMatrix({ fs, dir, filepaths: ['a.txt'], cache })
+    ).toEqual(untracked)
+    expect(await listFiles({ fs, dir })).toEqual(['b.txt'])
   })
 })

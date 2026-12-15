@@ -109,6 +109,194 @@ describe('GitConfig', () => {
     })
   })
 
+  describe('a variable on the same line as its section header', () => {
+    it('get', async () => {
+      const config = GitConfig.from(`[core] bare = true
+      [extensions] objectformat = sha256 # comment
+      [remote "origin"]   url = https://foo.com/project.git
+      fetch = +refs/heads/*:refs/remotes/origin/*
+      [foo] keyaaa`)
+      expect(await config.get('core.bare')).toBe(true)
+      expect(await config.get('extensions.objectformat')).toEqual('sha256')
+      expect(await config.get('remote.origin.url')).toEqual(
+        'https://foo.com/project.git'
+      )
+      expect(await config.get('remote.origin.fetch')).toEqual(
+        '+refs/heads/*:refs/remotes/origin/*'
+      )
+      expect(await config.get('foo.keyaaa')).toBe('true')
+      expect(await config.getSubsections('remote')).toEqual(['origin'])
+    })
+
+    it('is not read after a comment', async () => {
+      const config = GitConfig.from(`[foo] # keyaaa = valaaa
+      keybbb = valbbb`)
+      expect(await config.get('foo.keyaaa')).toBeUndefined()
+      expect(await config.get('foo.keybbb')).toEqual('valbbb')
+    })
+
+    it('leaves a line that git rejects as no header, as before', async () => {
+      const config = GitConfig.from(`[foo]
+      keyaaa = valaaa
+      [bar] =oops
+      keyaaa = valbar`)
+      expect(await config.getall('foo.keyaaa')).toEqual(['valaaa', 'valbar'])
+      expect(await config.get('bar.keyaaa')).toBeUndefined()
+    })
+
+    it('is not read on a line that continues a value', async () => {
+      const text = `[a]
+k = 1 \\
+[b] two = 3
+z = 1`
+      const config = GitConfig.from(text)
+      expect(await config.get('a.z')).toEqual('1')
+      expect(await config.get('b.two')).toBeUndefined()
+      expect(await config.getSubsections('b')).toEqual([])
+      expect(config.toString()).toEqual(text)
+      await config.set('a.z', '2')
+      expect(config.toString()).toEqual(`[a]
+k = 1 \\
+[b] two = 3
+\tz = 2`)
+    })
+
+    it('set, append and delete', async () => {
+      const config = GitConfig.from(`[foo] keyaaa = valaaa
+      keybbb = valbbb`)
+      await config.set('foo.keyaaa', 'newvalaaa')
+      await config.append('foo.keyaaa', 'valccc')
+      expect(await config.getall('foo.keyaaa')).toEqual(['newvalaaa', 'valccc'])
+      expect(config.toString()).toEqual(`[foo]
+\tkeyaaa = newvalaaa
+\tkeyaaa = valccc
+      keybbb = valbbb`)
+      await config.set('foo.keyaaa', undefined)
+      await config.set('foo.keyaaa', undefined)
+      expect(await config.get('foo.keyaaa')).toBeUndefined()
+      expect(config.toString()).toEqual(`[foo]
+      keybbb = valbbb`)
+    })
+
+    it('toString puts the variable on a line of its own', async () => {
+      const config = GitConfig.from(`[core] bare = true
+[remote "origin"] url = https://foo.com/project.git`)
+      expect(config.toString()).toEqual(`[core]
+\tbare = true
+[remote "origin"]
+\turl = https://foo.com/project.git`)
+    })
+
+    it('keeps the carriage return of a CRLF line', async () => {
+      const config = GitConfig.from('[core] bare = true\r\n[a]\r\n\tz = 1\r\n')
+      expect(await config.get('core.bare')).toBe(true)
+      expect(config.toString()).toEqual(
+        '[core]\r\n\tbare = true\r\n[a]\r\n\tz = 1\r\n'
+      )
+    })
+  })
+
+  describe('a value that continues on the next line', () => {
+    it('is joined with that line, without the backslash and the newline', async () => {
+      const text = `[extensions]
+	objectformat = sha\\
+1
+[a]
+	k = "one \\
+ two"`
+      const config = GitConfig.from(text)
+      expect(await config.get('extensions.objectformat')).toEqual('sha1')
+      expect(await config.get('a.k')).toEqual('one  two')
+      expect(config.toString()).toEqual(text)
+    })
+
+    it('takes in a line that looks like a variable', async () => {
+      const text = `[a]
+	z = 1
+	foo = x\\
+z = 2`
+      const config = GitConfig.from(text)
+      expect(await config.getall('a.z')).toEqual(['1'])
+      expect(await config.get('a.foo')).toEqual('xz = 2')
+      expect(config.toString()).toEqual(text)
+    })
+
+    it('takes in a line that looks like a section header', async () => {
+      const text = `[a]
+	k = 1\\
+[b]
+	z = 2`
+      const config = GitConfig.from(text)
+      expect(await config.get('a.k')).toEqual('1[b]')
+      expect(await config.get('a.z')).toEqual('2')
+      expect(await config.get('b.z')).toBeUndefined()
+      expect(config.toString()).toEqual(text)
+    })
+
+    it('does not continue after a comment', async () => {
+      const config = GitConfig.from(`[a]
+	k = 1 # not \\
+	z = 2`)
+      expect(await config.get('a.k')).toEqual('1')
+      expect(await config.get('a.z')).toEqual('2')
+    })
+
+    it('after a section header keeps its lines when written', async () => {
+      const config = GitConfig.from(`[a] k = 1\\
+2
+	z = 3`)
+      expect(await config.get('a.k')).toEqual('12')
+      expect(await config.get('a.z')).toEqual('3')
+      expect(config.toString()).toEqual(`[a]
+	k = 1\\
+2
+	z = 3`)
+    })
+
+    it('ends with the file, without the backslash', async () => {
+      const config = GitConfig.from(`[core] bare = true\\`)
+      expect(await config.get('core.bare')).toBe(true)
+      expect(config.toString()).toEqual(`[core]
+	bare = true\\`)
+    })
+
+    it('keeps the whitespace before the backslash', async () => {
+      const values = [
+        ['k = 1 \\', '1 '],
+        ['k = 1  \\', '1  '],
+        ['k = 1 \\\n', '1 '],
+        ['k = 1 \\\n2 \\', '1 2 '],
+        ['k = "x" \\', 'x '],
+      ]
+      for (const [line, value] of values) {
+        const text = `[a]\n\t${line}`
+        const config = GitConfig.from(text)
+        expect(await config.get('a.k')).toEqual(value)
+        expect(config.toString()).toEqual(text)
+      }
+      const config = GitConfig.from(`[a]
+	k = 1 \\
+
+	z = 2`)
+      expect(await config.get('a.k')).toEqual('1 ')
+      expect(await config.get('a.z')).toEqual('2')
+    })
+
+    it('is replaced with all its lines by set, and removed by delete', async () => {
+      const config = GitConfig.from(`[a]
+	k = 1\\
+2
+	z = 3`)
+      await config.set('a.k', '4')
+      expect(config.toString()).toEqual(`[a]
+	k = 4
+	z = 3`)
+      await config.set('a.k', undefined)
+      expect(config.toString()).toEqual(`[a]
+	z = 3`)
+    })
+  })
+
   describe('handle comments', () => {
     it('lines starting with # or ;', async () => {
       const config = GitConfig.from(`[foo]
