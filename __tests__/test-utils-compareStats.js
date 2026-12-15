@@ -117,6 +117,14 @@ describe('utils/compareStats', () => {
       ).toBe(true)
     })
 
+    it('compares an entry the same kind of file system staged in full', () => {
+      const ownStats = { ...browserStats, ctimeMs: 1099 }
+      const entry = normalizeStats(ownStats)
+      expect(compareStats(entry, browserStats)).toBe(true)
+      const subMs = { ...browserStats, mtimeMs: 1100.25, ctimeMs: 1100.25 }
+      expect(compareStats(normalizeStats(subMs), browserStats)).toBe(true)
+    })
+
     it('compares every field when the file system reports an inode', () => {
       // `stats` reports an inode but no owner or group, as Node.js on Windows
       expect(compareStats(entry, { ...stats, ino: 2 })).toBe(true)

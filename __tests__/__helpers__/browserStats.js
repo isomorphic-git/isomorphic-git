@@ -34,17 +34,20 @@ export async function writeNativeIndex(fs, dir, gitdir) {
  * @param {any} fs - The fixture's FileSystem, as returned by makeFixture.
  * @param {Object<string, {mtimeMs: number, ctimeMs: number}>} [times] - The
  *   mtime and ctime to report instead, by full path, for a file system that
- *   reports them.
+ *   reports them. `/` and `\\` match each other, as on Windows.
  */
 export function useBrowserStats(fs, times = {}) {
   const lstat = fs._lstat
   fs._lstat = async filepath => {
     const stats = await lstat(filepath)
     const whole = Math.floor(stats.mtimeMs)
-    const { mtimeMs, ctimeMs } = times[filepath] || {
-      mtimeMs: whole,
-      ctimeMs: whole,
-    }
+    const slashes = path => path.replace(/\\/g, '/')
+    const key = Object.keys(times).find(
+      path => slashes(path) === slashes(filepath)
+    )
+    const { mtimeMs, ctimeMs } = key
+      ? times[key]
+      : { mtimeMs: whole, ctimeMs: whole }
     return {
       isFile: () => stats.isFile(),
       isDirectory: () => stats.isDirectory(),
