@@ -1,27 +1,28 @@
 import { GitIndex, discoverGitdir } from 'isomorphic-git/internal-apis'
 
 /**
- * Rewrite the stats of every index entry the way native git records them on a
- * file system that reports every field: an inode, an owner and a group, a
- * ctime that differs from the mtime, and nanoseconds within the millisecond.
+ * Rewrite the stats of every index entry the way native git records them: a
+ * ctime that differs from the mtime, nanoseconds within the millisecond and,
+ * except for Git for Windows, an inode, an owner and a group.
  *
  * @param {any} fs - The fixture's FileSystem, as returned by makeFixture.
  * @param {string} dir
  * @param {string} gitdir
+ * @param {boolean} [windows] - As Git for Windows does: inode, owner and group 0.
  */
-export async function writeNativeIndex(fs, dir, gitdir) {
+export async function writeNativeIndex(fs, dir, gitdir, windows = false) {
   const indexPath = `${await discoverGitdir({ fsp: fs, dotgit: gitdir })}/index`
   const index = await GitIndex.from(await fs.read(indexPath))
   for (const [i, entry] of index.entries.entries()) {
     const stats = await fs.lstat(`${dir}/${entry.path}`)
     const ms = Math.floor(stats.mtimeMs)
     entry.mtimeSeconds = Math.floor(ms / 1000)
-    entry.mtimeNanoseconds = (ms % 1000) * 1000000 + 123456
+    entry.mtimeNanoseconds = (ms % 1000) * 1000000 + 123400
     entry.ctimeSeconds = entry.mtimeSeconds
     entry.ctimeNanoseconds = entry.mtimeNanoseconds + 1000
-    entry.ino = 1000 + i
-    entry.uid = 501
-    entry.gid = 20
+    entry.ino = windows ? 0 : 1000 + i
+    entry.uid = windows ? 0 : 501
+    entry.gid = windows ? 0 : 20
   }
   await fs.write(indexPath, await index.toObject())
 }

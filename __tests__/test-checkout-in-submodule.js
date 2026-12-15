@@ -1794,6 +1794,11 @@ describe('checkout', () => {
         { mtimeMs: 1100.25, ctimeMs: 1100.25 },
         { mtimeMs: 1100, ctimeMs: 1100 },
       ],
+      // Staged with stats like Git for Windows records, edited 1 ms later
+      [
+        { mtimeMs: 1100.25, ctimeMs: 1050.5 },
+        { mtimeMs: 1101, ctimeMs: 1101 },
+      ],
     ]
     for (const [staged, edited] of cases) {
       // Setup

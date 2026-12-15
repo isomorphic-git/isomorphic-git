@@ -125,6 +125,50 @@ describe('utils/compareStats', () => {
       expect(compareStats(normalizeStats(subMs), browserStats)).toBe(true)
     })
 
+    describe('an entry Git for Windows staged', () => {
+      // No inode, owner or group; the creation time as ctime
+      const windowsEntry = {
+        ...nativeEntry,
+        ctimeNanoseconds: 50500000,
+        dev: 0,
+        ino: 0,
+        uid: 0,
+        gid: 0,
+      }
+
+      it('matches an unchanged file', () => {
+        expect(compareStats(windowsEntry, browserStats)).toBe(false)
+      })
+
+      it('invalidates a same-size file modified one millisecond later', () => {
+        expect(
+          compareStats(windowsEntry, { ...browserStats, mtimeMs: 1101 })
+        ).toBe(true)
+      })
+
+      it('invalidates a file whose size changed', () => {
+        expect(compareStats(windowsEntry, { ...browserStats, size: 17 })).toBe(
+          true
+        )
+      })
+
+      it('compares in full an mtime on a whole millisecond', () => {
+        const entry = { ...windowsEntry, mtimeNanoseconds: 100000000 }
+        expect(compareStats(entry, browserStats)).toBe(true)
+      })
+
+      it('compares in full when the file system reports sub-millisecond times', () => {
+        const subMs = { ...browserStats, mtimeMs: 1100.5, ctimeMs: 1100.5 }
+        expect(compareStats(windowsEntry, subMs)).toBe(true)
+      })
+
+      it('compares every field when the file system reports an inode', () => {
+        // Node.js on Windows reports an inode but no owner or group
+        const nodeStats = { ...browserStats, ino: 1234 }
+        expect(compareStats(windowsEntry, nodeStats, true, false)).toBe(true)
+      })
+    })
+
     it('compares every field when the file system reports an inode', () => {
       // `stats` reports an inode but no owner or group, as Node.js on Windows
       expect(compareStats(entry, { ...stats, ino: 2 })).toBe(true)

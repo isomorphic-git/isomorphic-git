@@ -10,21 +10,29 @@ export function compareStats(entry, stats, filemode = true, trustino = true) {
   // Browser file systems (the File System Access API, for example) cannot see
   // the inode, owner or group, so they report all three as 0. Most also
   // report no ctime (0 or the mtime) and the mtime in whole milliseconds. When
-  // native git staged the file (the entry has them), compare only what the
-  // file system sees, or every file native git staged looks changed. A ctime
-  // or sub-millisecond mtime it does report is compared. An entry the same
-  // kind of file system staged is compared in full.
-  const blind =
-    s.ino === 0 &&
-    s.uid === 0 &&
-    s.gid === 0 &&
-    (e.ino !== 0 || e.uid !== 0 || e.gid !== 0)
+  // native git staged the file, compare only what the file system sees, or
+  // every file native git staged looks changed. A ctime or sub-millisecond
+  // mtime it does report is compared. An entry the same kind of file system
+  // staged is compared in full.
+  const wholeMs = s.mtimeNanoseconds % 1000000 === 0
+  const stagedByNativeGit =
+    // macOS and Linux record the inode, owner and group
+    e.ino !== 0 ||
+    e.uid !== 0 ||
+    e.gid !== 0 ||
+    // Git for Windows records none, but a sub-millisecond mtime and a
+    // separate ctime (the creation time)
+    (wholeMs &&
+      e.mtimeNanoseconds % 1000000 !== 0 &&
+      (e.ctimeSeconds !== e.mtimeSeconds ||
+        e.ctimeNanoseconds !== e.mtimeNanoseconds))
+  const blind = s.ino === 0 && s.uid === 0 && s.gid === 0 && stagedByNativeGit
   const noCtime =
     blind &&
     ((s.ctimeSeconds === 0 && s.ctimeNanoseconds === 0) ||
       (s.ctimeSeconds === s.mtimeSeconds &&
         s.ctimeNanoseconds === s.mtimeNanoseconds))
-  const precision = blind && s.mtimeNanoseconds % 1000000 === 0 ? 1000000 : 1
+  const precision = blind && wholeMs ? 1000000 : 1
   const staleness =
     (filemode && e.mode !== s.mode) ||
     e.mtimeSeconds !== s.mtimeSeconds ||

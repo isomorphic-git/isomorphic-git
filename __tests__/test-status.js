@@ -245,28 +245,30 @@ describe('status', () => {
     })
   })
 
-  it('does not read unchanged files staged by native git on a file system that cannot see every stat', async () => {
-    // Setup
-    const { fs, dir, gitdir } = await makeFixture('test-empty')
-    const filepaths = ['a.txt', 'b.txt']
-    for (const filepath of filepaths) {
-      await fs.write(path.join(dir, filepath), filepath)
+  it('does not read unchanged files staged by native git (also Git for Windows) on a file system that cannot see every stat', async () => {
+    for (const windows of [false, true]) {
+      // Setup
+      const { fs, dir, gitdir } = await makeFixture('test-empty')
+      const filepaths = ['a.txt', 'b.txt']
+      for (const filepath of filepaths) {
+        await fs.write(path.join(dir, filepath), filepath)
+      }
+      await add({ fs, dir, gitdir, filepath: filepaths })
+      await writeNativeIndex(fs, dir, gitdir, windows)
+      useBrowserStats(fs)
+      const workdirFiles = filepaths.map(filepath => path.join(dir, filepath))
+      const reads = []
+      const read = fs.read.bind(fs)
+      fs.read = (filepath, ...args) => {
+        if (workdirFiles.includes(filepath)) reads.push(filepath)
+        return read(filepath, ...args)
+      }
+      // Test
+      for (const filepath of filepaths) {
+        expect(await status({ fs, dir, gitdir, filepath })).toEqual('added')
+      }
+      // Neither file was read to be hashed
+      expect(reads).toEqual([])
     }
-    await add({ fs, dir, gitdir, filepath: filepaths })
-    await writeNativeIndex(fs, dir, gitdir)
-    useBrowserStats(fs)
-    const workdirFiles = filepaths.map(filepath => path.join(dir, filepath))
-    const reads = []
-    const read = fs.read.bind(fs)
-    fs.read = (filepath, ...args) => {
-      if (workdirFiles.includes(filepath)) reads.push(filepath)
-      return read(filepath, ...args)
-    }
-    // Test
-    for (const filepath of filepaths) {
-      expect(await status({ fs, dir, gitdir, filepath })).toEqual('added')
-    }
-    // Neither file was read to be hashed
-    expect(reads).toEqual([])
   })
 })
