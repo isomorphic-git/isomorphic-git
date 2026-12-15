@@ -406,6 +406,21 @@ describe('_writeObject with pack files', () => {
     expect(await listLooseObjects(fs, gitdir)).toEqual([PACKED_BLOB.oid])
   })
 
+  it('writes a loose copy when a pack in the cache becomes a cruft pack', async () => {
+    const { fs, gitdirsmfullpath: gitdir } =
+      await makeFixtureAsSubmodule('test-commit-packed')
+    const cache = {}
+    await writeBlob(fs, gitdir, NEW_BLOB.content, { cache })
+    // An external `git repack --cruft` can keep the name of the pack.
+    await fs.write(`${gitdir}/objects/pack/${PACK}.mtimes`, '')
+    const oid = await writeBlob(fs, gitdir, PACKED_BLOB.content, { cache })
+    expect(oid).toBe(PACKED_BLOB.oid)
+    expect(await listLooseObjects(fs, gitdir)).toEqual([
+      NEW_BLOB.oid,
+      PACKED_BLOB.oid,
+    ])
+  })
+
   it('writes a loose object that no pack holds', async () => {
     const { fs, gitdirsmfullpath: gitdir } =
       await makeFixtureAsSubmodule('test-commit-packed')
@@ -438,6 +453,64 @@ describe('_writeObject with pack files', () => {
       NEW_BLOB.oid,
       PACKED_BLOB.oid,
     ])
+  })
+
+  it('writes a loose copy when the pack mtime cannot be renewed', async () => {
+    const { fs, gitdirsmfullpath: gitdir } =
+      await makeFixtureAsSubmodule('test-commit-packed')
+    let calls = 0
+    // A pack that another user owns refuses `utimes`.
+    const denied = Object.create(fs, {
+      _utimes: {
+        value: async () => {
+          calls++
+          throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+        },
+      },
+    })
+    const cache = {}
+    for (let i = 0; i < 2; i++) {
+      await writeBlob(denied, gitdir, PACKED_BLOB.content, { cache })
+    }
+    expect(await listLooseObjects(fs, gitdir)).toEqual([PACKED_BLOB.oid])
+    // The pack is tried one time, not for each object.
+    expect(calls).toBe(1)
+  })
+
+  it('writes a loose copy when a pack index is damaged', async () => {
+    const damages = {
+      'cut short': idx => idx.slice(0, -40),
+      'counts out of order': idx => {
+        idx.writeUInt32BE(0, 8 + 255 * 4)
+        return idx
+      },
+    }
+    for (const damage of Object.values(damages)) {
+      const { fs, gitdirsmfullpath: gitdir } =
+        await makeFixtureAsSubmodule('test-commit-packed')
+      const filepath = `${gitdir}/objects/pack/${PACK}.idx`
+      const idx = await fs.read(filepath)
+      // Pack files are read-only, so replace the .idx instead of writing over it.
+      await fs.rm(filepath)
+      await fs.write(filepath, damage(idx))
+      await writeBlob(fs, gitdir, PACKED_BLOB.content, { cache: {} })
+      expect(await listLooseObjects(fs, gitdir)).toEqual([PACKED_BLOB.oid])
+    }
+  })
+
+  it('writes a loose object when the oid is not 20 bytes', async () => {
+    const { fs, gitdirsmfullpath: gitdir } =
+      await makeFixtureAsSubmodule('test-commit-packed')
+    const oid = await _writeObject({
+      fs,
+      cache: {},
+      gitdir,
+      format: 'deflated',
+      object: Buffer.from(''),
+      oid: 'abcd',
+    })
+    expect(oid).toBe('abcd')
+    expect(await listLooseObjects(fs, gitdir)).toEqual(['abcd'])
   })
 
   it('writes a loose copy of a packed object when no cache is given', async () => {
