@@ -32,12 +32,19 @@ export async function writeNativeIndex(fs, dir, gitdir) {
  * to the mtime, and the mtime in whole milliseconds.
  *
  * @param {any} fs - The fixture's FileSystem, as returned by makeFixture.
+ * @param {Object<string, {mtimeMs: number, ctimeMs: number}>} [times] - The
+ *   mtime and ctime to report instead, by full path, for a file system that
+ *   reports them.
  */
-export function useBrowserStats(fs) {
+export function useBrowserStats(fs, times = {}) {
   const lstat = fs._lstat
   fs._lstat = async filepath => {
     const stats = await lstat(filepath)
-    const mtimeMs = Math.floor(stats.mtimeMs)
+    const whole = Math.floor(stats.mtimeMs)
+    const { mtimeMs, ctimeMs } = times[filepath] || {
+      mtimeMs: whole,
+      ctimeMs: whole,
+    }
     return {
       isFile: () => stats.isFile(),
       isDirectory: () => stats.isDirectory(),
@@ -49,7 +56,7 @@ export function useBrowserStats(fs) {
       uid: 0,
       gid: 0,
       mtimeMs,
-      ctimeMs: mtimeMs,
+      ctimeMs,
     }
   }
 }
