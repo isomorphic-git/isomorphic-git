@@ -54,6 +54,9 @@ describe('utils/compareStats', () => {
   })
 
   describe('a file system that cannot see the inode, owner or group', () => {
+    // As status and statusMatrix compare
+    const lenient = (entry, stats, trustino = true) =>
+      compareStats(entry, stats, true, trustino, true)
     // As native git records it
     const nativeEntry = {
       ctimeSeconds: 1,
@@ -80,49 +83,49 @@ describe('utils/compareStats', () => {
     }
 
     it('matches an unchanged file staged by native git', () => {
-      expect(compareStats(nativeEntry, browserStats)).toBe(false)
+      expect(lenient(nativeEntry, browserStats)).toBe(false)
     })
 
     it('invalidates a same-size file modified one millisecond later', () => {
-      expect(
-        compareStats(nativeEntry, { ...browserStats, mtimeMs: 1101 })
-      ).toBe(true)
-    })
-
-    it('invalidates a file whose size changed', () => {
-      expect(compareStats(nativeEntry, { ...browserStats, size: 17 })).toBe(
+      expect(lenient(nativeEntry, { ...browserStats, mtimeMs: 1101 })).toBe(
         true
       )
     })
 
+    it('compares in full unless lenient, as checkout does', () => {
+      expect(compareStats(nativeEntry, browserStats)).toBe(true)
+    })
+
+    it('invalidates a file whose size changed', () => {
+      expect(lenient(nativeEntry, { ...browserStats, size: 17 })).toBe(true)
+    })
+
     it('ignores a ctime of 0', () => {
-      expect(compareStats(nativeEntry, { ...browserStats, ctimeMs: 0 })).toBe(
-        false
-      )
+      expect(lenient(nativeEntry, { ...browserStats, ctimeMs: 0 })).toBe(false)
     })
 
     it('compares a ctime the file system reports', () => {
       const ownStats = { ...browserStats, ctimeMs: 1200 }
       const entry = normalizeStats(ownStats)
-      expect(compareStats(entry, ownStats)).toBe(false)
-      expect(compareStats(entry, { ...ownStats, ctimeMs: 1201 })).toBe(true)
+      expect(lenient(entry, ownStats)).toBe(false)
+      expect(lenient(entry, { ...ownStats, ctimeMs: 1201 })).toBe(true)
     })
 
     it('compares a sub-millisecond mtime the file system reports', () => {
       const ownStats = { ...browserStats, mtimeMs: 1100.25, ctimeMs: 1100.25 }
       const entry = normalizeStats(ownStats)
-      expect(compareStats(entry, ownStats)).toBe(false)
+      expect(lenient(entry, ownStats)).toBe(false)
       expect(
-        compareStats(entry, { ...ownStats, mtimeMs: 1100.5, ctimeMs: 1100.5 })
+        lenient(entry, { ...ownStats, mtimeMs: 1100.5, ctimeMs: 1100.5 })
       ).toBe(true)
     })
 
     it('compares an entry the same kind of file system staged in full', () => {
       const ownStats = { ...browserStats, ctimeMs: 1099 }
       const entry = normalizeStats(ownStats)
-      expect(compareStats(entry, browserStats)).toBe(true)
+      expect(lenient(entry, browserStats)).toBe(true)
       const subMs = { ...browserStats, mtimeMs: 1100.25, ctimeMs: 1100.25 }
-      expect(compareStats(normalizeStats(subMs), browserStats)).toBe(true)
+      expect(lenient(normalizeStats(subMs), browserStats)).toBe(true)
     })
 
     describe('an entry Git for Windows staged', () => {
@@ -137,45 +140,49 @@ describe('utils/compareStats', () => {
       }
 
       it('matches an unchanged file', () => {
-        expect(compareStats(windowsEntry, browserStats)).toBe(false)
+        expect(lenient(windowsEntry, browserStats)).toBe(false)
       })
 
       it('invalidates a same-size file modified one millisecond later', () => {
-        expect(
-          compareStats(windowsEntry, { ...browserStats, mtimeMs: 1101 })
-        ).toBe(true)
-      })
-
-      it('invalidates a file whose size changed', () => {
-        expect(compareStats(windowsEntry, { ...browserStats, size: 17 })).toBe(
+        expect(lenient(windowsEntry, { ...browserStats, mtimeMs: 1101 })).toBe(
           true
         )
       })
 
+      it('invalidates a file whose size changed', () => {
+        expect(lenient(windowsEntry, { ...browserStats, size: 17 })).toBe(true)
+      })
+
+      it('compares in full an entry with a ctime of 0', () => {
+        // A file system that reports no ctime staged it
+        const entry = { ...windowsEntry, ctimeSeconds: 0, ctimeNanoseconds: 0 }
+        expect(lenient(entry, browserStats)).toBe(true)
+      })
+
       it('compares in full an mtime on a whole millisecond', () => {
         const entry = { ...windowsEntry, mtimeNanoseconds: 100000000 }
-        expect(compareStats(entry, browserStats)).toBe(true)
+        expect(lenient(entry, browserStats)).toBe(true)
       })
 
       it('compares in full when the file system reports sub-millisecond times', () => {
         const subMs = { ...browserStats, mtimeMs: 1100.5, ctimeMs: 1100.5 }
-        expect(compareStats(windowsEntry, subMs)).toBe(true)
+        expect(lenient(windowsEntry, subMs)).toBe(true)
       })
 
       it('compares every field when the file system reports an inode', () => {
         // Node.js on Windows reports an inode but no owner or group
         const nodeStats = { ...browserStats, ino: 1234 }
-        expect(compareStats(windowsEntry, nodeStats, true, false)).toBe(true)
+        expect(lenient(windowsEntry, nodeStats, false)).toBe(true)
       })
     })
 
     it('compares every field when the file system reports an inode', () => {
       // `stats` reports an inode but no owner or group, as Node.js on Windows
-      expect(compareStats(entry, { ...stats, ino: 2 })).toBe(true)
-      expect(compareStats(entry, { ...stats, mtimeMs: 1100.5 })).toBe(true)
+      expect(lenient(entry, { ...stats, ino: 2 })).toBe(true)
+      expect(lenient(entry, { ...stats, mtimeMs: 1100.5 })).toBe(true)
       // An index entry without inode, owner or group is still compared in full
       const blindEntry = { ...entry, ino: 0, ctimeNanoseconds: 0 }
-      expect(compareStats(blindEntry, stats, true, false)).toBe(true)
+      expect(lenient(blindEntry, stats, false)).toBe(true)
     })
   })
 })
