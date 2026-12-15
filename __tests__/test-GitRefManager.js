@@ -5,8 +5,11 @@ import {
   checkout,
   currentBranch,
   deleteBranch,
+  expandRef,
   listBranches,
+  listTags,
   tag,
+  writeRef,
 } from 'isomorphic-git'
 import { GitRefManager, join } from 'isomorphic-git/internal-apis'
 
@@ -593,34 +596,168 @@ describe('GitRefManager', () => {
     // holding the tag `release/1.0`; git resolves `release` to the branch.
     await branch({ fs, dir, gitdir, ref: 'release', checkout: false })
     await tag({ fs, dir, gitdir, ref: 'release/1.0' })
-    expect(await GitRefManager.expand({ fs, gitdir, ref: 'release' })).toEqual(
+    expect(await expandRef({ fs, dir, gitdir, ref: 'release' })).toEqual(
       'refs/heads/release'
     )
-    expect(
-      await GitRefManager.exists({ fs, gitdir, ref: 'refs/tags/release' })
-    ).toBe(false)
     await checkout({ fs, dir, gitdir, ref: 'release' })
     expect(await currentBranch({ fs, dir, gitdir })).toEqual('release')
   })
 
-  it('creating a ref replaces an empty directory left by a deleted nested ref', async () => {
+  it('creating a ref replaces empty directories left by a deleted nested ref', async () => {
     const { fs, dir, gitdir } = await makeFixture('test-checkout')
-    await branch({ fs, dir, gitdir, ref: 'feature/x', checkout: false })
-    await deleteBranch({ fs, dir, gitdir, ref: 'feature/x' })
-    await branch({ fs, dir, gitdir, ref: 'feature', checkout: false })
-    expect(await listBranches({ fs, dir, gitdir })).toContain('feature')
+    for (const nested of ['feature/x', 'feature/x/y']) {
+      await branch({ fs, dir, gitdir, ref: nested, checkout: false })
+      await deleteBranch({ fs, dir, gitdir, ref: nested })
+      await branch({ fs, dir, gitdir, ref: 'feature', checkout: false })
+      expect(await listBranches({ fs, dir, gitdir })).toContain('feature')
+      await deleteBranch({ fs, dir, gitdir, ref: 'feature' })
+    }
   })
 
-  it('creating a ref still fails while a directory of the same name has refs in it', async () => {
+  it('creating a ref fails while there are refs below its name', async () => {
     const { fs, dir, gitdir } = await makeFixture('test-checkout')
     await branch({ fs, dir, gitdir, ref: 'feature/x', checkout: false })
+    await tag({ fs, dir, gitdir, ref: 'release/1.0' })
+    const value = 'refs/heads/feature/x'
+    for (const create of [
+      () => branch({ fs, dir, gitdir, ref: 'feature' }),
+      () => branch({ fs, dir, gitdir, ref: 'feature', force: true }),
+      () => tag({ fs, dir, gitdir, ref: 'release' }),
+      () => writeRef({ fs, dir, gitdir, ref: 'refs/heads/feature', value }),
+      () =>
+        writeRef({
+          fs,
+          dir,
+          gitdir,
+          ref: 'refs/heads/feature',
+          value,
+          symbolic: true,
+        }),
+    ]) {
+      let error = null
+      try {
+        await create()
+      } catch (err) {
+        error = err
+      }
+      expect(error instanceof Errors.AlreadyExistsError).toBe(true)
+    }
+    expect(await listBranches({ fs, dir, gitdir })).toContain('feature/x')
+    expect(await listTags({ fs, dir, gitdir })).toContain('release/1.0')
+  })
+
+  it('creating a ref fails while there are packed refs below its name', async () => {
+    const { fs, gitdir } = await makeFixture('test-GitRefManager')
+    const value = '1'.repeat(40)
+    const packed = `${value} refs/heads/feature/x\n${value} refs/remotes/origin/topic/x\n`
+    await fs.write(`${gitdir}/packed-refs`, packed, 'utf8')
+    for (const create of [
+      () =>
+        GitRefManager.writeRef({
+          fs,
+          gitdir,
+          ref: 'refs/heads/feature',
+          value,
+        }),
+      () =>
+        GitRefManager.writeSymbolicRef({
+          fs,
+          gitdir,
+          ref: 'refs/heads/feature',
+          value: 'refs/heads/master',
+        }),
+    ]) {
+      let error = null
+      try {
+        await create()
+      } catch (err) {
+        error = err
+      }
+      expect(error instanceof Errors.AlreadyExistsError).toBe(true)
+    }
+    // A name that only shares the prefix is not below the ref, and a stale
+    // remote-tracking ref does not block the update after a push.
+    for (const ref of ['refs/heads/feat', 'refs/remotes/origin/topic']) {
+      await GitRefManager.writeRef({ fs, gitdir, ref, value })
+      expect(await GitRefManager.resolve({ fs, gitdir, ref })).toEqual(value)
+    }
+  })
+
+  it('creating a ref never removes a directory directly under refs/', async () => {
+    const { fs, gitdir } = await makeFixture('test-GitRefManager')
+    const ref = 'refs/empty'
+    await fs.mkdir(`${gitdir}/${ref}`)
     let error = null
     try {
-      await branch({ fs, dir, gitdir, ref: 'feature', checkout: false })
+      await GitRefManager.writeRef({ fs, gitdir, ref, value: '1'.repeat(40) })
     } catch (err) {
       error = err
     }
-    expect(error).not.toBeNull()
-    expect(await listBranches({ fs, dir, gitdir })).toContain('feature/x')
+    expect(error instanceof Errors.AlreadyExistsError).toBe(true)
+    expect((await fs.lstat(`${gitdir}/${ref}`)).isDirectory()).toBe(true)
+  })
+
+  it('updateRemoteRefs skips a tag that conflicts with nested local tags', async () => {
+    const { fs, gitdir } = await makeFixture('test-GitRefManager')
+    const value = '1'.repeat(40)
+    await GitRefManager.writeRef({
+      fs,
+      gitdir,
+      ref: 'refs/tags/loose/1.0',
+      value,
+    })
+    await fs.write(
+      `${gitdir}/packed-refs`,
+      `${value} refs/tags/packed/1.0\n`,
+      'utf8'
+    )
+    await GitRefManager.updateRemoteRefs({
+      fs,
+      gitdir,
+      remote: 'origin',
+      refs: new Map([
+        ['refs/heads/master', value],
+        ['refs/tags/loose', value],
+        ['refs/tags/packed', value],
+        ['refs/tags/other', value],
+      ]),
+      symrefs: new Map(),
+      tags: true,
+      refspecs: ['+refs/heads/*:refs/remotes/origin/*'],
+    })
+    const tags = await GitRefManager.listTags({ fs, gitdir })
+    expect(tags).toEqual(
+      expect.arrayContaining(['loose/1.0', 'packed/1.0', 'other'])
+    )
+    expect(tags).not.toContain('loose')
+    expect(tags).not.toContain('packed')
+    expect(
+      await GitRefManager.resolve({
+        fs,
+        gitdir,
+        ref: 'refs/remotes/origin/master',
+      })
+    ).toEqual(value)
+  })
+
+  it('updateRemoteRefs replaces a pruned nested ref', async () => {
+    const { fs, gitdir } = await makeFixture('test-GitRefManager')
+    const value = '1'.repeat(40)
+    const update = name =>
+      GitRefManager.updateRemoteRefs({
+        fs,
+        gitdir,
+        remote: 'nested',
+        refs: new Map([[`refs/heads/${name}`, value]]),
+        symrefs: new Map(),
+        tags: false,
+        refspecs: ['+refs/heads/*:refs/remotes/nested/*'],
+        prune: true,
+      })
+    await update('feature/x/y')
+    await update('feature')
+    expect(
+      await GitRefManager.listBranches({ fs, gitdir, remote: 'nested' })
+    ).toEqual(['feature'])
   })
 })

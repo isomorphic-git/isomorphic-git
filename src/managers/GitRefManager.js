@@ -3,6 +3,7 @@ import '../typedefs.js'
 import cleanGitRef from 'clean-git-ref'
 
 // This is a convenience wrapper for reading and writing files in the 'refs' directory.
+import { AlreadyExistsError } from '../errors/AlreadyExistsError.js'
 import { InternalError } from '../errors/InternalError.js'
 import { InvalidOidError } from '../errors/InvalidOidError.js'
 import { InvalidRefNameError } from '../errors/InvalidRefNameError.js'
@@ -47,14 +48,69 @@ function assertWritableRef(ref) {
   }
 }
 
-// Deleting `refs/heads/feature/x` leaves an empty `refs/heads/feature`
-// directory behind. Git removes such leftovers when it creates `feature`;
-// a non-empty directory is left alone so the write still fails.
-async function removeEmptyDirectory(fs, filepath) {
-  const stats = await fs.lstat(filepath)
-  if (stats && stats.isDirectory()) {
-    const entries = await fs.readdir(filepath)
-    if (entries && entries.length === 0) await fs.rmdir(filepath)
+// Deleting `refs/heads/feature/x/y` leaves empty `refs/heads/feature/x` and
+// `refs/heads/feature` directories behind. Git removes such leftovers when it
+// creates `feature`. Only empty directories are removed, so this returns false
+// if a file is found anywhere inside.
+async function removeEmptyDirectories(fs, dirpath) {
+  for (const name of (await fs.readdir(dirpath)) || []) {
+    const child = join(dirpath, name)
+    const stats = await fs.lstat(child)
+    if (!stats) continue
+    if (!stats.isDirectory()) return false
+    if (!(await removeEmptyDirectories(fs, child))) return false
+  }
+  await fs.rmdir(dirpath)
+  return true
+}
+
+// Makes way for a ref file at `ref`. Returns false if a directory is still
+// there. Directories that belong to the repository layout, like `refs/heads`,
+// are never removed even when they are empty.
+async function clearRefPath(fs, gitdir, ref) {
+  const stats = await fs.lstat(join(gitdir, ref))
+  if (!stats || !stats.isDirectory()) return true
+  if (!/^refs\/[^/]+\/./.test(ref)) return false
+  return removeEmptyDirectories(fs, join(gitdir, ref))
+}
+
+// `feature` and `feature/x` cannot both exist, so a ref cannot be created while
+// there are refs below its name.
+async function hasNestedRefs({ fs, gitdir, ref, packedMap }) {
+  for (const key of packedMap.keys()) {
+    if (key.startsWith(`${ref}/`)) return true
+  }
+  const stats = await fs.lstat(join(gitdir, ref))
+  if (!stats || !stats.isDirectory()) return false
+  return (await fs.readdirDeep(join(gitdir, ref))).length > 0
+}
+
+// Throws if `ref` cannot be created because of the refs below its name, and
+// removes empty directories that are in the way.
+async function prepareRefPath({ fs, gitdir, ref }) {
+  const stats = await fs.lstat(join(gitdir, ref))
+  // Updating an existing loose ref
+  if (stats && !stats.isDirectory()) return
+  // Remote-tracking refs mirror the remote, where the nested ref may be gone
+  // already. A stale packed one must not make a successful push fail.
+  const nested =
+    !ref.startsWith('refs/remotes/') &&
+    (await hasNestedRefs({
+      fs,
+      gitdir,
+      ref,
+      packedMap: await GitRefManager.packedRefs({ fs, gitdir }),
+    }))
+  if (nested || !(await clearRefPath(fs, gitdir, ref))) {
+    if (ref.startsWith('refs/heads/')) {
+      throw new AlreadyExistsError(
+        'branch',
+        ref.slice('refs/heads/'.length),
+        false
+      )
+    }
+    const noun = ref.startsWith('refs/tags/') ? 'tag' : 'ref'
+    throw new AlreadyExistsError(noun, ref, false)
   }
 }
 
@@ -162,9 +218,14 @@ export class GitRefManager {
       })
     }
     // Add all tags if the fetch tags argument is true.
+    const packedMap = await GitRefManager.packedRefs({ fs, gitdir })
     for (const serverRef of tagRefsToWrite) {
       // Git's behavior is to only fetch tags that do not conflict with tags already present.
-      if (!(await GitRefManager.exists({ fs, gitdir, ref: serverRef }))) {
+      // A tag `release` also conflicts with a local tag `release/1.0`.
+      if (
+        !(await GitRefManager.exists({ fs, gitdir, ref: serverRef })) &&
+        !(await hasNestedRefs({ fs, gitdir, ref: serverRef, packedMap }))
+      ) {
         // Always use the object id of the tag itself, and not the peeled object id.
         const oid = refs.get(serverRef)
         actualRefsToWrite.set(serverRef, oid)
@@ -215,6 +276,7 @@ export class GitRefManager {
     // are .git/refs/remotes/origin/refs/remotes/remote_mirror_3059
     // and .git/refs/remotes/origin/refs/merge-requests
     for (const [key, value] of actualRefsToWrite) {
+      await clearRefPath(fs, gitdir, key)
       await acquireLock(key, async () =>
         fs.write(join(gitdir, key), `${value.trim()}\n`, 'utf8')
       )
@@ -239,10 +301,10 @@ export class GitRefManager {
     if (!value.match(/[0-9a-f]{40}/)) {
       throw new InvalidOidError(value)
     }
-    await acquireLock(ref, async () => {
-      await removeEmptyDirectory(fs, join(gitdir, ref))
-      await fs.write(join(gitdir, ref), `${value.trim()}\n`, 'utf8')
-    })
+    await prepareRefPath({ fs, gitdir, ref })
+    await acquireLock(ref, async () =>
+      fs.write(join(gitdir, ref), `${value.trim()}\n`, 'utf8')
+    )
   }
 
   /**
@@ -257,10 +319,10 @@ export class GitRefManager {
    */
   static async writeSymbolicRef({ fs, gitdir, ref, value }) {
     assertWritableRef(ref)
-    await acquireLock(ref, async () => {
-      await removeEmptyDirectory(fs, join(gitdir, ref))
-      await fs.write(join(gitdir, ref), 'ref: ' + `${value.trim()}\n`, 'utf8')
-    })
+    await prepareRefPath({ fs, gitdir, ref })
+    await acquireLock(ref, async () =>
+      fs.write(join(gitdir, ref), 'ref: ' + `${value.trim()}\n`, 'utf8')
+    )
   }
 
   /**
