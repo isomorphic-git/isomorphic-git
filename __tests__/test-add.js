@@ -7,7 +7,14 @@ import {
   walk,
   STAGE,
   status,
+  statusMatrix,
   getConfig,
+  setConfig,
+  writeBlob,
+  writeTree,
+  writeCommit,
+  writeRef,
+  resetIndex,
 } from 'isomorphic-git'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
@@ -22,6 +29,20 @@ const writeGitIgnore = async (fs, dir) =>
 // NOTE: we cannot actually commit a real symlink in fixtures because it relies on core.symlinks being enabled
 const writeSymlink = async (fs, dir) =>
   fs._symlink('c/e.txt', dir + '/e-link.txt')
+
+// The content of the blob the index holds for a file, as hex
+async function stagedHex({ fs, dir, gitdir, filepath }) {
+  const [oid] = await walk({
+    fs,
+    dir,
+    gitdir,
+    trees: [STAGE()],
+    map: async (path, [stage]) =>
+      path === filepath && stage ? stage.oid() : undefined,
+  })
+  const { blob } = await readBlob({ fs, dir, gitdir, oid })
+  return Buffer.from(blob).toString('hex')
+}
 
 describe('add', () => {
   it('file', async () => {
@@ -324,5 +345,156 @@ describe('add', () => {
     expect(await status({ fs, dir, gitdir, filepath: 'README.md' })).toEqual(
       'added'
     )
+  })
+  it('status with core.autocrlf=true reports a BOM file committed by git as unmodified', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-add-autocrlf')
+    // The blob `git add` stores for a BOM file with CRLF line endings
+    const oid = await writeBlob({
+      fs,
+      dir,
+      gitdir,
+      blob: Buffer.from('efbbbf68656c6c6f0a', 'hex'),
+    })
+    const tree = await writeTree({
+      fs,
+      dir,
+      gitdir,
+      tree: [{ mode: '100644', path: 'bom.txt', oid, type: 'blob' }],
+    })
+    const author = {
+      name: 'Mr. Test',
+      email: 'mrtest@example.com',
+      timestamp: 1262356920,
+      timezoneOffset: 0,
+    }
+    const commit = await writeCommit({
+      fs,
+      dir,
+      gitdir,
+      commit: {
+        message: 'add bom.txt',
+        tree,
+        parent: [],
+        author,
+        committer: author,
+      },
+    })
+    await writeRef({ fs, dir, gitdir, ref: 'HEAD', value: commit, force: true })
+    await fs.write(`${dir}/bom.txt`, Buffer.from('efbbbf68656c6c6f0d0a', 'hex'))
+    await resetIndex({ fs, dir, gitdir, filepath: 'bom.txt' })
+    // Rewrite the same bytes so the index stats no longer match and status
+    // has to hash the worktree file
+    await new Promise(resolve => setTimeout(resolve, 1100))
+    await fs.write(`${dir}/bom.txt`, Buffer.from('efbbbf68656c6c6f0d0a', 'hex'))
+    expect(await status({ fs, dir, gitdir, filepath: 'bom.txt' })).toEqual(
+      'unmodified'
+    )
+  })
+  it('git add with core.autocrlf=true converts line endings like canonical git', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-add-autocrlf')
+    // Expected blobs are what `git add` stores with core.autocrlf=true
+    const cases = {
+      'crlf.txt': ['610d0a620d0a', '610a620a'],
+      'mixed.txt': ['610a620d0a630a', '610a620a630a'],
+      'bom.txt': ['efbbbf68656c6c6f0d0a', 'efbbbf68656c6c6f0a'],
+      'latin1.txt': ['636166e90d0a', '636166e90a'],
+      'nul.bin': ['6100620d0a', '6100620d0a'],
+      // binary only because of the non-printable byte ratio
+      'control.bin': ['61010d0a', '61010d0a'],
+      'lonecr.txt': ['610d620d0a', '610d620d0a'],
+    }
+    for (const [filepath, [content]] of Object.entries(cases)) {
+      await fs.write(`${dir}/${filepath}`, Buffer.from(content, 'hex'))
+      await add({ fs, dir, gitdir, filepath })
+    }
+    const staged = await walk({
+      fs,
+      dir,
+      gitdir,
+      trees: [STAGE()],
+      map: async (filepath, [stage]) =>
+        cases[filepath] && stage ? [filepath, await stage.oid()] : undefined,
+    })
+    expect(staged.length).toEqual(Object.keys(cases).length)
+    for (const [filepath, oid] of staged) {
+      const { blob } = await readBlob({ fs, dir, gitdir, oid })
+      expect([filepath, Buffer.from(blob).toString('hex')]).toEqual([
+        filepath,
+        cases[filepath][1],
+      ])
+      expect(await status({ fs, dir, gitdir, filepath })).toEqual('added')
+    }
+  })
+  it('git add with core.autocrlf=true keeps CRLF when the blob in the index has CRLF', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-add-autocrlf')
+    const filepath = 'latin1.txt'
+    await setConfig({ fs, dir, gitdir, path: 'core.autocrlf', value: false })
+    await fs.write(`${dir}/${filepath}`, Buffer.from('636166e90d0a', 'hex'))
+    await add({ fs, dir, gitdir, filepath })
+    await setConfig({ fs, dir, gitdir, path: 'core.autocrlf', value: true })
+    await fs.write(
+      `${dir}/${filepath}`,
+      Buffer.from('636166e90d0a6d6f72650d0a', 'hex')
+    )
+    await add({ fs, dir, gitdir, filepath })
+    // The blob `git add` stores: the CRLF already in the index is kept
+    expect(await stagedHex({ fs, dir, gitdir, filepath })).toEqual(
+      '636166e90d0a6d6f72650d0a'
+    )
+  })
+  it('git add converts line endings for every true spelling of core.autocrlf and for input', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-add-autocrlf')
+    const values = {
+      TRUE: true,
+      1: true,
+      on: true,
+      Yes: true,
+      input: true,
+      false: false,
+      0: false,
+      off: false,
+    }
+    for (const [value, converts] of Object.entries(values)) {
+      await setConfig({ fs, dir, gitdir, path: 'core.autocrlf', value })
+      const filepath = `autocrlf-${value}.txt`
+      await fs.write(`${dir}/${filepath}`, Buffer.from('610d0a620d0a', 'hex'))
+      await add({ fs, dir, gitdir, filepath })
+      expect([value, await stagedHex({ fs, dir, gitdir, filepath })]).toEqual([
+        value,
+        converts ? '610a620a' : '610d0a620d0a',
+      ])
+    }
+  })
+
+  it('a failed index write leaves nothing staged when the cache is shared', async () => {
+    // Setup
+    const { fs, dir } = await makeFixture('test-add')
+    const cache = {}
+    await init({ fs, dir })
+    await add({ fs, dir, filepath: 'b.txt', cache })
+    const failure = new Error('ENOSPC: no space left on device')
+    let failing = true
+    const write = fs.write.bind(fs)
+    fs.write = async (filepath, ...args) => {
+      if (failing && filepath.replace(/\\/g, '/').endsWith('/index')) {
+        throw failure
+      }
+      return write(filepath, ...args)
+    }
+    // Test
+    await expect(add({ fs, dir, filepath: 'a.txt', cache })).rejects.toBe(
+      failure
+    )
+    // a.txt never reached the index on disk, so it is not staged. Reading the
+    // status writes nothing, so it works while the index cannot be written.
+    const untracked = [['a.txt', 0, 2, 0]]
+    expect(
+      await statusMatrix({ fs, dir, filepaths: ['a.txt'], cache })
+    ).toEqual(untracked)
+    failing = false
+    expect(
+      await statusMatrix({ fs, dir, filepaths: ['a.txt'], cache })
+    ).toEqual(untracked)
+    expect(await listFiles({ fs, dir })).toEqual(['b.txt'])
   })
 })

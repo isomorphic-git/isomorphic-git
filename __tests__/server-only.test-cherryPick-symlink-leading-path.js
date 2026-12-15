@@ -136,4 +136,70 @@ describe('cherryPick symlinked leading path', () => {
       fsp.readFile(join(sink, 'marker'), 'utf8')
     ).rejects.toBeDefined()
   })
+  // The picked commit deletes files under `dir/`, but on disk `dir` has been
+  // replaced by a symlink to a directory outside the working tree. The removal
+  // must not follow it.
+  async function setupDeletion(name, picked) {
+    const { fs, dir, gitdir } = await makeFixture(name)
+    const author = {
+      name: 't',
+      email: 't@t',
+      timestamp: 1000,
+      timezoneOffset: 0,
+    }
+    const sink = `${dir}-sink`
+    await fsp.mkdir(join(sink, 'sub'), { recursive: true })
+    await fsp.writeFile(join(sink, 'x.txt'), 'outside\n')
+
+    await git.init({ fs, dir, gitdir, defaultBranch: 'master' })
+    await fsp.mkdir(join(dir, 'dir', 'sub'), { recursive: true })
+    await fsp.writeFile(join(dir, 'dir', 'x.txt'), 'tracked\n')
+    await fsp.writeFile(join(dir, 'dir', 'keep.txt'), 'keep\n')
+    await fsp.writeFile(join(dir, 'dir', 'sub', 'y.txt'), 'tracked\n')
+    await git.add({ fs, dir, gitdir, filepath: '.' })
+    const base = await git.commit({ fs, dir, gitdir, message: 'base', author })
+
+    for (const filepath of picked) {
+      await git.remove({ fs, dir, gitdir, filepath })
+    }
+    const pick = await git.commit({ fs, dir, gitdir, message: 'pick', author })
+    await git.writeRef({
+      fs,
+      dir,
+      gitdir,
+      ref: 'refs/heads/master',
+      value: base,
+      force: true,
+    })
+    await git.checkout({ fs, dir, gitdir, ref: 'master', force: true })
+
+    await fsp.rm(join(dir, 'dir'), { recursive: true })
+    await fsp.symlink(sink, join(dir, 'dir'))
+
+    let error
+    try {
+      await git.cherryPick({ fs, dir, gitdir, oid: pick, committer: author })
+    } catch (e) {
+      error = e
+    }
+    return { sink, error }
+  }
+
+  it('does not remove a file through a directory symlink', async () => {
+    const { sink, error } = await setupDeletion(
+      'test-cherryPick-symlink-leading-path-rm',
+      ['dir/x.txt']
+    )
+    expect(error && error.code).toBe('UnsafeFilepathError')
+    expect(await fsp.readFile(join(sink, 'x.txt'), 'utf8')).toBe('outside\n')
+  })
+
+  it('does not remove a directory through a directory symlink', async () => {
+    const { sink, error } = await setupDeletion(
+      'test-cherryPick-symlink-leading-path-rmdir',
+      ['dir/sub/y.txt']
+    )
+    expect(error && error.code).toBe('UnsafeFilepathError')
+    expect((await fsp.stat(join(sink, 'sub'))).isDirectory()).toBe(true)
+  })
 })
