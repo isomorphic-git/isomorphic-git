@@ -1,8 +1,9 @@
 import { GitObject } from '../models/GitObject.js'
-import { findPackWithObject, listIdxNames } from '../storage/hasObjectPacked.js'
 import { _readObject } from '../storage/readObject.js'
+import { readPackIndex } from '../storage/readPackIndex.js'
 import { writeObjectLoose } from '../storage/writeObjectLoose.js'
 import { deflate } from '../utils/deflate.js'
+import { join } from '../utils/join.js'
 import { shasum } from '../utils/shasum.js'
 
 const PackListCache = Symbol('PackListCache')
@@ -12,7 +13,7 @@ const PackListCache = Symbol('PackListCache')
  *
  * @param {object} args
  * @param {any} args.fs
- * @param {any} [args.cache] - When given, skip the write if a pack file in `gitdir` already holds the object. Without it, the object is always written loose.
+ * @param {any} [args.cache] - When given, skip the write if a pack file in `gitdir` already holds the object and `fs` has `utimes`. Otherwise the object is always written loose.
  * @param {string} args.gitdir
  * @param {string} [args.type]
  * @param {Buffer|Uint8Array} args.object
@@ -50,32 +51,60 @@ export async function _writeObject({
 // costs only a redundant loose write. Read paths must not use this list.
 // Any doubt means "not packed": a redundant loose write is always safe.
 async function isPacked({ fs, cache, gitdir, oid }) {
+  if (!fs._utimes) return false
   if (!cache[PackListCache]) cache[PackListCache] = new Map()
   const lists = cache[PackListCache]
-  let idxNames = lists.get(gitdir)
-  if (!idxNames) {
-    idxNames = listIdxNames({ fs, gitdir })
-    lists.set(gitdir, idxNames)
+  let packs = lists.get(gitdir)
+  if (!packs) {
+    packs = loadRenewablePacks({ fs, cache, gitdir })
+    lists.set(gitdir, packs)
   }
   try {
-    // Same resolver as the read path, because the first load of an index is shared.
-    const getExternalRefDelta = oid => _readObject({ fs, cache, gitdir, oid })
-    const idx = await findPackWithObject({
-      fs,
-      cache,
-      gitdir,
-      oid,
-      getExternalRefDelta,
-      idxNames,
-    })
-    if (idx === null) return false
-    // The cached index outlives its pack if an external `git gc` deletes it.
-    const pack = `${gitdir}/objects/pack/${idx.replace(/idx$/, 'pack')}`
-    if (await fs.exists(pack)) return true
+    const pack = (await packs).find(p => p.offsets.has(oid))
+    if (!pack) return false
+    const now = Date.now()
+    if (now - pack.renewed < 1000) {
+      if (await fs.exists(pack.filename)) return true
+    } else {
+      // Like git, renew the pack's mtime: `git gc` deletes the objects of an
+      // old pack that nothing refers to yet. A loose copy would have kept it.
+      await fs._utimes(pack.filename, new Date(now), new Date(now))
+      pack.renewed = now
+      return true
+    }
   } catch (err) {
-    // A missing, unreadable or unsupported .idx: write the object loose.
+    // An external `git gc` can delete a pack that the list still has.
   }
-  // The list is stale or broken: list the folder again next time.
-  if (lists.get(gitdir) === idxNames) lists.delete(gitdir)
+  if (lists.get(gitdir) === packs) lists.delete(gitdir)
   return false
+}
+
+async function loadRenewablePacks({ fs, cache, gitdir }) {
+  const names = (await fs.readdir(join(gitdir, 'objects/pack'))) || []
+  // A cruft pack keeps the age of each object in its `.mtimes` file, not in
+  // the pack's mtime. Like git, never skip a write for one.
+  const cruft = new Set(
+    names.filter(x => x.endsWith('.mtimes')).map(x => x.slice(0, -7))
+  )
+  // Same resolver as the read path, because the first load of an index is shared.
+  const getExternalRefDelta = oid => _readObject({ fs, cache, gitdir, oid })
+  const packs = []
+  for (const name of names) {
+    const base = name.slice(0, -4)
+    if (!name.endsWith('.idx') || cruft.has(base)) continue
+    try {
+      const { error, offsets } = await readPackIndex({
+        fs,
+        cache,
+        filename: `${gitdir}/objects/pack/${name}`,
+        getExternalRefDelta,
+      })
+      if (error) continue
+      const filename = `${gitdir}/objects/pack/${base}.pack`
+      packs.push({ offsets, filename, renewed: undefined })
+    } catch (err) {
+      // A missing, unreadable or unsupported .idx.
+    }
+  }
+  return packs
 }

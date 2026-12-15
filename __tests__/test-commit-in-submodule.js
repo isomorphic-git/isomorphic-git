@@ -689,12 +689,21 @@ describe('commit', () => {
     expect(sha).toBe('710a3e9a0017dcf20e3968413d7f0ed604147348')
     // Only src/lib, src, the root tree, the commit and the blob are new.
     // The unchanged trees (docs, src/lib/deep) stay packed only.
-    expect(await listLooseObjects(fs, gitdirsmfullpath)).toEqual([
+    const loose = [
       '51a44d47cdcd28c002de96b6c64f7c1ee7fe9eea',
       '710a3e9a0017dcf20e3968413d7f0ed604147348',
       'dc5f935a8e7a088b93a6e8f1a59e18b7dee2a634',
       'e6bfff5c1d0f0ecd501552b43a1e13d8008abc31',
       'ebce015c7c022085ef50914c70c41b8ca2586bb4',
-    ])
+    ]
+    // A file system with no `utimes` cannot renew the pack's mtime, so it
+    // writes the unchanged trees too.
+    if (!fs._utimes) {
+      loose.push(
+        'abc366656a510a2a2f9f848d218d7dc5a7ee5ef7',
+        'cf67e9ef3a0fc6d858423fc177f2fbbe985a6f17'
+      )
+    }
+    expect(await listLooseObjects(fs, gitdirsmfullpath)).toEqual(loose.sort())
   })
 })

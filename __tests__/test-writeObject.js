@@ -376,7 +376,31 @@ describe('_writeObject with pack files', () => {
     const { fs, gitdir } = await makeFixture('test-commit-packed')
     const oid = await writeBlob(fs, gitdir, PACKED_BLOB.content, { cache: {} })
     expect(oid).toBe(PACKED_BLOB.oid)
-    expect(await listLooseObjects(fs, gitdir)).toEqual([])
+    // A file system with no `utimes` cannot renew the pack's mtime, so it
+    // writes the copy.
+    expect(await listLooseObjects(fs, gitdir)).toEqual(
+      fs._utimes ? [] : [PACKED_BLOB.oid]
+    )
+  })
+
+  it('writes a loose copy of a packed object when the file system has no utimes', async () => {
+    const { fs, gitdir } = await makeFixture('test-commit-packed')
+    const noUtimes = Object.create(fs, { _utimes: { value: undefined } })
+    const oid = await writeBlob(noUtimes, gitdir, PACKED_BLOB.content, {
+      cache: {},
+    })
+    expect(oid).toBe(PACKED_BLOB.oid)
+    expect(await listLooseObjects(fs, gitdir)).toEqual([PACKED_BLOB.oid])
+  })
+
+  it('writes a loose copy of an object that a cruft pack holds', async () => {
+    const { fs, gitdir } = await makeFixture('test-commit-packed')
+    // git keeps the age of each object of a cruft pack in a `.mtimes` file,
+    // so a new pack mtime does not keep the object from `git gc`.
+    await fs.write(`${gitdir}/objects/pack/${PACK}.mtimes`, '')
+    const oid = await writeBlob(fs, gitdir, PACKED_BLOB.content, { cache: {} })
+    expect(oid).toBe(PACKED_BLOB.oid)
+    expect(await listLooseObjects(fs, gitdir)).toEqual([PACKED_BLOB.oid])
   })
 
   it('writes a loose object that no pack holds', async () => {
