@@ -30,7 +30,10 @@ import http from 'isomorphic-git/http'
 /* eslint-env node, browser, jasmine */
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
-import { useBrowserStats } from './__helpers__/browserStats.js'
+import {
+  useBrowserStats,
+  writeNativeIndex,
+} from './__helpers__/browserStats.js'
 
 // this is so it works with either Node local tests or Browser WAN tests
 const localhost =
@@ -1799,6 +1802,11 @@ describe('checkout', () => {
         { mtimeMs: 1100.25, ctimeMs: 1100.25 },
         { mtimeMs: 1100, ctimeMs: 1100 },
       ],
+      // A ctime of 0, and the sub-millisecond part of the mtime goes away
+      [
+        { mtimeMs: 1100.25, ctimeMs: 0 },
+        { mtimeMs: 1100, ctimeMs: 0 },
+      ],
       // Staged with stats like Git for Windows records, edited 1 ms later
       [
         { mtimeMs: 1100.25, ctimeMs: 1050.5 },
@@ -1843,6 +1851,56 @@ describe('checkout', () => {
         checkout({ fs, dir, gitdir, ref: 'other' })
       ).rejects.toBeInstanceOf(Errors.CheckoutConflictError)
       expect(await fs.read(`${dir}/a.txt`, 'utf8')).toBe('local')
+    }
+  })
+
+  it('keeps a same-millisecond edit of a file native git staged on a file system without inode, owner or group', async () => {
+    for (const windows of [false, true]) {
+      // Setup
+      const { fs, dir, gitdir } = await makeFixture('test-init')
+      await init({ fs, dir, gitdir, defaultBranch: 'main' })
+      const author = {
+        name: 'Test',
+        email: 'test@example.com',
+        timestamp: 1700000000,
+        timezoneOffset: 0,
+      }
+      const filepaths = ['a.txt', 'b.txt']
+      for (const filepath of filepaths) {
+        await fs.write(`${dir}/${filepath}`, 'base!')
+      }
+      await add({ fs, dir, gitdir, filepath: filepaths })
+      await commit({ fs, dir, gitdir, message: 'base', author })
+      // 'other' changes a.txt and deletes b.txt
+      await branch({ fs, dir, gitdir, ref: 'other', checkout: true })
+      await fs.write(`${dir}/a.txt`, 'other')
+      await add({ fs, dir, gitdir, filepath: 'a.txt' })
+      await remove({ fs, dir, gitdir, filepath: 'b.txt' })
+      await fs.rm(`${dir}/b.txt`)
+      await commit({ fs, dir, gitdir, message: 'other', author })
+      await checkout({ fs, dir, gitdir, ref: 'main' })
+      // Native git stages 'start'
+      /** @type {Object<string, {mtimeMs: number, ctimeMs: number}>} */
+      const times = {}
+      for (const filepath of filepaths) {
+        await fs.write(`${dir}/${filepath}`, 'start')
+        const ms = Math.floor((await fs.lstat(`${dir}/${filepath}`)).mtimeMs)
+        times[`${dir}/${filepath}`] = { mtimeMs: ms, ctimeMs: ms }
+      }
+      await add({ fs, dir, gitdir, filepath: filepaths })
+      await writeNativeIndex(fs, dir, gitdir, windows)
+      // A same-size edit within the same millisecond
+      for (const filepath of filepaths) {
+        await fs.write(`${dir}/${filepath}`, 'local')
+      }
+      useBrowserStats(fs, times)
+      // Test
+      await expect(
+        checkout({ fs, dir, gitdir, ref: 'other' })
+      ).rejects.toBeInstanceOf(Errors.CheckoutConflictError)
+      for (const filepath of filepaths) {
+        expect(await fs.read(`${dir}/${filepath}`, 'utf8')).toBe('local')
+      }
     }
   })
 })

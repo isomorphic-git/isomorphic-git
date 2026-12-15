@@ -119,7 +119,7 @@ export async function status({
 
     const getWorkdirOid = async () => {
       // With no mode from the file system there is none to compare.
-      if (I && !compareStats(indexEntry, stats, stats.mode > 0)) {
+      if (I && !compareStats(indexEntry, stats, stats.mode > 0, true, true)) {
         return indexEntry.oid
       } else {
         // Read through the same core.autocrlf normalisation GitWalkerFs uses,
