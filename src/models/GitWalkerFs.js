@@ -32,6 +32,7 @@ export class GitWalkerFs {
     this.indexPromise = null
     this.hashing = 0
     this.hashWaiters = []
+    this.nextHashWaiter = 0
     const walker = this
     this.ConstructEntry = class WorkdirEntry {
       constructor(fullpath) {
@@ -294,10 +295,13 @@ export class GitWalkerFs {
     try {
       return await closure(index, false)
     } finally {
-      // Hand the slot to the next waiter, or free it
-      const next = this.hashWaiters.shift()
-      if (next) next()
-      else this.hashing--
+      // Hand the slot to the next waiter, or free it. `shift` is slow on a
+      // long list.
+      const next = this.hashWaiters[this.nextHashWaiter]
+      if (next) {
+        this.hashWaiters[this.nextHashWaiter++] = undefined
+        next()
+      } else this.hashing--
     }
   }
 
