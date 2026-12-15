@@ -95,6 +95,28 @@ describe('utils/compareStats', () => {
       )
     })
 
+    it('ignores a ctime of 0', () => {
+      expect(compareStats(nativeEntry, { ...browserStats, ctimeMs: 0 })).toBe(
+        false
+      )
+    })
+
+    it('compares a ctime the file system reports', () => {
+      const ownStats = { ...browserStats, ctimeMs: 1200 }
+      const entry = normalizeStats(ownStats)
+      expect(compareStats(entry, ownStats)).toBe(false)
+      expect(compareStats(entry, { ...ownStats, ctimeMs: 1201 })).toBe(true)
+    })
+
+    it('compares a sub-millisecond mtime the file system reports', () => {
+      const ownStats = { ...browserStats, mtimeMs: 1100.25, ctimeMs: 1100.25 }
+      const entry = normalizeStats(ownStats)
+      expect(compareStats(entry, ownStats)).toBe(false)
+      expect(
+        compareStats(entry, { ...ownStats, mtimeMs: 1100.5, ctimeMs: 1100.5 })
+      ).toBe(true)
+    })
+
     it('compares every field when the file system reports an inode', () => {
       // `stats` reports an inode but no owner or group, as Node.js on Windows
       expect(compareStats(entry, { ...stats, ino: 2 })).toBe(true)

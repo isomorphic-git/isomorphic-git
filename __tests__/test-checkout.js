@@ -12,6 +12,7 @@ import {
   fetch as gitFetch,
   remove,
   setConfig,
+  status,
   statusMatrix,
   hashBlob,
   updateIndex,
@@ -29,6 +30,7 @@ import http from 'isomorphic-git/http'
 /* eslint-env node, browser, jasmine */
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
+import { useBrowserStats } from './__helpers__/browserStats.js'
 
 // this is so it works with either Node local tests or Browser WAN tests
 const localhost =
@@ -1772,5 +1774,60 @@ describe('checkout', () => {
       force: true,
     })
     expect(await fs.read(`${dir}/d/file`, 'utf8')).toBe('hello')
+  })
+
+  it('keeps a local edit that only the ctime or sub-millisecond mtime shows on a file system without inode, owner or group', async () => {
+    // The times when the file is staged, then after the edit
+    const cases = [
+      // The ctime advances, the mtime stays in the same millisecond
+      [
+        { mtimeMs: 1100, ctimeMs: 1200 },
+        { mtimeMs: 1100, ctimeMs: 1201 },
+      ],
+      // Only the sub-millisecond part of the timestamps changes
+      [
+        { mtimeMs: 1100.25, ctimeMs: 1100.25 },
+        { mtimeMs: 1100.5, ctimeMs: 1100.5 },
+      ],
+    ]
+    for (const [staged, edited] of cases) {
+      // Setup
+      const { fs, dir, gitdir } = await makeFixture('test-init')
+      await init({ fs, dir, gitdir, defaultBranch: 'main' })
+      const author = {
+        name: 'Test',
+        email: 'test@example.com',
+        timestamp: 1700000000,
+        timezoneOffset: 0,
+      }
+      for (const [ref, content] of [
+        ['main', 'start'],
+        ['other', 'other'],
+      ]) {
+        if (ref !== 'main')
+          await branch({ fs, dir, gitdir, ref, checkout: true })
+        await fs.write(`${dir}/a.txt`, content)
+        await add({ fs, dir, gitdir, filepath: 'a.txt' })
+        await commit({ fs, dir, gitdir, message: content, author })
+      }
+      await checkout({ fs, dir, gitdir, ref: 'main' })
+      const times = { [`${dir}/a.txt`]: staged }
+      useBrowserStats(fs, times)
+      await add({ fs, dir, gitdir, filepath: 'a.txt' })
+      // Same size, same whole-millisecond mtime
+      await fs.write(`${dir}/a.txt`, 'local')
+      times[`${dir}/a.txt`] = edited
+      // Test
+      expect(await status({ fs, dir, gitdir, filepath: 'a.txt' })).toBe(
+        '*modified'
+      )
+      expect(await statusMatrix({ fs, dir, gitdir, refresh: false })).toEqual([
+        ['a.txt', 1, 2, 1],
+      ])
+      await expect(
+        checkout({ fs, dir, gitdir, ref: 'other' })
+      ).rejects.toBeInstanceOf(Errors.CheckoutConflictError)
+      expect(await fs.read(`${dir}/a.txt`, 'utf8')).toBe('local')
+    }
   })
 })

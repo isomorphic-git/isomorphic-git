@@ -8,22 +8,27 @@ export function compareStats(entry, stats, filemode = true, trustino = true) {
   const e = normalizeStats(entry)
   const s = normalizeStats(stats)
   // Browser file systems (the File System Access API, for example) cannot see
-  // the inode, owner or group, so they report all three as 0. They also report
-  // the mtime as the ctime, and the mtime in whole milliseconds. For them,
-  // compare only what they see, or every file native git staged looks changed.
+  // the inode, owner or group, so they report all three as 0. Most also
+  // report no ctime (0 or the mtime) and the mtime in whole milliseconds. For
+  // them, compare only what they see, or every file native git staged looks
+  // changed. A ctime or sub-millisecond mtime they do report is compared.
   const blind = s.ino === 0 && s.uid === 0 && s.gid === 0
-  const precision = blind ? 1000000 : 1
+  const noCtime =
+    blind &&
+    ((s.ctimeSeconds === 0 && s.ctimeNanoseconds === 0) ||
+      (s.ctimeSeconds === s.mtimeSeconds &&
+        s.ctimeNanoseconds === s.mtimeNanoseconds))
+  const precision = blind && s.mtimeNanoseconds % 1000000 === 0 ? 1000000 : 1
   const staleness =
     (filemode && e.mode !== s.mode) ||
     e.mtimeSeconds !== s.mtimeSeconds ||
     Math.floor(e.mtimeNanoseconds / precision) !==
       Math.floor(s.mtimeNanoseconds / precision) ||
-    (!blind &&
+    (!noCtime &&
       (e.ctimeSeconds !== s.ctimeSeconds ||
-        e.ctimeNanoseconds !== s.ctimeNanoseconds ||
-        e.uid !== s.uid ||
-        e.gid !== s.gid ||
-        (trustino && e.ino !== s.ino))) ||
+        e.ctimeNanoseconds !== s.ctimeNanoseconds)) ||
+    (!blind &&
+      (e.uid !== s.uid || e.gid !== s.gid || (trustino && e.ino !== s.ino))) ||
     e.size !== s.size
   return staleness
 }
