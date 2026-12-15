@@ -1,6 +1,7 @@
 /* eslint-env node, browser, jasmine */
 import {
   Errors,
+  branch,
   deleteBranch,
   currentBranch,
   listBranches,
@@ -43,6 +44,22 @@ describe('deleteBranch', () => {
     }
     expect(error).not.toBeNull()
     expect(error instanceof Errors.NotFoundError).toBe(true)
+  })
+
+  it('refuse to delete a directory of branches (#2572)', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixtureAsSubmodule('test-deleteBranch')
+    await branch({ fs, gitdir, ref: 'p/q' })
+    let error = null
+    // Test
+    // refs/heads/p is a directory that holds p/q, not a branch.
+    try {
+      await deleteBranch({ fs, gitdir, ref: 'p' })
+    } catch (err) {
+      error = err
+    }
+    expect(error instanceof Errors.NotFoundError).toBe(true)
+    expect(await listBranches({ fs, gitdir })).toContain('p/q')
   })
 
   it('missing ref argument', async () => {
