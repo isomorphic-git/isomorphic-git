@@ -53,16 +53,22 @@ async function isIndexStale(fs, filepath, cache) {
 
   const currStats = await fs.lstat(filepath)
   if (currStats === null) return false
-  if (compareStats(savedStats, currStats)) return true
-  // compareStats only looks at whole seconds, but the index is often rewritten
-  // in the same second with the same size (an entry got a new oid). Both stats
-  // come from the same fs, so compare the full timestamps too.
-  const saved = normalizeStats(savedStats)
-  const curr = normalizeStats(currStats)
-  return (
-    saved.mtimeNanoseconds !== curr.mtimeNanoseconds ||
-    saved.ctimeNanoseconds !== curr.ctimeNanoseconds
-  )
+  return compareStats(savedStats, currStats)
+}
+
+// A file as new as the index may have changed without advancing its timestamp.
+function racyTimestampCheck(indexStat) {
+  let indexTimes
+  return entry => {
+    if (!indexStat) return false
+    if (!indexTimes) indexTimes = normalizeStats(indexStat)
+    const { mtimeSeconds, mtimeNanoseconds } = indexTimes
+    return (
+      entry.mtimeSeconds > mtimeSeconds ||
+      (entry.mtimeSeconds === mtimeSeconds &&
+        entry.mtimeNanoseconds >= mtimeNanoseconds)
+    )
+  }
 }
 
 export class GitIndexManager {
@@ -74,7 +80,7 @@ export class GitIndexManager {
    * @param {string} opts.gitdir - The path to the `.git` directory.
    * @param {object} opts.cache - A shared cache object for storing index data.
    * @param {boolean} [opts.allowUnmerged=true] - Whether to allow unmerged paths in the index.
-   * @param {function(GitIndex): any} closure - A function to execute with the Git index.
+   * @param {function(GitIndex, function(Stat): boolean): any} closure - Receives the index and a check for racily clean timestamps.
    * @returns {Promise<any>} The result of the closure function.
    * @throws {UnmergedPathsError} If unmerged paths exist and `allowUnmerged` is `false`.
    */
@@ -102,7 +108,10 @@ export class GitIndexManager {
         throw new UnmergedPathsError(unmergedPaths)
 
       try {
-        result = await closure(index)
+        result = await closure(
+          index,
+          racyTimestampCheck(theIndexCache.stats.get(filepath))
+        )
       } catch (err) {
         // A failed closure may already have mutated the in-memory index. Drop
         // it so the next acquire reloads the unchanged index from disk, rather

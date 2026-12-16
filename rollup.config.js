@@ -13,6 +13,10 @@ const external = [
 ]
 
 const nodeAliases = {
+  [path.resolve(__dirname, 'src/utils/withPreciseTimestamps.js')]: path.resolve(
+    __dirname,
+    'src/utils/withPreciseTimestamps.node.js'
+  ),
   [path.resolve(__dirname, 'src/utils/shasumRange.js')]: path.resolve(
     __dirname,
     'src/utils/shasumRange.node.js'

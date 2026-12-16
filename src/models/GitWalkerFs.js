@@ -34,6 +34,7 @@ export class GitWalkerFs {
         this._type = false
         this._mode = false
         this._modeUnknown = false
+        this._isSymbolicLink = false
         this._stat = false
         this._content = false
         this._oid = false
@@ -94,7 +95,8 @@ export class GitWalkerFs {
         )
       }
       let type = stat.isDirectory() ? 'tree' : 'blob'
-      if (type === 'blob' && !stat.isFile() && !stat.isSymbolicLink()) {
+      entry._isSymbolicLink = stat.isSymbolicLink()
+      if (type === 'blob' && !stat.isFile() && !entry._isSymbolicLink) {
         type = 'special'
       }
       entry._type = type
@@ -119,7 +121,8 @@ export class GitWalkerFs {
         entry._content = undefined
       } else {
         let content
-        if ((await entry.mode()) >> 12 === 0b1010) {
+        // A missing file mode can normalize to a regular file even for a link.
+        if (entry._isSymbolicLink) {
           content = await fs.readlink(`${dir}/${entry._fullpath}`)
         } else {
           const config = await this._getGitConfig(fs, gitdir)
@@ -151,14 +154,14 @@ export class GitWalkerFs {
       // See if we can use the SHA1 hash in the index.
       await GitIndexManager.acquire(
         { fs, gitdir, cache },
-        async function (index) {
+        async function (index, isRacyTimestamp) {
           const stage = index.entriesMap.get(entry._fullpath)
           const { stats, trustMode, changed } = await self._checkStats(
             entry,
             stage
           )
           const stale = entry._stage !== undefined && entry._stage !== stage
-          if (changed || stale) {
+          if (changed || stale || isRacyTimestamp(stage)) {
             // `content` cannot take the index lock while it is held here
             if (!stale) entry._stage = stage || null
             const content = await entry.content()
@@ -193,6 +196,7 @@ export class GitWalkerFs {
                     filepath: entry._fullpath,
                     stats: refreshedStats,
                     oid,
+                    assumeValid: stage.flags.assumeValid,
                   })
                 } else {
                   // Queue the refresh so `flush` can write all of them to the
@@ -232,7 +236,12 @@ export class GitWalkerFs {
       for (const { filepath, stage, stats, oid } of refreshQueue) {
         // Only refresh entries that are still the ones we looked at.
         if (index.entriesMap.get(filepath) !== stage) continue
-        index.insert({ filepath, stats, oid })
+        index.insert({
+          filepath,
+          stats,
+          oid,
+          assumeValid: stage.flags.assumeValid,
+        })
       }
     })
   }
@@ -244,7 +253,10 @@ export class GitWalkerFs {
     if (!this.indexPromise) {
       this.indexPromise = GitIndexManager.acquire(
         { fs, gitdir, cache },
-        index => index
+        (index, isRacyTimestamp) => ({
+          entriesMap: index.entriesMap,
+          isRacyTimestamp,
+        })
       )
     }
     return this.indexPromise
@@ -252,11 +264,12 @@ export class GitWalkerFs {
 
   // Check clean files against the snapshot. Returns false for any other file.
   async _cleanOid(entry) {
-    const stage = (await this._indexSnapshot()).entriesMap.get(entry._fullpath)
+    const { entriesMap, isRacyTimestamp } = await this._indexSnapshot()
+    const stage = entriesMap.get(entry._fullpath)
     if (!stage) return false
     if (entry._stage !== undefined && entry._stage !== stage) return false
     const { changed } = await this._checkStats(entry, stage)
-    if (changed) return false
+    if (changed || isRacyTimestamp(stage)) return false
     // So `content` uses the same index entry as this oid
     entry._stage = stage
     return stage.oid

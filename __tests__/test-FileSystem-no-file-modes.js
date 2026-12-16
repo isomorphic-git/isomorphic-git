@@ -1,6 +1,7 @@
 /* eslint-env node, browser, jasmine */
 import {
   STAGE,
+  WORKDIR,
   add,
   branch,
   checkout,
@@ -273,6 +274,39 @@ describe('a file system that reports no file modes', () => {
     })
   }
 
+  it.each([false, true])(
+    'walk preserves the assume-valid flag when the oid is requested after the walk: %s',
+    async afterWalk => {
+      const repo = await makeRepo()
+      const filepath = 'run.sh'
+      await withIndex(repo, index => {
+        index.entriesMap.get(filepath).flags.assumeValid = true
+        index._dirty = true
+      })
+      const { countingFs, counts } = countReadsAndIndexWrites(repo.fs, filepath)
+
+      const [entry] = await walk({
+        ...repo,
+        fs: countingFs,
+        trees: [WORKDIR()],
+        map: async (path, [workdir]) => {
+          if (path !== filepath || !workdir) return
+          if (!afterWalk) await workdir.oid()
+          return workdir
+        },
+      })
+      expect(counts.indexWrites).toBe(afterWalk ? 0 : 1)
+      await entry.oid()
+      expect(counts.indexWrites).toBe(1)
+      expect(
+        await withIndex(
+          repo,
+          index => index.entriesMap.get(filepath).flags.assumeValid
+        )
+      ).toBe(true)
+    }
+  )
+
   it('statusMatrix leaves a conflict unresolved', async () => {
     // Setup: the working file is the base of the conflict.
     const repo = await makeRepo()
@@ -284,6 +318,56 @@ describe('a file system that reports no file modes', () => {
     await statusMatrix(repo)
     const unmergedPaths = await withIndex(repo, index => index.unmergedPaths)
     expect(unmergedPaths).toEqual(['run.sh'])
+  })
+
+  it('status leaves the index unchanged when the worktree matches a conflict stage', async () => {
+    const repo = await makeRepo()
+    const filepath = 'run.sh'
+    await stageConflict(repo, filepath, {
+      1: 0o100755,
+      2: 0o100755,
+      3: 0o100755,
+    })
+    await repo.fs.write(`${repo.dir}/${filepath}`, 'side 1\n')
+    const indexPath = `${repo.gitdir}/index`
+    const before = await repo.fs.read(indexPath)
+
+    await status({ ...repo, filepath })
+
+    expect(await repo.fs.read(indexPath)).toEqual(before)
+  })
+
+  it('status refreshes an unchanged symbolic link without changing its mode or assume-valid flag', async () => {
+    const repo = await makeRepo()
+    const filepath = 'link'
+    const target = Buffer.from('run.sh')
+    try {
+      await repo.fs.writelink(`${repo.dir}/${filepath}`, target)
+    } catch (error) {
+      // Windows can deny symlink creation without Developer Mode.
+      if (error.code === 'EPERM' || error.code === 'ENOSYS') return
+      throw error
+    }
+    const oid = await writeBlob({ ...repo, blob: target })
+    await updateIndex({ ...repo, filepath, oid, mode: 0o120000, add: true })
+    await commit({ ...repo, author, message: 'symbolic link' })
+    await withIndex(repo, index => {
+      index.entriesMap.get(filepath).flags.assumeValid = true
+      index._dirty = true
+    })
+    const assumeValid = () =>
+      withIndex(repo, index => index.entriesMap.get(filepath).flags.assumeValid)
+    const { countingFs, counts } = countReadsAndIndexWrites(repo.fs, filepath)
+    const statusArgs = { ...repo, fs: countingFs, filepath }
+
+    expect(await status(statusArgs)).toBe('unmodified')
+    expect(await stagedMode(repo, filepath)).toBe(0o120000)
+    expect(await assumeValid()).toBe(true)
+    expect(await status(statusArgs)).toBe('unmodified')
+    expect(counts).toEqual({ reads: 0, indexWrites: 1 })
+
+    await updateIndex({ ...repo, filepath, oid, mode: 0o120000 })
+    expect(await assumeValid()).toBe(false)
   })
 
   it('status reads an unchanged executable file once', async () => {
