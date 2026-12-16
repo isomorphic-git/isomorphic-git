@@ -570,4 +570,50 @@ describe('fetch', () => {
       'c82587c97be8f9a10088590e06c9d0f767ed5c4a\n'
     )
   })
+
+  it('a fetch keeps .git/shallow changes another fetch made during its download', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    await fetch({ fs, http, dir, gitdir, url, depth: 1, singleBranch: true })
+    // Fetch A's reply is held back until fetch B is done.
+    let reached = () => {}
+    let release = () => {}
+    const atGate = new Promise(resolve => {
+      reached = () => resolve(undefined)
+    })
+    const gate = new Promise(resolve => {
+      release = () => resolve(undefined)
+    })
+    const gatedHttp = {
+      request() {
+        return http.request.apply(null, arguments).then(async response => {
+          if (
+            response.headers['content-type'] ===
+            'application/x-git-upload-pack-result'
+          ) {
+            reached()
+            await gate
+          }
+          return response
+        })
+      },
+    }
+    const a = fetch({
+      fs,
+      http: gatedHttp,
+      dir,
+      gitdir,
+      url,
+      ref: 'test',
+      singleBranch: true,
+    })
+    await atGate
+    // Fetch B deepens master while A is downloading.
+    await fetch({ fs, http, dir, gitdir, url, depth: 2, singleBranch: true })
+    release()
+    await a
+    expect(await fs.read(`${gitdir}/shallow`, 'utf8')).toEqual(
+      'c82587c97be8f9a10088590e06c9d0f767ed5c4a\n'
+    )
+  })
 })

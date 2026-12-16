@@ -239,7 +239,8 @@ export async function _fetch({
   if (raw.headers) {
     response.headers = raw.headers
   }
-  // Apply all the 'shallow' and 'unshallow' commands
+  // Work out the 'shallow' and 'unshallow' commands to apply
+  const added = new Set()
   for (const oid of response.shallows) {
     if (!oids.has(oid)) {
       // this is in a try/catch mostly because my old test fixtures are missing objects
@@ -255,15 +256,12 @@ export async function _fetch({
         const haveAllParents =
           hasParents.length === 0 || hasParents.every(has => has)
         if (!haveAllParents) {
-          oids.add(oid)
+          added.add(oid)
         }
       } catch (err) {
-        oids.add(oid)
+        added.add(oid)
       }
     }
-  }
-  for (const oid of response.unshallows) {
-    oids.delete(oid)
   }
   // Update local remote refs
   if (singleBranch) {
@@ -389,8 +387,14 @@ export async function _fetch({
     })
     await fs.write(fullpath.replace(/\.pack$/, '.idx'), await idx.toBuffer())
   }
-  // Like canonical git, write .git/shallow only once the new objects are
-  // stored, so a download that fails leaves it as it was.
-  await GitShallowManager.write({ fs, gitdir, oids })
+  // Like canonical git, update .git/shallow only once the new objects are
+  // stored, so a download that fails leaves it as it was. Apply only this
+  // fetch's changes to the file as it is now, so another fetch's are kept.
+  await GitShallowManager.update({
+    fs,
+    gitdir,
+    add: added,
+    remove: response.unshallows,
+  })
   return res
 }

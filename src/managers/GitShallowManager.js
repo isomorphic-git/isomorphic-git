@@ -52,4 +52,32 @@ export class GitShallowManager {
       })
     }
   }
+
+  /**
+   * Adds and removes object IDs (OIDs) in the `shallow` file, reading and
+   * writing it while holding its lock, so changes made meanwhile are kept.
+   *
+   * @param {Object} args
+   * @param {FSClient} args.fs - A file system implementation.
+   * @param {string} [args.gitdir] - [required] The [git directory](dir-vs-gitdir.md) path
+   * @param {Iterable<string>} args.add - Object IDs to add.
+   * @param {Iterable<string>} args.remove - Object IDs to remove.
+   * @returns {Promise<void>}
+   */
+  static async update({ fs, gitdir, add, remove }) {
+    const filepath = join(gitdir, 'shallow')
+    await acquireLock(filepath, async function () {
+      const text = await fs.read(filepath, { encoding: 'utf8' })
+      const oids = new Set(text && text.trim() ? text.trim().split('\n') : [])
+      for (const oid of add) oids.add(oid)
+      for (const oid of remove) oids.delete(oid)
+      if (oids.size > 0) {
+        await fs.write(filepath, [...oids].join('\n') + '\n', {
+          encoding: 'utf8',
+        })
+      } else {
+        await fs.rm(filepath)
+      }
+    })
+  }
 }
