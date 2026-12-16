@@ -707,6 +707,7 @@ async function analyze({
                 (workdirMode >> 12 === 0b1010) !== (commitMode >> 12 === 0b1010)
               const isFilemodeMismatch =
                 workdirMode !== undefined &&
+                !workdir._modeUnknown &&
                 (await getFilemode()) &&
                 workdirMode !== commitMode
               // Has file mode changed? (With force, also reset unstaged workdir mode/type edits.)

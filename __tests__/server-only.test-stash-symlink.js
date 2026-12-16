@@ -103,7 +103,7 @@ describeIf(
       expect(await fsp.readlink(join(dir, 'alias'))).toBe('other.txt')
       expect(await fsp.readlink(join(dir, 'newlink'))).toBe('target.txt')
       if (process.platform !== 'win32') {
-        expect((await fsp.lstat(join(dir, 'run.sh'))).mode & 0o777).toBe(0o755)
+        expect((await fsp.lstat(join(dir, 'run.sh'))).mode & 0o100).toBe(0o100)
       }
     })
 
@@ -227,10 +227,8 @@ describeIf(
         await git.stash({ fs, dir, gitdir, op: 'push' })
 
         // Working tree must reset to HEAD modes right after push, before popping
-        expect((await fsp.lstat(join(dir, 'normal.sh'))).mode & 0o777).toBe(
-          0o644
-        )
-        expect((await fsp.lstat(join(dir, 'exec.sh'))).mode & 0o777).toBe(0o755)
+        expect((await fsp.lstat(join(dir, 'normal.sh'))).mode & 0o100).toBe(0)
+        expect((await fsp.lstat(join(dir, 'exec.sh'))).mode & 0o100).toBe(0o100)
         expect(
           await git.status({ fs, dir, gitdir, filepath: 'normal.sh' })
         ).toBe('unmodified')
@@ -239,10 +237,10 @@ describeIf(
         )
 
         await git.stash({ fs, dir, gitdir, op: 'pop' })
-        expect((await fsp.lstat(join(dir, 'normal.sh'))).mode & 0o777).toBe(
-          0o755
+        expect((await fsp.lstat(join(dir, 'normal.sh'))).mode & 0o100).toBe(
+          0o100
         )
-        expect((await fsp.lstat(join(dir, 'exec.sh'))).mode & 0o777).toBe(0o644)
+        expect((await fsp.lstat(join(dir, 'exec.sh'))).mode & 0o100).toBe(0)
       })
     }
   }

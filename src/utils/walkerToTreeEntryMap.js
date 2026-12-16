@@ -118,11 +118,12 @@ export async function writeTreeChanges({
       const type = await stage.type()
       const stageMode = await stage.mode()
       const headMode = head ? await head.mode() : undefined
-      // With core.filemode=false (e.g. Windows), preserve tracked regular-file
-      // executable bits from the baseline tree instead of downgrading them to 100644.
+      // With core.filemode=false or an unknown workdir mode (e.g. mode 0),
+      // preserve tracked regular-file executable bits from the baseline tree
+      // instead of downgrading them to 100644.
       const mode =
         !isStage &&
-        !filemode &&
+        (!filemode || stage._modeUnknown) &&
         isRegularFile(headMode) &&
         isRegularFile(stageMode)
           ? headMode
