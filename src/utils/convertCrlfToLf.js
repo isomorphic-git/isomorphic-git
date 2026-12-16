@@ -65,20 +65,11 @@ export function hasCrlf(buffer) {
  */
 export function convertCrlfToLf(buffer, text = false) {
   if (buffer.indexOf(13) === -1) return buffer
-  let crlf = 0
-  if (text) {
-    for (let i = 0; i < buffer.length; i++) {
-      if (buffer[i] === 13 && buffer[i + 1] === 10) crlf++
-    }
-  } else {
-    crlf = countTextCrlf(buffer)
-  }
-  if (crlf === 0) return buffer
-
-  const result = new Uint8Array(buffer.length - crlf)
+  if (!text && countTextCrlf(buffer) === 0) return buffer
+  const result = new Uint8Array(buffer.length)
   let j = 0
   for (let i = 0; i < buffer.length; i++) {
     if (buffer[i] !== 13 || buffer[i + 1] !== 10) result[j++] = buffer[i]
   }
-  return result
+  return j === buffer.length ? buffer : result.subarray(0, j)
 }

@@ -123,10 +123,9 @@ export async function status({
       if (I && !compareStats(indexEntry, stats, stats.mode > 0)) {
         return indexEntry.oid
       } else {
-        // Read through the same line-ending normalisation GitWalkerFs uses
-        // (core.autocrlf and .gitattributes), so the working copy hashes to
-        // the blob that was stored. Without it a CRLF checkout of an LF blob
-        // reads as modified.
+        // Read through the same line-ending normalisation GitWalkerFs uses,
+        // so the working copy hashes to the blob that was stored. Without it a
+        // CRLF checkout of an LF blob reads as modified.
         const config = await GitConfigManager.get({ fs, gitdir: updatedGitdir })
         const autocrlf = await config.get('core.autocrlf')
         const object = await fs.read(join(dir, filepath), {

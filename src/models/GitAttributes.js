@@ -1,7 +1,5 @@
 import { join } from '../utils/join.js'
-import { wildmatch } from '../utils/wildmatch.js'
-
-const BLANK = /[ \t\r\n]/
+import { compileGlob, matchGlob } from '../utils/matchGlob.js'
 
 // An attribute name is made of `-`, `.`, `_`, letters and digits, does not
 // start with `-`, and `builtin_` is reserved
@@ -11,8 +9,8 @@ function isValidName(name) {
   )
 }
 
-// Read a pattern in double quotes like `unquote_c_style` in git's quote.c.
-// Returns the pattern and the rest of the line, or null if it is malformed.
+// Read a pattern in double quotes, with C-style escapes. Returns the pattern
+// and the rest of the line, or null if it is malformed.
 function unquote(line) {
   const escapes = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11 }
   const bytes = []
@@ -34,11 +32,8 @@ function unquote(line) {
   return null
 }
 
-// `*`, `?`, `[` and `\`
-const SPECIAL = [42, 63, 91, 92]
-
 /**
- * Parse an attributes file, like `parse_attr_line` in git's attr.c.
+ * Parse an attributes file, following gitattributes(5).
  *
  * @param {string} text
  * @param {boolean} macroOk - whether the file may define macros with `[attr]`
@@ -49,35 +44,26 @@ function parse(text, macroOk) {
   // Like git, skip a UTF-8 BOM
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1)
   for (const raw of text.split('\n')) {
-    const line = raw.replace(/^[ \t\r\n]+/, '')
-    if (line === '' || line.startsWith('#')) continue
-    // git ignores a line of 2048 bytes or more
-    if (Buffer.byteLength(raw) >= 2048) continue
-    let pattern
-    let rest
-    const unquoted = line.startsWith('"') ? unquote(line) : null
-    if (unquoted) {
-      ;[pattern, rest] = unquoted
-    } else {
-      const end = line.search(BLANK)
-      pattern = end === -1 ? line : line.slice(0, end)
-      rest = end === -1 ? '' : line.slice(end)
+    const line = raw.replace(/^[ \t\r]+/, '')
+    // git also ignores a line of 2048 bytes or more
+    if (line === '' || line[0] === '#' || Buffer.byteLength(raw) >= 2048) {
+      continue
     }
-    const attrs = []
-    let valid = true
-    for (const state of rest.split(/[ \t\r\n]+/).filter(Boolean)) {
-      const equals = state.indexOf('=')
-      let name = equals === -1 ? state : state.slice(0, equals)
-      let value = equals === -1 ? true : state.slice(equals + 1)
-      if (name.startsWith('-') || name.startsWith('!')) {
-        value = name[0] === '-' ? false : null
-        name = name.slice(1)
-      }
-      if (!isValidName(name)) valid = false
-      attrs.push([name, value])
-    }
+    const [pattern, rest] =
+      (line[0] === '"' && unquote(line)) ||
+      line.match(/^([^ \t\r]*)([\s\S]*)$/).slice(1)
+    // `name`, `-name`, `!name` (unspecified) and `name=value`
+    const attrs = rest
+      .split(/[ \t\r]+/)
+      .filter(Boolean)
+      .map(state => {
+        const [, sign, name, value = true] = state.match(
+          /^([-!]?)([^=]*)(?:=([\s\S]*))?$/
+        )
+        return [name, sign === '-' ? false : sign === '!' ? null : value]
+      })
     // git drops a line with an invalid attribute name
-    if (!valid) continue
+    if (!attrs.every(([name]) => isValidName(name))) continue
     if (pattern.startsWith('[attr]') && pattern.length > 6) {
       // Only the root .gitattributes and info/attributes can define macros
       const name = pattern.slice(6)
@@ -86,51 +72,40 @@ function parse(text, macroOk) {
     }
     // A negative pattern is ignored, and one ending in a slash only matches
     // folders, which have no line endings
-    if (pattern.startsWith('!') || pattern.endsWith('/')) continue
+    if (pattern[0] === '!' || pattern.endsWith('/')) continue
     // A pattern without a slash matches the file name at any depth; one with
     // a slash matches the path from the folder of the attributes file.
     const basename = !pattern.includes('/')
-    const bytes = Buffer.from(
-      pattern.startsWith('/') ? pattern.slice(1) : pattern
-    )
-    // Like `match_pathname` in git's dir.c, the part before the first
-    // wildcard is compared on its own
-    let prefix = bytes.findIndex(c => SPECIAL.includes(c))
+    const bytes = Buffer.from(pattern[0] === '/' ? pattern.slice(1) : pattern)
+    // Like git, a pattern with a slash compares the part before its first
+    // wildcard on its own, and matches the rest to the rest of the path
+    let prefix = basename
+      ? 0
+      : bytes.findIndex(c => '*?[\\'.includes(String.fromCharCode(c)))
     if (prefix === -1) prefix = bytes.length
-    rules.push({ basename, pattern: bytes, prefix, attrs })
+    const glob = compileGlob(bytes.subarray(prefix))
+    if (glob) {
+      rules.push({ basename, prefix: bytes.subarray(0, prefix), glob, attrs })
+    }
   }
   return { rules, macros }
 }
 
-function matches({ basename, pattern, prefix }, name, path, ignorecase) {
-  if (basename) return wildmatch(pattern, name, false, ignorecase)
-  if (prefix > path.length) return false
+function matches({ basename, prefix, glob }, name, path, ignorecase) {
+  if (basename) return matchGlob(glob, name, ignorecase)
+  if (prefix.length > path.length) return false
   const fold = c => (ignorecase && c >= 65 && c <= 90 ? c + 32 : c)
-  for (let i = 0; i < prefix; i++) {
-    if (fold(pattern[i]) !== fold(path[i])) return false
+  for (let i = 0; i < prefix.length; i++) {
+    if (fold(prefix[i]) !== fold(path[i])) return false
   }
-  return wildmatch(
-    pattern.subarray(prefix),
-    path.subarray(prefix),
-    true,
-    ignorecase
-  )
+  return matchGlob(glob, path.subarray(prefix.length), ignorecase)
 }
 
 // `binary` is the macro git defines itself: `[attr]binary -diff -merge -text`
 const builtin = {
   base: '',
   rules: [],
-  macros: [
-    [
-      'binary',
-      [
-        ['diff', false],
-        ['merge', false],
-        ['text', false],
-      ],
-    ],
-  ],
+  macros: [['binary', ['diff', 'merge', 'text'].map(name => [name, false])]],
 }
 
 /**
@@ -154,13 +129,11 @@ export class GitAttributes {
 
   _read(filepath, base, macroOk) {
     if (!this.files.has(filepath)) {
+      // Like git, treat a file it cannot read as empty
+      const text = this.fs.read(filepath, 'utf8').catch(() => null)
       this.files.set(
         filepath,
-        this.fs
-          .read(filepath, 'utf8')
-          // Like git, treat a file it cannot read as empty
-          .catch(() => null)
-          .then(text => ({ base, ...parse(text || '', macroOk) }))
+        text.then(text => ({ base, ...parse(text || '', macroOk) }))
       )
     }
     return this.files.get(filepath)
@@ -194,8 +167,8 @@ export class GitAttributes {
         if (!macros.has(name)) macros.set(name, attrs)
       }
     }
-    // Like `fill` in attr.c: go from the last matching line to the first, and
-    // keep the first value found for each attribute
+    // Go from the last matching line to the first and keep the first value
+    // found for each attribute, so later lines and deeper files win
     const values = new Map()
     const fill = attrs => {
       for (let i = attrs.length - 1; i >= 0; i--) {

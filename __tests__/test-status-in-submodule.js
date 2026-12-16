@@ -159,11 +159,17 @@ describe('status', () => {
 
   it('honours .gitattributes when hashing the working copy', async () => {
     // Setup
-    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
     await init({ fs, dir, gitdir })
     await fs.write(path.join(dir, '.gitattributes'), '* text=auto eol=lf\n')
     await fs.write(path.join(dir, 'sub', '.gitattributes'), '* -text\n')
-    for (const filepath of ['a.txt', 'sub/keep.txt']) {
+    await fs.write(
+      path.join(gitdirsmfullpath, 'info', 'attributes'),
+      'info.txt -text\n'
+    )
+    const files = ['a.txt', 'info.txt', 'sub/keep.txt']
+    for (const filepath of files) {
       await fs.write(path.join(dir, filepath), 'one\ntwo\n')
     }
     await add({ fs, dir, gitdir, filepath: '.' })
@@ -176,20 +182,22 @@ describe('status', () => {
     })
     // The blobs are stored with LF, core.autocrlf is unset, and the working
     // copies are rewritten with CRLF
-    for (const filepath of ['a.txt', 'sub/keep.txt']) {
+    for (const filepath of files) {
       await fs.write(path.join(dir, filepath), 'one\r\ntwo\r\n')
     }
     // Test
-    // Like `git diff`, only the file under `* -text` has changed
+    // Like `git diff`, only the files marked -text, in sub/.gitattributes and
+    // in info/attributes, have changed
     expect(await status({ fs, dir, gitdir, filepath: 'a.txt' })).toEqual(
       'unmodified'
     )
-    expect(await status({ fs, dir, gitdir, filepath: 'sub/keep.txt' })).toEqual(
-      '*modified'
-    )
+    for (const filepath of ['info.txt', 'sub/keep.txt']) {
+      expect(await status({ fs, dir, gitdir, filepath })).toEqual('*modified')
+    }
     expect(await statusMatrix({ fs, dir, gitdir })).toEqual([
       ['.gitattributes', 1, 1, 1],
       ['a.txt', 1, 1, 1],
+      ['info.txt', 1, 2, 1],
       ['sub/.gitattributes', 1, 1, 1],
       ['sub/keep.txt', 1, 2, 1],
     ])

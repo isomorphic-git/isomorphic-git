@@ -58,6 +58,101 @@ describe('GitAttributes', () => {
     expect(await get('q q.txt')).toEqual({ ...auto, quoted: true })
   })
 
+  it('matches patterns like git check-attr', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    await init({ fs, dir, gitdir })
+    // Pattern, path, and whether git matches them with core.ignorecase false
+    // and true. Recorded with `git check-attr` (git 2.48).
+    const cases = [
+      ['*.txt', 'a.txt', '11'],
+      ['*.txt', 'dir/a.txt', '11'],
+      ['*', 'a/b', '11'],
+      ['?', 'é', '00'],
+      ['??', 'é', '11'],
+      ['a?c', 'a/c', '00'],
+      ['f*o', 'foo', '11'],
+      ['f*o', 'f/o', '00'],
+      ['foo\\*', 'foo*', '11'],
+      ['foo\\*', 'foox', '00'],
+      ['foo\\', 'foo', '00'],
+      ['**/foo', 'foo', '11'],
+      ['**/foo', 'a/b/foo', '11'],
+      ['a/**/b', 'a/b', '11'],
+      ['a/**/b', 'a/x/y/b', '11'],
+      ['a/**', 'a', '00'],
+      ['a/**', 'a/b/c', '11'],
+      ['a/**/**/b', 'a/b', '11'],
+      ['***/foo', 'foo', '11'],
+      ['a**b', 'a/b', '00'],
+      ['a**b', 'axyb', '11'],
+      ['*/foo', 'a/b/foo', '00'],
+      ['a/*', 'a/b/c', '00'],
+      ['ab**/c', 'abx/y/c', '11'],
+      ['**\\/x', 'x', '00'],
+      ['**\\/x', 'a/x', '11'],
+      ['docs', 'docs/a.txt', '00'],
+      ['docs/a', 'DOCS/A', '01'],
+      ['[abc]', 'b', '11'],
+      ['[!abc]', 'b', '00'],
+      ['[^abc]', 'd', '11'],
+      ['[]]', ']', '11'],
+      ['[]-]', '-', '11'],
+      ['[a-]', '-', '11'],
+      ['[a-c]', 'B', '01'],
+      ['[z-a]', 'z', '11'],
+      ['[z-a]', 'm', '00'],
+      ['[--A]', '5', '11'],
+      ['[\\]]', ']', '11'],
+      ['[\\1-\\3]', '2', '11'],
+      ['[/]', '/', '00'],
+      ['a[!/]b', 'a/b', '00'],
+      ['[[:digit:]]', '7', '11'],
+      ['[[:upper:]]', 'a', '01'],
+      ['[[:lower:]]', 'A', '01'],
+      ['[[:space:]]', '\u000b', '00'],
+      ['[[:punct:]]', '_', '11'],
+      ['[[:nope:]]', 'a', '00'],
+      ['[[:]ab]', ':', '00'],
+      ['[abc', 'a', '00'],
+      ['[!', 'a', '00'],
+      ['A', 'a', '01'],
+      ['\\A', 'a', '00'],
+      ['\\A', 'A', '10'],
+      ['[A]', 'A', '10'],
+      ['[A]', 'a', '00'],
+      ['[A-Z]', 'a', '01'],
+      ['[B-a]', 'A', '01'],
+      ['É', 'é', '00'],
+    ]
+    await fs.write(
+      `${dir}/.gitattributes`,
+      cases.map(([pattern], i) => `${pattern} case${i}`).join('\n')
+    )
+    const attributes = new GitAttributes({ fs, dir, gitdir })
+    // Test
+    for (const [i, [pattern, filepath, expected]] of cases.entries()) {
+      let got = ''
+      for (const ignorecase of [false, true]) {
+        const values = await attributes.get(filepath, ignorecase)
+        got += values.has(`case${i}`) ? '1' : '0'
+      }
+      expect([pattern, filepath, got]).toEqual([pattern, filepath, expected])
+    }
+  })
+
+  it('matches a pattern with many stars in linear time', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    await init({ fs, dir, gitdir })
+    await fs.write(`${dir}/.gitattributes`, `${'*a'.repeat(40)}b slow\n`)
+    const attributes = new GitAttributes({ fs, dir, gitdir })
+    // Test
+    // A backtracking matcher would take years on this
+    const values = await attributes.get('a'.repeat(5000))
+    expect(values.has('slow')).toBe(false)
+  })
+
   it('matches case-sensitively unless core.ignorecase is true', async () => {
     // Setup
     const { fs, dir, gitdir } = await makeFixture('test-empty')

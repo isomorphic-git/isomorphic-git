@@ -27,7 +27,8 @@ export class GitWalkerFs {
     this.flushed = false
 
     this.configPromise = null
-    this.attributes = null
+    // One per walk, so each attributes file is read once
+    this.attributes = new GitAttributes({ fs, dir, gitdir })
     this.indexPromise = null
     const walker = this
     this.ConstructEntry = class WorkdirEntry {
@@ -129,7 +130,7 @@ export class GitWalkerFs {
           content = await fs.read(`${dir}/${entry._fullpath}`, {
             autocrlf,
             attributes: async () =>
-              this._getAttributes().get(
+              this.attributes.get(
                 entry._fullpath,
                 await config.get('core.ignorecase')
               ),
@@ -294,15 +295,6 @@ export class GitWalkerFs {
     }
     entry._stage = stage || null
     return hasCrlfInIndex({ fs, cache, gitdir, entry: stage })
-  }
-
-  // One instance per walk, so each attributes file is read once
-  _getAttributes() {
-    if (!this.attributes) {
-      const { fs, dir, gitdir } = this
-      this.attributes = new GitAttributes({ fs, dir, gitdir })
-    }
-    return this.attributes
   }
 
   async _getGitConfig(fs, gitdir) {

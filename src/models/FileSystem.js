@@ -2,7 +2,6 @@ import pify from 'pify'
 
 import { compareStrings } from '../utils/compareStrings.js'
 import { convertCrlfToLf } from '../utils/convertCrlfToLf.js'
-import { crlfAction } from '../utils/crlfAction.js'
 import { dirname } from '../utils/dirname.js'
 import { isAutocrlf } from '../utils/isAutocrlf.js'
 import { mkdirp } from '../utils/mkdirp.js'
@@ -15,6 +14,21 @@ function isNotFoundError(err) {
   const code = err.code
   if (typeof code !== 'string') return false
   return code === 'ENOENT' || code === 'ENOTDIR' || code.includes('ENS')
+}
+
+// How git converts the line endings of a file going into the repository:
+// 'text' converts every CRLF, 'auto' only in text that the index does not
+// hold with CRLF, false none. The `text`, `crlf` (its old name) and `eol`
+// attributes decide, then `core.autocrlf`.
+function crlfAction(attributes = new Map(), autocrlf) {
+  for (const name of ['text', 'crlf']) {
+    const value = attributes.get(name)
+    if (value === true || value === 'input') return 'text'
+    if (value === false || value === 'auto') return value
+  }
+  const eol = attributes.get('eol')
+  if (eol === 'lf' || eol === 'crlf') return 'text'
+  return isAutocrlf(autocrlf) ? 'auto' : false
 }
 
 function isPromiseFs(fs) {
@@ -144,24 +158,20 @@ export class FileSystem {
         buffer.indexOf(13) !== -1
       ) {
         const action = crlfAction(
-          options.attributes && (await options.attributes()),
+          await options.attributes?.(),
           options.autocrlf
         )
-        if (action) {
-          const converted = convertCrlfToLf(buffer, action === 'text')
-          // Like canonical git, `auto` keeps the CRLF of a file whose blob in
-          // the index already has CRLF, so that it does not show as modified
-          // forever.
-          if (
-            converted !== buffer &&
-            !(
-              action === 'auto' &&
-              options.hasCrlfInIndex &&
-              (await options.hasCrlfInIndex())
-            )
-          ) {
-            buffer = Buffer.from(converted)
-          }
+        const converted = action
+          ? convertCrlfToLf(buffer, action === 'text')
+          : buffer
+        // Like canonical git, `auto` keeps the CRLF of a file whose blob in
+        // the index already has CRLF, so that it does not show as modified
+        // forever.
+        if (
+          converted !== buffer &&
+          !(action === 'auto' && (await options.hasCrlfInIndex?.()))
+        ) {
+          buffer = Buffer.from(converted)
         }
       }
     }
