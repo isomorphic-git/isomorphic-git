@@ -253,7 +253,12 @@ describeIf(
     }
 
     it('preserves plain-file symlink representations on clean stash push and forced checkout when core.symlinks is false', async () => {
-      const { fs, dir, gitdir } = await makeFixture('test-core-symlinks-false')
+      const {
+        _fs: rawFs,
+        fs,
+        dir,
+        gitdir,
+      } = await makeFixture('test-core-symlinks-false')
       await git.init({ fs, dir, gitdir })
       await git.setConfig({ fs, dir, gitdir, path: 'user.name', value: 't' })
       await git.setConfig({
@@ -297,9 +302,8 @@ describeIf(
       await git.commit({ fs, dir, gitdir, message: 'symlink entry', author })
 
       const noSymlinkFs = {
-        ...fs,
         promises: {
-          ...fs.promises,
+          ...rawFs.promises,
           symlink: async () => {
             throw Object.assign(new Error('Operation not permitted'), {
               code: 'EPERM',
