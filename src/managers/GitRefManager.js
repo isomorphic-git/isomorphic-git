@@ -39,6 +39,11 @@ function assertWritableRef(ref) {
   if (GIT_FILES.includes(ref)) {
     throw new InvalidRefNameError(ref, `refs/heads/${ref}`)
   }
+  // Writing a ref takes its lock and then reads packed-refs under the lock of
+  // the same name, so a ref called `packed-refs` would wait on itself forever.
+  if (ref === 'packed-refs') {
+    throw new InvalidRefNameError(ref, `refs/heads/${ref}`)
+  }
   // A ref name is joined onto gitdir with `join()`, which collapses `..`
   // exactly like `path.join`. A server-supplied ref/tag name or the wildcard
   // capture of a refspec can therefore climb out of gitdir, or anywhere
@@ -219,16 +224,15 @@ export class GitRefManager {
     }
     // Add all tags if the fetch tags argument is true.
     const packedMap = await GitRefManager.packedRefs({ fs, gitdir })
-    // Tags are only written when nothing conflicts. The check below is a quick
-    // pre-filter; it is repeated under the ref's lock right before writing.
+    // Tags are only written when nothing conflicts. The existence check below
+    // is a quick pre-filter. The check for refs below the tag's name is made
+    // under the ref's lock right before writing, since a concurrent writer can
+    // turn an empty directory into a file while it is being inspected.
     const optionalRefs = new Set()
     for (const serverRef of tagRefsToWrite) {
       // Git's behavior is to only fetch tags that do not conflict with tags already present.
       // A tag `release` also conflicts with a local tag `release/1.0`.
-      if (
-        !(await GitRefManager.exists({ fs, gitdir, ref: serverRef })) &&
-        !(await hasNestedRefs({ fs, gitdir, ref: serverRef, packedMap }))
-      ) {
+      if (!(await GitRefManager.exists({ fs, gitdir, ref: serverRef }))) {
         // Always use the object id of the tag itself, and not the peeled object id.
         const oid = refs.get(serverRef)
         actualRefsToWrite.set(serverRef, oid)

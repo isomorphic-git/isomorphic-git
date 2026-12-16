@@ -802,4 +802,70 @@ describe('GitRefManager', () => {
       ).toEqual(value)
     }
   })
+
+  it('updateRemoteRefs does not fail when a tag directory is filled in during the pre-check', async () => {
+    const { fs, gitdir } = await makeFixture('test-GitRefManager')
+    const value = '1'.repeat(40)
+    const dir = join(gitdir, 'refs/tags/stable')
+    await fs.mkdir(dir)
+    // Hold the first call's directory read until a second call has finished,
+    // so the empty directory has become a file by the time it is inspected.
+    const readdir = fs.readdirDeep.bind(fs)
+    let release
+    const gate = new Promise(resolve => (release = resolve))
+    let first = true
+    fs.readdirDeep = async function (path, ...rest) {
+      if (path === dir && first) {
+        first = false
+        await Promise.race([
+          gate,
+          new Promise(resolve => setTimeout(resolve, 200)),
+        ])
+      }
+      return readdir(path, ...rest)
+    }
+    const update = () =>
+      GitRefManager.updateRemoteRefs({
+        fs,
+        gitdir,
+        remote: 'origin',
+        refs: new Map([['refs/tags/stable', value]]),
+        symrefs: new Map(),
+        tags: true,
+        refspecs: ['+refs/heads/*:refs/remotes/origin/*'],
+      })
+    const firstCall = update()
+    await update()
+    release()
+    await firstCall
+    expect(
+      await GitRefManager.resolve({ fs, gitdir, ref: 'refs/tags/stable' })
+    ).toEqual(value)
+  })
+
+  it('writeRef and writeSymbolicRef refuse the packed-refs file name', async () => {
+    const { fs, gitdir } = await makeFixture('test-GitRefManager')
+    const value = '1'.repeat(40)
+    for (const write of [
+      () => GitRefManager.writeRef({ fs, gitdir, ref: 'packed-refs', value }),
+      () =>
+        GitRefManager.writeSymbolicRef({
+          fs,
+          gitdir,
+          ref: 'packed-refs',
+          value: 'refs/heads/master',
+        }),
+    ]) {
+      let error = null
+      try {
+        await write()
+      } catch (err) {
+        error = err
+      }
+      expect(error).not.toBeNull()
+      expect(error.code).toBe(Errors.InvalidRefNameError.code)
+    }
+    // Reading refs must not be left waiting on a lock.
+    await GitRefManager.listBranches({ fs, gitdir })
+  })
 })
