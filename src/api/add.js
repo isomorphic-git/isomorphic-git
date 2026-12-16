@@ -7,6 +7,7 @@ import { GitConfigManager } from '../managers/GitConfigManager.js'
 import { GitIgnoreManager } from '../managers/GitIgnoreManager.js'
 import { GitIndexManager } from '../managers/GitIndexManager.js'
 import { FileSystem } from '../models/FileSystem.js'
+import { GitAttributes } from '../models/GitAttributes.js'
 import { _writeObject } from '../storage/writeObject.js'
 import { assertParameter } from '../utils/assertParameter.js'
 import { discoverGitdir } from '../utils/discoverGitdir.js'
@@ -56,6 +57,13 @@ export async function add({
       async index => {
         const config = await GitConfigManager.get({ fs, gitdir: updatedGitdir })
         const autocrlf = await config.get('core.autocrlf')
+        const gitattributes = new GitAttributes({
+          fs,
+          dir,
+          gitdir: updatedGitdir,
+        })
+        const attributes = async filepath =>
+          gitattributes.get(filepath, await config.get('core.ignorecase'))
         return addToIndex({
           dir,
           gitdir: updatedGitdir,
@@ -66,6 +74,7 @@ export async function add({
           force,
           parallel,
           autocrlf,
+          attributes,
         })
       }
     )
@@ -97,6 +106,7 @@ async function addToIndex({
   force,
   parallel,
   autocrlf,
+  attributes,
 }) {
   filepath = Array.isArray(filepath) ? filepath : [filepath]
   const promises = filepath.map(async currentFilepath => {
@@ -130,6 +140,7 @@ async function addToIndex({
             force,
             parallel,
             autocrlf,
+            attributes,
           })
         )
         await Promise.all(promises)
@@ -145,6 +156,7 @@ async function addToIndex({
             force,
             parallel,
             autocrlf,
+            attributes,
           })
         }
       }
@@ -153,6 +165,7 @@ async function addToIndex({
         ? await fs.readlink(join(dir, currentFilepath)).then(posixifyPathBuffer)
         : await fs.read(join(dir, currentFilepath), {
             autocrlf,
+            attributes: () => attributes(currentFilepath),
             hasCrlfInIndex: () =>
               hasCrlfInIndex({
                 fs,

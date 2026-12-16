@@ -7,6 +7,7 @@ import { GitIgnoreManager } from '../managers/GitIgnoreManager.js'
 import { GitIndexManager } from '../managers/GitIndexManager.js'
 import { GitRefManager } from '../managers/GitRefManager.js'
 import { FileSystem } from '../models/FileSystem.js'
+import { GitAttributes } from '../models/GitAttributes.js'
 import { GitTree } from '../models/GitTree.js'
 import { _readObject } from '../storage/readObject.js'
 import { assertParameter } from '../utils/assertParameter.js'
@@ -122,13 +123,19 @@ export async function status({
       if (I && !compareStats(indexEntry, stats, stats.mode > 0)) {
         return indexEntry.oid
       } else {
-        // Read through the same core.autocrlf normalisation GitWalkerFs uses,
-        // so the working copy hashes to the blob that was stored. Without it a
-        // CRLF checkout of an LF blob reads as modified.
+        // Read through the same line-ending normalisation GitWalkerFs uses
+        // (core.autocrlf and .gitattributes), so the working copy hashes to
+        // the blob that was stored. Without it a CRLF checkout of an LF blob
+        // reads as modified.
         const config = await GitConfigManager.get({ fs, gitdir: updatedGitdir })
         const autocrlf = await config.get('core.autocrlf')
         const object = await fs.read(join(dir, filepath), {
           autocrlf,
+          attributes: async () =>
+            new GitAttributes({ fs, dir, gitdir: updatedGitdir }).get(
+              filepath,
+              await config.get('core.ignorecase')
+            ),
           hasCrlfInIndex: () =>
             hasCrlfInIndex({
               fs,

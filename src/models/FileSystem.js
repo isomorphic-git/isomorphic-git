@@ -2,6 +2,7 @@ import pify from 'pify'
 
 import { compareStrings } from '../utils/compareStrings.js'
 import { convertCrlfToLf } from '../utils/convertCrlfToLf.js'
+import { crlfAction } from '../utils/crlfAction.js'
 import { dirname } from '../utils/dirname.js'
 import { isAutocrlf } from '../utils/isAutocrlf.js'
 import { mkdirp } from '../utils/mkdirp.js'
@@ -137,15 +138,30 @@ export class FileSystem {
     // Convert plain ArrayBuffers to Buffers
     if (typeof buffer !== 'string') {
       buffer = Buffer.from(buffer)
-      if (isAutocrlf(options.autocrlf)) {
-        const converted = convertCrlfToLf(buffer)
-        // Like canonical git, keep the CRLF of a file whose blob in the index
-        // already has CRLF, so that it does not show as modified forever.
-        if (
-          converted !== buffer &&
-          !(options.hasCrlfInIndex && (await options.hasCrlfInIndex()))
-        ) {
-          buffer = Buffer.from(converted)
+      // Only a CR can change, so a file without one needs no attributes
+      if (
+        (options.attributes || isAutocrlf(options.autocrlf)) &&
+        buffer.indexOf(13) !== -1
+      ) {
+        const action = crlfAction(
+          options.attributes && (await options.attributes()),
+          options.autocrlf
+        )
+        if (action) {
+          const converted = convertCrlfToLf(buffer, action === 'text')
+          // Like canonical git, `auto` keeps the CRLF of a file whose blob in
+          // the index already has CRLF, so that it does not show as modified
+          // forever.
+          if (
+            converted !== buffer &&
+            !(
+              action === 'auto' &&
+              options.hasCrlfInIndex &&
+              (await options.hasCrlfInIndex())
+            )
+          ) {
+            buffer = Buffer.from(converted)
+          }
         }
       }
     }
