@@ -509,19 +509,20 @@ describe('fetch', () => {
     )
     // The server's reply is cut off in the middle of the packfile.
     const cutShortHttp = {
-      async request(...args) {
-        const response = await http.request(...args)
-        if (
-          response.headers['content-type'] ===
-          'application/x-git-upload-pack-result'
-        ) {
-          const chunks = []
-          for await (const chunk of response.body) chunks.push(chunk)
-          const body = Buffer.concat(chunks)
-          const cut = body.indexOf('PACK') + 20
-          response.body = [body.slice(0, cut)].values()
-        }
-        return response
+      request() {
+        return http.request.apply(null, arguments).then(async response => {
+          if (
+            response.headers['content-type'] ===
+            'application/x-git-upload-pack-result'
+          ) {
+            const chunks = []
+            for await (const chunk of response.body) chunks.push(chunk)
+            const body = Buffer.concat(chunks)
+            const cut = body.indexOf('PACK') + 20
+            response.body = [body.slice(0, cut)].values()
+          }
+          return response
+        })
       },
     }
     let error
