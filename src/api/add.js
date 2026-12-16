@@ -7,7 +7,7 @@ import { GitConfigManager } from '../managers/GitConfigManager.js'
 import { GitIgnoreManager } from '../managers/GitIgnoreManager.js'
 import { GitIndexManager } from '../managers/GitIndexManager.js'
 import { FileSystem } from '../models/FileSystem.js'
-import { GitAttributes } from '../models/GitAttributes.js'
+import { GitAttributes, ignorecase } from '../models/GitAttributes.js'
 import { _writeObject } from '../storage/writeObject.js'
 import { assertParameter } from '../utils/assertParameter.js'
 import { discoverGitdir } from '../utils/discoverGitdir.js'
@@ -63,7 +63,7 @@ export async function add({
           gitdir: updatedGitdir,
         })
         const attributes = async filepath =>
-          gitattributes.get(filepath, await config.get('core.ignorecase'))
+          gitattributes.get(filepath, await ignorecase(config))
         return addToIndex({
           dir,
           gitdir: updatedGitdir,

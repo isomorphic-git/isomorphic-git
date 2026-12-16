@@ -11,19 +11,8 @@ import { FileSystem, GitAttributes } from 'isomorphic-git/internal-apis'
 // isomorphic-git and compare the results. They are skipped when git is not
 // installed. (node-only: they run git.)
 
-const tmp = nodefs.mkdtempSync(join(os.tmpdir(), 'gitattributes-'))
-const emptyConfig = join(tmp, 'empty-config')
-nodefs.writeFileSync(emptyConfig, '')
-// Keep the user's and the system's git config out of the comparison
-const env = {
-  ...process.env,
-  GIT_CONFIG_NOSYSTEM: '1',
-  GIT_CONFIG_GLOBAL: emptyConfig,
-  GIT_AUTHOR_NAME: 'Test',
-  GIT_AUTHOR_EMAIL: 'test@example.com',
-  GIT_COMMITTER_NAME: 'Test',
-  GIT_COMMITTER_EMAIL: 'test@example.com',
-}
+let tmp
+let env
 
 function git(cwd, args, input) {
   const result = spawnSync('git', args, { cwd, env, input })
@@ -33,8 +22,27 @@ function git(cwd, args, input) {
   return result.stdout.toString()
 }
 
-const hasGit = spawnSync('git', ['--version'], { env }).status === 0
+// Git 2.32 and newer ignore a .gitattributes that is a symbolic link
+const version = spawnSync('git', ['--version']).stdout
+const [major, minor] = (String(version).match(/(\d+)\.(\d+)/) || [])
+  .slice(1)
+  .map(Number)
+const hasGit = major !== undefined
 const describeWithGit = hasGit ? describe : describe.skip
+const gitIgnoresSymlinks = major > 2 || (major === 2 && minor >= 32)
+
+// Windows refuses symbolic links without Developer Mode or admin rights
+function canSymlink() {
+  const probe = nodefs.mkdtempSync(join(os.tmpdir(), 'symlink-probe-'))
+  try {
+    nodefs.symlinkSync('target', join(probe, 'link'))
+    return true
+  } catch (err) {
+    return false
+  } finally {
+    nodefs.rmSync(probe, { recursive: true, force: true })
+  }
+}
 
 let count = 0
 function makeRepo(files, config = {}) {
@@ -52,7 +60,36 @@ function makeRepo(files, config = {}) {
 }
 
 describeWithGit('.gitattributes compared with the git command line', () => {
-  afterAll(() => nodefs.rmSync(tmp, { recursive: true, force: true }))
+  beforeAll(() => {
+    tmp = nodefs.mkdtempSync(join(os.tmpdir(), 'gitattributes-'))
+    const globalConfig = join(tmp, 'gitconfig')
+    // Keep every outside git setting out of the comparison: the environment
+    // (a GIT_DIR set by a hook, for one), the system and user config, and the
+    // system and user attributes files
+    env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))
+    )
+    Object.assign(env, {
+      HOME: tmp,
+      XDG_CONFIG_HOME: tmp,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: globalConfig,
+      GIT_ATTR_NOSYSTEM: '1',
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    })
+    nodefs.writeFileSync(globalConfig, '')
+  })
+
+  afterAll(() => {
+    try {
+      nodefs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 })
+    } catch (err) {
+      // A busy file on Windows: leave it to the system's temp cleanup
+    }
+  })
 
   it('finds the same attributes as git check-attr', async () => {
     // Not `ab**/c`, which git 2.52 matches differently from older git
@@ -165,10 +202,13 @@ describeWithGit('.gitattributes compared with the git command line', () => {
       'k.mac',
       'sub/k.mac',
       'unset.txt',
+      'bad.txt',
+      '!a',
+      '#a',
     ]
     const dir = makeRepo({
       '.gitattributes': [
-        '﻿* text=auto eol=lf',
+        '\ufeff* text=auto eol=lf',
         ...patterns.map((pattern, i) => `${pattern} p${i}`),
         '[attr]mac text eol=crlf',
         '*.mac mac',
@@ -272,15 +312,21 @@ describeWithGit('.gitattributes compared with the git command line', () => {
       'latin1'
     )
 
-  it('stages and reports the same files as git add and git diff', async () => {
-    for (const [config, attributes] of SETUPS) {
+  it.each(
+    SETUPS.map(([config, attributes]) => ({
+      setup: JSON.stringify([config, attributes]),
+      config,
+      attributes,
+    }))
+  )(
+    'stages and reports the same files as git add and git diff: $setup',
+    async ({ setup, config, attributes }) => {
       const files = { ...attributes }
       for (const [filepath, hex] of Object.entries(FILES)) {
         files[filepath] = Buffer.from(hex, 'hex')
       }
       const native = makeRepo(files, config)
       const ours = makeRepo(files, config)
-      const setup = JSON.stringify([config, attributes])
 
       git(native, ['add', '-A'])
       await add({ fs: nodefs, dir: ours, filepath: '.' })
@@ -326,24 +372,23 @@ describeWithGit('.gitattributes compared with the git command line', () => {
         git(native, ['ls-files', '-s']),
       ])
     }
-  })
+  )
 
-  it('ignores a .gitattributes that is a symbolic link, like git', async () => {
-    const results = []
-    for (const native of [true, false]) {
-      const dir = makeRepo({ rules: '* text\n', 'f.txt': 'a\r\n' })
-      try {
+  const itWithSymlinks = gitIgnoresSymlinks && canSymlink() ? it : it.skip
+  itWithSymlinks(
+    'ignores a .gitattributes that is a symbolic link, like git',
+    async () => {
+      const results = []
+      for (const native of [true, false]) {
+        const dir = makeRepo({ rules: '* text\n', 'f.txt': 'a\r\n' })
         nodefs.symlinkSync('rules', join(dir, '.gitattributes'))
-      } catch (err) {
-        // Windows refuses symbolic links without Developer Mode
-        return
+        if (native) git(dir, ['add', 'f.txt'])
+        else await add({ fs: nodefs, dir, filepath: 'f.txt' })
+        results.push(git(dir, ['ls-files', '-s', 'f.txt']))
       }
-      if (native) git(dir, ['add', 'f.txt'])
-      else await add({ fs: nodefs, dir, filepath: 'f.txt' })
-      results.push(git(dir, ['ls-files', '-s', 'f.txt']))
+      expect(results[1]).toEqual(results[0])
     }
-    expect(results[1]).toEqual(results[0])
-  })
+  )
 
   it('keeps the CRLF already in the index like git', async () => {
     for (const attributes of [

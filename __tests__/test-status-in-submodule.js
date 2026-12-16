@@ -187,20 +187,53 @@ describe('status', () => {
     }
     // Test
     // Like `git diff`, only the files marked -text, in sub/.gitattributes and
-    // in info/attributes, have changed
-    expect(await status({ fs, dir, gitdir, filepath: 'a.txt' })).toEqual(
-      'unmodified'
-    )
-    for (const filepath of ['info.txt', 'sub/keep.txt']) {
-      expect(await status({ fs, dir, gitdir, filepath })).toEqual('*modified')
-    }
-    expect(await statusMatrix({ fs, dir, gitdir })).toEqual([
+    // in info/attributes, have changed. statusMatrix comes first and does not
+    // refresh the index, so both it and status hash every working copy.
+    expect(await statusMatrix({ fs, dir, gitdir, refresh: false })).toEqual([
       ['.gitattributes', 1, 1, 1],
       ['a.txt', 1, 1, 1],
       ['info.txt', 1, 2, 1],
       ['sub/.gitattributes', 1, 1, 1],
       ['sub/keep.txt', 1, 2, 1],
     ])
+    expect(await status({ fs, dir, gitdir, filepath: 'a.txt' })).toEqual(
+      'unmodified'
+    )
+    for (const filepath of ['info.txt', 'sub/keep.txt']) {
+      expect(await status({ fs, dir, gitdir, filepath })).toEqual('*modified')
+    }
+  })
+
+  it('matches .gitattributes with core.ignorecase when hashing the working copy', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+    await init({ fs, dir, gitdir })
+    await fs.write(path.join(dir, 'a.txt'), 'one\ntwo\n')
+    await add({ fs, dir, gitdir, filepath: 'a.txt' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'initial',
+      author: { name: 'Test', email: 'test@example.com' },
+    })
+    await fs.write(path.join(dir, '.gitattributes'), '*.TXT text\n')
+    await fs.write(path.join(dir, 'a.txt'), 'one\r\ntwo\r\n')
+    // Test
+    // false first: status refreshes the index once the file is unmodified
+    for (const [value, unmodified] of [
+      [false, false],
+      [true, true],
+    ]) {
+      await setConfig({ fs, dir, gitdir, path: 'core.ignorecase', value })
+      expect(await statusMatrix({ fs, dir, gitdir, refresh: false })).toEqual([
+        ['.gitattributes', 0, 2, 0],
+        ['a.txt', 1, unmodified ? 1 : 2, 1],
+      ])
+      expect(await status({ fs, dir, gitdir, filepath: 'a.txt' })).toEqual(
+        unmodified ? 'unmodified' : '*modified'
+      )
+    }
   })
 
   it('returns absent for case-mismatched paths on a case-insensitive filesystem', async () => {

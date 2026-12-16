@@ -121,6 +121,8 @@ describe('GitAttributes', () => {
       ['[[:nope:]]', 'a', '00'],
       ['[[:]ab]', ':', '00'],
       ['[abc', 'a', '00'],
+      ['[![:nope:]]', 'a', '00'],
+      ['[[:]ab]', ':ab]', '11'],
       ['[!', 'a', '00'],
       ['A', 'a', '01'],
       ['\\A', 'a', '00'],
@@ -210,15 +212,98 @@ describe('GitAttributes', () => {
     const { fs, dir, gitdir, gitdirsmfullpath } =
       await makeFixtureAsSubmodule('test-empty')
     await init({ fs, dir, gitdir })
-    // 2047 bytes and a CR: kept. 2048 bytes: ignored.
+    // 2047 bytes and CRLF: kept. 2048 bytes: ignored. 2047 bytes and a CR
+    // with no LF after it, at the end of the file: ignored.
     await fs.write(
       `${dir}/.gitattributes`,
-      `*.a a${' '.repeat(2042)}\r\n*.b b${' '.repeat(2043)}\n`
+      `*.a a${' '.repeat(2042)}\r\n*.b b${' '.repeat(2043)}\n` +
+        `*.c c${' '.repeat(2042)}\r`
     )
     const attributes = new GitAttributes({ fs, dir, gitdir: gitdirsmfullpath })
     // Test
     expect((await attributes.get('x.a')).get('a')).toBe(true)
     expect((await attributes.get('x.b')).get('b')).toBeUndefined()
+    expect((await attributes.get('x.c')).get('c')).toBeUndefined()
+  })
+
+  it('parses lines like git check-attr', async () => {
+    // Setup
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
+    await init({ fs, dir, gitdir })
+    await fs.write(
+      `${dir}/.gitattributes`,
+      Buffer.concat([
+        Buffer.from(
+          [
+            // The last definition of a macro wins
+            '[attr]m a',
+            '[attr]m b',
+            '*.m m',
+            '[attr]lf text eol=lf',
+            '*.lf lf',
+            // A macro can replace `binary`
+            '[attr]binary -text custom',
+            '*.bin binary',
+            '  *.ws lead',
+            // A name may not start with `-`: git drops the line
+            'z.txt --bad ok',
+            '"q\\"x" dq',
+            // A line ends at a NUL byte, and so does a quoted pattern
+            '*.n q3\0 q4',
+            '"abc\\000cd" q1',
+            // A quoted macro name ends at a blank
+            '"[attr]qq extra" text',
+            '*.q qq',
+            '',
+          ].join('\n')
+        ),
+        // Bytes that are not UTF-8 on their own are matched as bytes
+        Buffer.from('[!\xc3]? p1\n*\xa9 p2\n', 'latin1'),
+      ])
+    )
+    // info/attributes can define macros too, and its definition wins
+    await fs.write(
+      `${gitdirsmfullpath}/info/attributes`,
+      '[attr]lf text eol=crlf\n[attr]im infomac\n*.im im\n'
+    )
+    const attributes = new GitAttributes({ fs, dir, gitdir: gitdirsmfullpath })
+    const get = async filepath =>
+      Object.fromEntries(await attributes.get(filepath))
+    // Test
+    // The values `git check-attr --all` prints for the same files
+    expect(await get('x.m')).toEqual({ m: true, b: true })
+    expect(await get('x.lf')).toEqual({ lf: true, text: true, eol: 'crlf' })
+    expect(await get('x.bin')).toEqual({
+      binary: true,
+      text: false,
+      custom: true,
+    })
+    expect(await get('a.ws')).toEqual({ lead: true })
+    expect(await get('z.txt')).toEqual({})
+    expect(await get('q"x')).toEqual({ dq: true })
+    expect(await get('x.n')).toEqual({ q3: true })
+    expect(await get('abc')).toEqual({ q1: true })
+    expect(await get('x.q')).toEqual({ qq: true, text: true })
+    expect(await get('x.im')).toEqual({ im: true, infomac: true })
+    expect(await get('é')).toEqual({ p2: true })
+  })
+
+  it('fails when a .gitattributes cannot be read', async () => {
+    // Setup
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
+    await init({ fs, dir, gitdir })
+    await fs.write(`${dir}/.gitattributes`, '* text\n')
+    const readFile = fs._readFile
+    fs._readFile = (filepath, options) =>
+      filepath.endsWith('.gitattributes')
+        ? Promise.reject(Object.assign(new Error('EACCES'), { code: 'EACCES' }))
+        : readFile(filepath, options)
+    const attributes = new GitAttributes({ fs, dir, gitdir: gitdirsmfullpath })
+    // Test
+    // Treating it as empty would store the wrong line endings without a word
+    await expect(attributes.get('a.txt')).rejects.toThrow('EACCES')
   })
 
   it('matches case-sensitively unless core.ignorecase is true', async () => {

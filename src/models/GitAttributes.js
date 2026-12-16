@@ -9,25 +9,29 @@ function isValidName(name) {
   )
 }
 
-// Read a pattern in double quotes, with C-style escapes. Returns the pattern
-// bytes and the rest of the line, or null if it is malformed.
+// Read a pattern in double quotes, with C-style escapes. The line and the
+// pattern hold one character per byte. Returns the pattern and the rest of
+// the line, or null if it is malformed.
 function unquote(line) {
   const escapes = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11 }
-  const bytes = []
-  let start = 1
+  let pattern = ''
   for (let i = 1; i < line.length; i++) {
     const c = line[i]
-    if (c !== '"' && c !== '\\') continue
-    bytes.push(...Buffer.from(line.slice(start, i)))
-    if (c === '"') return [Buffer.from(bytes), line.slice(i + 1)]
+    if (c === '"') {
+      // Like git, the pattern ends at a NUL byte
+      return [pattern.split('\0')[0], line.slice(i + 1)]
+    }
+    if (c !== '\\') {
+      pattern += c
+      continue
+    }
     const e = line[++i]
-    if (e === '\\' || e === '"') bytes.push(e.charCodeAt(0))
-    else if (escapes[e]) bytes.push(escapes[e])
+    if (e === '\\' || e === '"') pattern += e
+    else if (escapes[e]) pattern += String.fromCharCode(escapes[e])
     else if (/^[0-3][0-7]{2}$/.test(line.slice(i, i + 3))) {
-      bytes.push(parseInt(line.slice(i, i + 3), 8))
+      pattern += String.fromCharCode(parseInt(line.slice(i, i + 3), 8))
       i += 2
     } else return null
-    start = i + 1
   }
   return null
 }
@@ -35,43 +39,49 @@ function unquote(line) {
 /**
  * Parse an attributes file, following gitattributes(5).
  *
- * @param {string} text
+ * @param {string} text - the file, one character per byte
  * @param {boolean} macroOk - whether the file may define macros with `[attr]`
  */
 function parse(text, macroOk) {
   const rules = []
   const macros = []
   // Like git, skip a UTF-8 BOM
-  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1)
-  for (const raw of text.split('\n')) {
-    const line = raw.replace(/^[ \t\r]+/, '')
-    // git also ignores a line of 2048 bytes or more, not counting a CR at
-    // its end
-    const length = Buffer.byteLength(raw.replace(/\r$/, ''))
-    if (line === '' || line[0] === '#' || length >= 2048) {
-      continue
-    }
-    const [bytes, rest] = (line[0] === '"' && unquote(line)) || [
-      Buffer.from(line.match(/^[^ \t\r]*/)[0]),
-      line.replace(/^[^ \t\r]*/, ''),
-    ]
+  if (text.startsWith('\xef\xbb\xbf')) text = text.slice(3)
+  const lines = text.split('\n')
+  for (let [i, line] of lines.entries()) {
+    // Like git: drop the CR of a CRLF line ending, end the line at a NUL
+    // byte, and ignore a line of 2048 bytes or more
+    if (i < lines.length - 1 && line.endsWith('\r')) line = line.slice(0, -1)
+    line = line.split('\0')[0]
+    if (line.length >= 2048) continue
+    line = line.replace(/^[ \t\r]+/, '')
+    if (line === '' || line[0] === '#') continue
+    const [pattern, rest] =
+      (line[0] === '"' && unquote(line)) ||
+      line.match(/^([^ \t\r]*)([\s\S]*)$/).slice(1)
     // `name`, `-name`, `!name` (unspecified) and `name=value`
     const attrs = rest
       .split(/[ \t\r]+/)
       .filter(Boolean)
       .map(state => {
-        const [, sign, name, value = true] = state.match(
+        const [, sign, name, value] = state.match(
           /^([-!]?)([^=]*)(?:=([\s\S]*))?$/
         )
-        return [name, sign === '-' ? false : sign === '!' ? null : value]
+        if (sign) return [name, sign === '-' ? false : null]
+        // A value is text, so decode its bytes as UTF-8
+        return [
+          name,
+          value === undefined || Buffer.from(value, 'latin1').toString(),
+        ]
       })
     // git drops a line with an invalid attribute name
     if (!attrs.every(([name]) => isValidName(name))) continue
-    // The pattern as one character per byte
-    const pattern = bytes.toString('latin1')
     if (pattern.startsWith('[attr]') && pattern.length > 6) {
       // Only the root .gitattributes and info/attributes can define macros
-      const name = pattern.slice(6)
+      const name = pattern
+        .slice(6)
+        .replace(/^[ \t\r]+/, '')
+        .split(/[ \t\r]/)[0]
       if (macroOk && isValidName(name)) macros.push([name, attrs])
       continue
     }
@@ -81,7 +91,11 @@ function parse(text, macroOk) {
     // A pattern without a slash matches the file name at any depth; one with
     // a slash matches the path from the folder of the attributes file.
     const basename = !pattern.includes('/')
-    const glob = compileGlob(pattern[0] === '/' ? bytes.subarray(1) : bytes)
+    const bytes = Buffer.from(
+      pattern[0] === '/' ? pattern.slice(1) : pattern,
+      'latin1'
+    )
+    const glob = compileGlob(bytes)
     if (glob) rules.push({ basename, glob, attrs })
   }
   return { rules, macros }
@@ -92,6 +106,18 @@ const builtin = {
   base: '',
   rules: [],
   macros: [['binary', ['diff', 'merge', 'text'].map(name => [name, false])]],
+}
+
+/**
+ * Read `core.ignorecase` for `GitAttributes.get`. An invalid value counts as
+ * false, as an invalid `core.autocrlf` does, so it cannot make `add` or
+ * `status` fail on some files only.
+ *
+ * @param {import('./GitConfig.js').GitConfig} config
+ * @returns {Promise<boolean>}
+ */
+export async function ignorecase(config) {
+  return (await config.get('core.ignorecase').catch(() => false)) === true
 }
 
 /**
@@ -116,21 +142,20 @@ export class GitAttributes {
   _read(filepath, base, macroOk, noFollow) {
     if (!this.files.has(filepath)) {
       const { fs } = this
-      const text = fs
-        .read(filepath, 'utf8')
-        // Like git, ignore a .gitattributes that is a symbolic link
-        .then(async text =>
-          text !== null &&
-          noFollow &&
-          (await fs.lstat(filepath)).isSymbolicLink()
-            ? null
-            : text
-        )
-        // and treat a file it cannot read as empty
-        .catch(() => null)
+      const read = async () => {
+        const buffer = await fs.read(filepath)
+        // Like git, ignore a file of 100 MB or more, and a .gitattributes
+        // that is a symbolic link
+        if (!buffer || buffer.length >= 100 * 1024 * 1024) return ''
+        if (noFollow) {
+          const stat = await fs.lstat(filepath).catch(() => null)
+          if (stat && stat.isSymbolicLink && stat.isSymbolicLink()) return ''
+        }
+        return buffer.toString('latin1')
+      }
       this.files.set(
         filepath,
-        text.then(text => ({ base, ...parse(text || '', macroOk) }))
+        read().then(text => ({ base, ...parse(text, macroOk) }))
       )
     }
     return this.files.get(filepath)

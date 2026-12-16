@@ -6,7 +6,7 @@ import { join } from '../utils/join.js'
 import { normalizeStats } from '../utils/normalizeStats.js'
 import { shasum } from '../utils/shasum.js'
 
-import { GitAttributes } from './GitAttributes.js'
+import { GitAttributes, ignorecase } from './GitAttributes.js'
 import { GitObject } from './GitObject.js'
 
 // A function, not a constant: reading `process` at load time stops tree-shaking
@@ -130,10 +130,7 @@ export class GitWalkerFs {
           content = await fs.read(`${dir}/${entry._fullpath}`, {
             autocrlf,
             attributes: async () =>
-              this.attributes.get(
-                entry._fullpath,
-                await config.get('core.ignorecase')
-              ),
+              this.attributes.get(entry._fullpath, await ignorecase(config)),
             hasCrlfInIndex: () => this._hasCrlfInIndex(entry),
           })
         }

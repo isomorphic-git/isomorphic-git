@@ -7,7 +7,7 @@ import { GitIgnoreManager } from '../managers/GitIgnoreManager.js'
 import { GitIndexManager } from '../managers/GitIndexManager.js'
 import { GitRefManager } from '../managers/GitRefManager.js'
 import { FileSystem } from '../models/FileSystem.js'
-import { GitAttributes } from '../models/GitAttributes.js'
+import { GitAttributes, ignorecase } from '../models/GitAttributes.js'
 import { GitTree } from '../models/GitTree.js'
 import { _readObject } from '../storage/readObject.js'
 import { assertParameter } from '../utils/assertParameter.js'
@@ -133,7 +133,7 @@ export async function status({
           attributes: async () =>
             new GitAttributes({ fs, dir, gitdir: updatedGitdir }).get(
               filepath,
-              await config.get('core.ignorecase')
+              await ignorecase(config)
             ),
           hasCrlfInIndex: () =>
             hasCrlfInIndex({
