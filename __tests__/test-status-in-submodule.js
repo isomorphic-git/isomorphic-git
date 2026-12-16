@@ -189,7 +189,8 @@ describe('status', () => {
 
   it('does not change the staged mode', async () => {
     // Setup: run.sh is staged as executable, the file on disk is not.
-    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
     await init({ fs, dir, gitdir })
     await fs.write(path.join(dir, 'run.sh'), 'echo 1\n')
     const blob = await fs.read(path.join(dir, 'run.sh'))
@@ -204,10 +205,11 @@ describe('status', () => {
       mode,
       add: true,
     })
-    const indexBefore = await fs.read(path.join(gitdir, 'index'))
+    const indexPath = path.join(gitdirsmfullpath, 'index')
+    const indexBefore = await fs.read(indexPath)
     // Test
     await status({ fs, dir, gitdir, filepath: 'run.sh' })
-    expect(await fs.read(path.join(gitdir, 'index'))).toEqual(indexBefore)
+    expect(await fs.read(indexPath)).toEqual(indexBefore)
     const [stagedMode] = await walk({
       fs,
       dir,
