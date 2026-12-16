@@ -196,6 +196,21 @@ describe('GitAttributes', () => {
     expect((await attributes.get('a.txt')).get('m20000')).toBe(true)
   })
 
+  it('ignores a line of 2048 bytes or more, not counting a CR, like git', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    await init({ fs, dir, gitdir })
+    // 2047 bytes and a CR: kept. 2048 bytes: ignored.
+    await fs.write(
+      `${dir}/.gitattributes`,
+      `*.a a${' '.repeat(2042)}\r\n*.b b${' '.repeat(2043)}\n`
+    )
+    const attributes = new GitAttributes({ fs, dir, gitdir })
+    // Test
+    expect((await attributes.get('x.a')).get('a')).toBe(true)
+    expect((await attributes.get('x.b')).get('b')).toBeUndefined()
+  })
+
   it('matches case-sensitively unless core.ignorecase is true', async () => {
     // Setup
     const { fs, dir, gitdir } = await makeFixture('test-empty')

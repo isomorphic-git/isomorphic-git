@@ -45,8 +45,10 @@ function parse(text, macroOk) {
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1)
   for (const raw of text.split('\n')) {
     const line = raw.replace(/^[ \t\r]+/, '')
-    // git also ignores a line of 2048 bytes or more
-    if (line === '' || line[0] === '#' || Buffer.byteLength(raw) >= 2048) {
+    // git also ignores a line of 2048 bytes or more, not counting a CR at
+    // its end
+    const length = Buffer.byteLength(raw.replace(/\r$/, ''))
+    if (line === '' || line[0] === '#' || length >= 2048) {
       continue
     }
     const [bytes, rest] = (line[0] === '"' && unquote(line)) || [
