@@ -93,7 +93,8 @@ describe('GitAttributes', () => {
       ['a**b', 'axyb', '11'],
       ['*/foo', 'a/b/foo', '00'],
       ['a/*', 'a/b/c', '00'],
-      ['ab**/c', 'abx/y/c', '11'],
+      // `**` after a letter is a single `*` since git 2.52 (git 2.48 says 11)
+      ['ab**/c', 'abx/y/c', '00'],
       ['**\\/x', 'x', '00'],
       ['**\\/x', 'a/x', '11'],
       ['docs', 'docs/a.txt', '00'],
@@ -157,6 +158,51 @@ describe('GitAttributes', () => {
     // A backtracking matcher would take years on this
     const values = await attributes.get('a'.repeat(5000))
     expect(values.has('slow')).toBe(false)
+  })
+
+  it('reads paths that start with ./ like the same path without it', async () => {
+    // Setup
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
+    await init({ fs, dir, gitdir })
+    await fs.write(`${dir}/.gitattributes`, '[attr]lf text eol=lf\n*.txt lf\n')
+    const attributes = new GitAttributes({ fs, dir, gitdir: gitdirsmfullpath })
+    // Test
+    const expected = { lf: true, text: true, eol: 'lf' }
+    for (const filepath of ['./a.txt', 'a.txt']) {
+      expect(Object.fromEntries(await attributes.get(filepath))).toEqual(
+        expected
+      )
+    }
+  })
+
+  it('keeps the bytes of a quoted pattern', async () => {
+    // Setup
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
+    await init({ fs, dir, gitdir })
+    // `\377` is a byte that is not UTF-8 on its own, and `\303\251` is é
+    await fs.write(
+      `${dir}/.gitattributes`,
+      '"\\377.txt" ff\n"caf\\303\\251 x.txt" e\n'
+    )
+    const attributes = new GitAttributes({ fs, dir, gitdir: gitdirsmfullpath })
+    // Test
+    expect((await attributes.get('\ufffd.txt')).has('ff')).toBe(false)
+    expect((await attributes.get('café x.txt')).has('e')).toBe(true)
+  })
+
+  it('expands a long chain of macros', async () => {
+    // Setup
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
+    await init({ fs, dir, gitdir })
+    const lines = ['* m0']
+    for (let i = 0; i < 20000; i++) lines.push(`[attr]m${i} m${i + 1}`)
+    await fs.write(`${dir}/.gitattributes`, lines.join('\n'))
+    const attributes = new GitAttributes({ fs, dir, gitdir: gitdirsmfullpath })
+    // Test
+    expect((await attributes.get('a.txt')).get('m20000')).toBe(true)
   })
 
   it('matches case-sensitively unless core.ignorecase is true', async () => {

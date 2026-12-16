@@ -55,6 +55,7 @@ describeWithGit('.gitattributes compared with the git command line', () => {
   afterAll(() => nodefs.rmSync(tmp, { recursive: true, force: true }))
 
   it('finds the same attributes as git check-attr', async () => {
+    // Not `ab**/c`, which git 2.52 matches differently from older git
     const patterns = [
       '*',
       '**',
@@ -106,7 +107,6 @@ describeWithGit('.gitattributes compared with the git command line', () => {
       'a/**/**/b',
       'a/*',
       'a**b',
-      'ab**/c',
       '**\\/x',
       '/top',
       'a//b',
@@ -326,6 +326,23 @@ describeWithGit('.gitattributes compared with the git command line', () => {
         git(native, ['ls-files', '-s']),
       ])
     }
+  })
+
+  it('ignores a .gitattributes that is a symbolic link, like git', async () => {
+    const results = []
+    for (const native of [true, false]) {
+      const dir = makeRepo({ rules: '* text\n', 'f.txt': 'a\r\n' })
+      try {
+        nodefs.symlinkSync('rules', join(dir, '.gitattributes'))
+      } catch (err) {
+        // Windows refuses symbolic links without Developer Mode
+        return
+      }
+      if (native) git(dir, ['add', 'f.txt'])
+      else await add({ fs: nodefs, dir, filepath: 'f.txt' })
+      results.push(git(dir, ['ls-files', '-s', 'f.txt']))
+    }
+    expect(results[1]).toEqual(results[0])
   })
 
   it('keeps the CRLF already in the index like git', async () => {

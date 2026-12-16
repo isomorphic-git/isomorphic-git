@@ -10,7 +10,7 @@ function isValidName(name) {
 }
 
 // Read a pattern in double quotes, with C-style escapes. Returns the pattern
-// and the rest of the line, or null if it is malformed.
+// bytes and the rest of the line, or null if it is malformed.
 function unquote(line) {
   const escapes = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11 }
   const bytes = []
@@ -19,7 +19,7 @@ function unquote(line) {
     const c = line[i]
     if (c !== '"' && c !== '\\') continue
     bytes.push(...Buffer.from(line.slice(start, i)))
-    if (c === '"') return [Buffer.from(bytes).toString(), line.slice(i + 1)]
+    if (c === '"') return [Buffer.from(bytes), line.slice(i + 1)]
     const e = line[++i]
     if (e === '\\' || e === '"') bytes.push(e.charCodeAt(0))
     else if (escapes[e]) bytes.push(escapes[e])
@@ -49,9 +49,10 @@ function parse(text, macroOk) {
     if (line === '' || line[0] === '#' || Buffer.byteLength(raw) >= 2048) {
       continue
     }
-    const [pattern, rest] =
-      (line[0] === '"' && unquote(line)) ||
-      line.match(/^([^ \t\r]*)([\s\S]*)$/).slice(1)
+    const [bytes, rest] = (line[0] === '"' && unquote(line)) || [
+      Buffer.from(line.match(/^[^ \t\r]*/)[0]),
+      line.replace(/^[^ \t\r]*/, ''),
+    ]
     // `name`, `-name`, `!name` (unspecified) and `name=value`
     const attrs = rest
       .split(/[ \t\r]+/)
@@ -64,6 +65,8 @@ function parse(text, macroOk) {
       })
     // git drops a line with an invalid attribute name
     if (!attrs.every(([name]) => isValidName(name))) continue
+    // The pattern as one character per byte
+    const pattern = bytes.toString('latin1')
     if (pattern.startsWith('[attr]') && pattern.length > 6) {
       // Only the root .gitattributes and info/attributes can define macros
       const name = pattern.slice(6)
@@ -76,29 +79,10 @@ function parse(text, macroOk) {
     // A pattern without a slash matches the file name at any depth; one with
     // a slash matches the path from the folder of the attributes file.
     const basename = !pattern.includes('/')
-    const bytes = Buffer.from(pattern[0] === '/' ? pattern.slice(1) : pattern)
-    // Like git, a pattern with a slash compares the part before its first
-    // wildcard on its own, and matches the rest to the rest of the path
-    let prefix = basename
-      ? 0
-      : bytes.findIndex(c => '*?[\\'.includes(String.fromCharCode(c)))
-    if (prefix === -1) prefix = bytes.length
-    const glob = compileGlob(bytes.subarray(prefix))
-    if (glob) {
-      rules.push({ basename, prefix: bytes.subarray(0, prefix), glob, attrs })
-    }
+    const glob = compileGlob(pattern[0] === '/' ? bytes.subarray(1) : bytes)
+    if (glob) rules.push({ basename, glob, attrs })
   }
   return { rules, macros }
-}
-
-function matches({ basename, prefix, glob }, name, path, ignorecase) {
-  if (basename) return matchGlob(glob, name, ignorecase)
-  if (prefix.length > path.length) return false
-  const fold = c => (ignorecase && c >= 65 && c <= 90 ? c + 32 : c)
-  for (let i = 0; i < prefix.length; i++) {
-    if (fold(prefix[i]) !== fold(path[i])) return false
-  }
-  return matchGlob(glob, path.subarray(prefix.length), ignorecase)
 }
 
 // `binary` is the macro git defines itself: `[attr]binary -diff -merge -text`
@@ -127,10 +111,21 @@ export class GitAttributes {
     this.files = new Map()
   }
 
-  _read(filepath, base, macroOk) {
+  _read(filepath, base, macroOk, noFollow) {
     if (!this.files.has(filepath)) {
-      // Like git, treat a file it cannot read as empty
-      const text = this.fs.read(filepath, 'utf8').catch(() => null)
+      const { fs } = this
+      const text = fs
+        .read(filepath, 'utf8')
+        // Like git, ignore a .gitattributes that is a symbolic link
+        .then(async text =>
+          text !== null &&
+          noFollow &&
+          (await fs.lstat(filepath)).isSymbolicLink()
+            ? null
+            : text
+        )
+        // and treat a file it cannot read as empty
+        .catch(() => null)
       this.files.set(
         filepath,
         text.then(text => ({ base, ...parse(text || '', macroOk) }))
@@ -151,11 +146,13 @@ export class GitAttributes {
     const { dir, gitdir } = this
     // From the highest precedence to the lowest: info/attributes, then the
     // .gitattributes files from the deepest folder up to the root
-    const pieces = filepath.split('/')
+    const pieces = filepath.split('/').filter(p => p !== '' && p !== '.')
+    filepath = pieces.join('/')
     const reads = [this._read(join(gitdir, 'info', 'attributes'), '', true)]
     for (let i = pieces.length - 1; i >= 0; i--) {
       const base = pieces.slice(0, i).join('/')
-      reads.push(this._read(join(dir, base, '.gitattributes'), base, i === 0))
+      const file = join(dir, base, '.gitattributes')
+      reads.push(this._read(file, base, i === 0, true))
     }
     const frames = [...(await Promise.all(reads)), builtin]
 
@@ -171,21 +168,31 @@ export class GitAttributes {
     // found for each attribute, so later lines and deeper files win
     const values = new Map()
     const fill = attrs => {
-      for (let i = attrs.length - 1; i >= 0; i--) {
-        const [name, value] = attrs[i]
+      // A set macro is expanded right away, with a stack instead of recursion
+      const stack = [[attrs, attrs.length]]
+      while (stack.length > 0) {
+        const top = stack[stack.length - 1]
+        if (top[1] === 0) {
+          stack.pop()
+          continue
+        }
+        const [name, value] = top[0][--top[1]]
         if (values.has(name)) continue
         values.set(name, value)
-        if (value === true && macros.has(name)) fill(macros.get(name))
+        const macro = value === true && macros.get(name)
+        if (macro) stack.push([macro, macro.length])
       }
     }
-    const name = Buffer.from(pieces[pieces.length - 1])
+    const name = Buffer.from(pieces[pieces.length - 1] || '')
     for (const { base, rules } of frames) {
       const path = Buffer.from(
         base ? filepath.slice(base.length + 1) : filepath
       )
       for (let i = rules.length - 1; i >= 0; i--) {
-        const rule = rules[i]
-        if (matches(rule, name, path, ignorecase === true)) fill(rule.attrs)
+        const { basename, glob, attrs } = rules[i]
+        if (matchGlob(glob, basename ? name : path, ignorecase === true)) {
+          fill(attrs)
+        }
       }
     }
     return values
