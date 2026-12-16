@@ -142,16 +142,24 @@ export class GitAttributes {
   _read(filepath, base, macroOk, noFollow) {
     if (!this.files.has(filepath)) {
       const { fs } = this
+      // Like git, ignore a .gitattributes that is a symbolic link, even one
+      // that cannot be read, like a link to itself
+      const isLink = async () => {
+        if (!noFollow) return false
+        const stat = await fs.lstat(filepath).catch(() => null)
+        return !!(stat && stat.isSymbolicLink && stat.isSymbolicLink())
+      }
       const read = async () => {
-        const buffer = await fs.read(filepath)
-        // Like git, ignore a file of 100 MB or more, and a .gitattributes
-        // that is a symbolic link
-        if (!buffer || buffer.length >= 100 * 1024 * 1024) return ''
-        if (noFollow) {
-          const stat = await fs.lstat(filepath).catch(() => null)
-          if (stat && stat.isSymbolicLink && stat.isSymbolicLink()) return ''
+        let buffer
+        try {
+          buffer = await fs.read(filepath)
+        } catch (err) {
+          if (await isLink()) return ''
+          throw err
         }
-        return buffer.toString('latin1')
+        // and a file of 100 MB or more
+        if (!buffer || buffer.length >= 100 * 1024 * 1024) return ''
+        return (await isLink()) ? '' : buffer.toString('latin1')
       }
       this.files.set(
         filepath,

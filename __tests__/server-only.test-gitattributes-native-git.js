@@ -375,13 +375,16 @@ describeWithGit('.gitattributes compared with the git command line', () => {
   )
 
   const itWithSymlinks = gitIgnoresSymlinks && canSymlink() ? it : it.skip
-  itWithSymlinks(
-    'ignores a .gitattributes that is a symbolic link, like git',
-    async () => {
+  itWithSymlinks.each([
+    ['to a file', 'rules'],
+    ['to itself', '.gitattributes'],
+  ])(
+    'ignores a .gitattributes that is a symbolic link %s, like git',
+    async (_, target) => {
       const results = []
       for (const native of [true, false]) {
         const dir = makeRepo({ rules: '* text\n', 'f.txt': 'a\r\n' })
-        nodefs.symlinkSync('rules', join(dir, '.gitattributes'))
+        nodefs.symlinkSync(target, join(dir, '.gitattributes'))
         if (native) git(dir, ['add', 'f.txt'])
         else await add({ fs: nodefs, dir, filepath: 'f.txt' })
         results.push(git(dir, ['ls-files', '-s', 'f.txt']))
