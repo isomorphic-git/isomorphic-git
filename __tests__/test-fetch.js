@@ -616,4 +616,75 @@ describe('fetch', () => {
       'c82587c97be8f9a10088590e06c9d0f767ed5c4a\n'
     )
   })
+
+  it('a shallow fetch whose reply ends early without an error leaves .git/shallow as it was', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    await fetch({ fs, http, dir, gitdir, url, depth: 1, singleBranch: true })
+    // Split the reply into pkt-lines, then end it cleanly part way.
+    const splitPktLines = body => {
+      const lines = []
+      for (let i = 0; i < body.length; ) {
+        const length = parseInt(body.slice(i, i + 4).toString('utf8'), 16) || 4
+        lines.push(body.slice(i, i + length))
+        i += length
+      }
+      return lines
+    }
+    const endsEarly = cut => ({
+      request() {
+        return http.request.apply(null, arguments).then(async response => {
+          if (
+            response.headers['content-type'] ===
+            'application/x-git-upload-pack-result'
+          ) {
+            const chunks = []
+            for await (const chunk of response.body) chunks.push(chunk)
+            const lines = splitPktLines(Buffer.concat(chunks))
+            response.body = [Buffer.concat(cut(lines))].values()
+          }
+          return response
+        })
+      },
+    })
+    const cuts = [
+      // after the shallow lines and NAK, before any pack data
+      lines =>
+        lines.slice(
+          0,
+          lines.findIndex(line => line[4] === 1)
+        ),
+      // in the middle of the pack, at a pkt-line boundary
+      lines => {
+        const i = lines.findIndex(line => line[4] === 1)
+        const half = lines[i].slice(5, 5 + (lines[i].length - 5) / 2)
+        const length = (half.length + 5).toString(16).padStart(4, '0')
+        return [
+          ...lines.slice(0, i),
+          Buffer.concat([Buffer.from(length), Buffer.from([1]), half]),
+        ]
+      },
+    ]
+    for (const cut of cuts) {
+      let error
+      try {
+        await fetch({
+          fs,
+          http: endsEarly(cut),
+          dir,
+          gitdir,
+          url,
+          depth: 2,
+          singleBranch: true,
+        })
+      } catch (e) {
+        error = e
+      }
+      expect(error).toBeDefined()
+      expect(error.code).toEqual(Errors.ParseError.code)
+      expect(await fs.read(`${gitdir}/shallow`, 'utf8')).toEqual(
+        '97c024f73eaab2781bf3691597bc7c833cb0e22f\n'
+      )
+    }
+  })
 })

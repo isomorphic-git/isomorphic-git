@@ -3,6 +3,7 @@ import '../typedefs.js'
 
 import { _currentBranch } from '../commands/currentBranch.js'
 import { MissingParameterError } from '../errors/MissingParameterError.js'
+import { ParseError } from '../errors/ParseError.js'
 import { RemoteCapabilityError } from '../errors/RemoteCapabilityError.js'
 import { GitConfigManager } from '../managers/GitConfigManager.js'
 import { GitRefManager } from '../managers/GitRefManager.js'
@@ -21,6 +22,7 @@ import { filterCapabilities } from '../utils/filterCapabilities.js'
 import { forAwait } from '../utils/forAwait.js'
 import { join } from '../utils/join.js'
 import { pkg } from '../utils/pkg.js'
+import { shasumRange } from '../utils/shasumRange.js'
 import { splitLines } from '../utils/splitLines.js'
 import { parseUploadPackResponse } from '../wire/parseUploadPackResponse.js'
 import { writeUploadPackRequest } from '../wire/writeUploadPackRequest.js'
@@ -358,6 +360,15 @@ export async function _fetch({
   const packfile = Buffer.from(await collect(response.packfile))
   if (raw.body.error) throw raw.body.error
   const packfileSha = packfile.slice(-20).toString('hex')
+  // A reply can also end early without an error. A complete reply always
+  // carries a pack, and the pack ends with the SHA-1 of its contents.
+  if (
+    packfile.length < 32 ||
+    (await shasumRange(packfile, { start: 0, end: packfile.length - 20 })) !==
+      packfileSha
+  ) {
+    throw new ParseError('a complete packfile', `${packfile.length} bytes`)
+  }
   const res = {
     defaultBranch: response.HEAD,
     fetchHead: response.FETCH_HEAD.oid,
