@@ -760,4 +760,46 @@ describe('GitRefManager', () => {
       await GitRefManager.listBranches({ fs, gitdir, remote: 'nested' })
     ).toEqual(['feature'])
   })
+
+  it('concurrent writes to the same ref succeed over an empty directory', async () => {
+    const { fs, gitdir } = await makeFixture('test-GitRefManager')
+    const value = '1'.repeat(40)
+    for (let i = 0; i < 20; i++) {
+      const ref = `refs/heads/race${i}`
+      await fs.mkdir(join(gitdir, ref))
+      await Promise.all([
+        GitRefManager.writeRef({ fs, gitdir, ref, value }),
+        GitRefManager.writeRef({ fs, gitdir, ref, value }),
+        GitRefManager.writeSymbolicRef({
+          fs,
+          gitdir,
+          ref,
+          value: 'refs/heads/master',
+        }),
+      ])
+      expect(await fs.exists(join(gitdir, ref))).toBe(true)
+    }
+  })
+
+  it('concurrent updateRemoteRefs calls fetching the same tag succeed over an empty directory', async () => {
+    const { fs, gitdir } = await makeFixture('test-GitRefManager')
+    const value = '1'.repeat(40)
+    for (let i = 0; i < 20; i++) {
+      await fs.mkdir(join(gitdir, `refs/tags/race${i}`))
+      const update = () =>
+        GitRefManager.updateRemoteRefs({
+          fs,
+          gitdir,
+          remote: 'origin',
+          refs: new Map([[`refs/tags/race${i}`, value]]),
+          symrefs: new Map(),
+          tags: true,
+          refspecs: ['+refs/heads/*:refs/remotes/origin/*'],
+        })
+      await Promise.all([update(), update()])
+      expect(
+        await GitRefManager.resolve({ fs, gitdir, ref: `refs/tags/race${i}` })
+      ).toEqual(value)
+    }
+  })
 })

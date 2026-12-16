@@ -219,6 +219,9 @@ export class GitRefManager {
     }
     // Add all tags if the fetch tags argument is true.
     const packedMap = await GitRefManager.packedRefs({ fs, gitdir })
+    // Tags are only written when nothing conflicts. The check below is a quick
+    // pre-filter; it is repeated under the ref's lock right before writing.
+    const optionalRefs = new Set()
     for (const serverRef of tagRefsToWrite) {
       // Git's behavior is to only fetch tags that do not conflict with tags already present.
       // A tag `release` also conflicts with a local tag `release/1.0`.
@@ -229,15 +232,18 @@ export class GitRefManager {
         // Always use the object id of the tag itself, and not the peeled object id.
         const oid = refs.get(serverRef)
         actualRefsToWrite.set(serverRef, oid)
+        optionalRefs.add(serverRef)
       }
     }
     // Combine refs and symrefs giving symrefs priority
     for (const [serverRef, translatedRef] of refTranslations) {
       const value = refs.get(serverRef)
       actualRefsToWrite.set(translatedRef, value)
+      optionalRefs.delete(translatedRef)
     }
     for (const [translatedRef, value] of symrefTranslations) {
       actualRefsToWrite.set(translatedRef, value)
+      optionalRefs.delete(translatedRef)
     }
     // If `prune` argument is true, clear out the existing local refspec roots
     const pruned = []
@@ -276,10 +282,24 @@ export class GitRefManager {
     // are .git/refs/remotes/origin/refs/remotes/remote_mirror_3059
     // and .git/refs/remotes/origin/refs/merge-requests
     for (const [key, value] of actualRefsToWrite) {
-      await clearRefPath(fs, gitdir, key)
-      await acquireLock(key, async () =>
-        fs.write(join(gitdir, key), `${value.trim()}\n`, 'utf8')
-      )
+      // Looking at the path, clearing it and writing must happen under one
+      // lock, or a concurrent writer to the same ref can turn the directory
+      // into a file in between.
+      await acquireLock(key, async () => {
+        // `GitRefManager.exists` takes this same lock, so look at the path directly.
+        if (optionalRefs.has(key)) {
+          const stats = await fs.lstat(join(gitdir, key))
+          if (
+            (stats && !stats.isDirectory()) ||
+            packedMap.has(key) ||
+            (await hasNestedRefs({ fs, gitdir, ref: key, packedMap }))
+          ) {
+            return
+          }
+        }
+        await clearRefPath(fs, gitdir, key)
+        await fs.write(join(gitdir, key), `${value.trim()}\n`, 'utf8')
+      })
     }
     return { pruned }
   }
@@ -301,10 +321,10 @@ export class GitRefManager {
     if (!value.match(/[0-9a-f]{40}/)) {
       throw new InvalidOidError(value)
     }
-    await prepareRefPath({ fs, gitdir, ref })
-    await acquireLock(ref, async () =>
-      fs.write(join(gitdir, ref), `${value.trim()}\n`, 'utf8')
-    )
+    await acquireLock(ref, async () => {
+      await prepareRefPath({ fs, gitdir, ref })
+      await fs.write(join(gitdir, ref), `${value.trim()}\n`, 'utf8')
+    })
   }
 
   /**
@@ -319,10 +339,10 @@ export class GitRefManager {
    */
   static async writeSymbolicRef({ fs, gitdir, ref, value }) {
     assertWritableRef(ref)
-    await prepareRefPath({ fs, gitdir, ref })
-    await acquireLock(ref, async () =>
-      fs.write(join(gitdir, ref), 'ref: ' + `${value.trim()}\n`, 'utf8')
-    )
+    await acquireLock(ref, async () => {
+      await prepareRefPath({ fs, gitdir, ref })
+      await fs.write(join(gitdir, ref), 'ref: ' + `${value.trim()}\n`, 'utf8')
+    })
   }
 
   /**
