@@ -265,7 +265,6 @@ export async function _fetch({
   for (const oid of response.unshallows) {
     oids.delete(oid)
   }
-  await GitShallowManager.write({ fs, gitdir, oids })
   // Update local remote refs
   if (singleBranch) {
     const refs = new Map([[fullref, oid]])
@@ -390,5 +389,8 @@ export async function _fetch({
     })
     await fs.write(fullpath.replace(/\.pack$/, '.idx'), await idx.toBuffer())
   }
+  // Like canonical git, write .git/shallow only once the new objects are
+  // stored, so a download that fails leaves it as it was.
+  await GitShallowManager.write({ fs, gitdir, oids })
   return res
 }

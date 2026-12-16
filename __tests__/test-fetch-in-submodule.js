@@ -498,4 +498,54 @@ describe('fetch', () => {
       expect(fetchHeadDescription).not.toContain('testpassword')
     }
   })
+
+  it('a shallow fetch that fails part way leaves .git/shallow as it was', async () => {
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    await fetch({ fs, http, dir, gitdir, url, depth: 1, singleBranch: true })
+    expect(await fs.read(`${gitdirsmfullpath}/shallow`, 'utf8')).toEqual(
+      '97c024f73eaab2781bf3691597bc7c833cb0e22f\n'
+    )
+    // The server's reply is cut off in the middle of the packfile.
+    const cutShortHttp = {
+      async request(...args) {
+        const response = await http.request(...args)
+        if (
+          response.headers['content-type'] ===
+          'application/x-git-upload-pack-result'
+        ) {
+          const chunks = []
+          for await (const chunk of response.body) chunks.push(chunk)
+          const body = Buffer.concat(chunks)
+          const cut = body.indexOf('PACK') + 20
+          response.body = [body.slice(0, cut)].values()
+        }
+        return response
+      },
+    }
+    let error
+    try {
+      await fetch({
+        fs,
+        http: cutShortHttp,
+        dir,
+        gitdir,
+        url,
+        depth: 2,
+        singleBranch: true,
+      })
+    } catch (e) {
+      error = e
+    }
+    expect(error).toBeDefined()
+    expect(await fs.read(`${gitdirsmfullpath}/shallow`, 'utf8')).toEqual(
+      '97c024f73eaab2781bf3691597bc7c833cb0e22f\n'
+    )
+    // The same deepen succeeds when the reply is complete.
+    await fetch({ fs, http, dir, gitdir, url, depth: 2, singleBranch: true })
+    expect(await fs.read(`${gitdirsmfullpath}/shallow`, 'utf8')).toEqual(
+      'c82587c97be8f9a10088590e06c9d0f767ed5c4a\n'
+    )
+  })
 })
