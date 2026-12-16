@@ -100,6 +100,7 @@ export async function writeTreeChanges({
   const isStage = treePair[1] === 'stage'
   const config = await GitConfigManager.get({ fs, gitdir })
   const filemode = (await config.get('core.filemode')) !== false
+  const symlinks = (await config.get('core.symlinks')) !== false
   const trees = treePair.map(t => (typeof t === 'string' ? _TreeMap[t]() : t))
 
   const isRegularFile = mode => mode === 0o100644 || mode === 0o100755
@@ -119,13 +120,17 @@ export async function writeTreeChanges({
       const stageMode = await stage.mode()
       const headMode = head ? await head.mode() : undefined
       // With core.filemode=false or an unknown workdir mode (e.g. mode 0),
-      // preserve tracked regular-file executable bits from the baseline tree
-      // instead of downgrading them to 100644.
-      const mode =
-        !isStage &&
+      // preserve tracked regular-file executable bits from the baseline tree.
+      // With core.symlinks=false, preserve tracked 120000 symlink modes when
+      // the workdir holds their plain-file link-text representation.
+      const keepRegularMode =
         (!filemode || stage._modeUnknown) &&
         isRegularFile(headMode) &&
         isRegularFile(stageMode)
+      const keepSymlinkAsPlain =
+        !symlinks && headMode === 0o120000 && isRegularFile(stageMode)
+      const mode =
+        !isStage && (keepRegularMode || keepSymlinkAsPlain)
           ? headMode
           : stageMode
       const stageOid = await stage.oid()

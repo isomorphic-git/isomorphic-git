@@ -210,7 +210,12 @@ async function findLocalChanges({
     trees: [TREE({ ref: baseTree }), TREE({ ref: theirTree })],
     map: async (filepath, [base, their]) => {
       if (filepath === '.') return
-      if (base && their && (await base.oid()) === (await their.oid())) {
+      if (
+        base &&
+        their &&
+        (await base.oid()) === (await their.oid()) &&
+        (await base.mode()) === (await their.mode())
+      ) {
         return null
       }
       const types = [
@@ -233,13 +238,15 @@ async function findLocalChanges({
       if (!allTracked && !changed.some(path => worthWalking(filepath, path))) {
         return null
       }
-      const headOid =
-        head && (await head.type()) === 'blob' ? await head.oid() : undefined
+      const headIsBlob = head && (await head.type()) === 'blob'
+      const headOid = headIsBlob ? await head.oid() : undefined
+      const headMode = headIsBlob ? await head.mode() : undefined
       if (!changed.includes(filepath) && !(allTracked && headOid)) return
 
       const stageOid = stage ? await stage.oid() : undefined
+      const stageMode = stage ? await stage.mode() : undefined
       // Staged changes would be replaced by the cherry-picked version.
-      if (stageOid !== headOid) return filepath
+      if (stageOid !== headOid || stageMode !== headMode) return filepath
       // A file missing from the working tree has nothing to lose.
       if (!workdir) return
       // Untracked files, directories in the way, and unstaged edits.

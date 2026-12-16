@@ -18,6 +18,9 @@ import {
   remove,
   setConfig,
   status,
+  statusMatrix,
+  updateIndex,
+  writeBlob,
 } from 'isomorphic-git'
 import { GitIndexManager } from 'isomorphic-git/internal-apis'
 
@@ -792,5 +795,68 @@ describe('cherryPick', () => {
     expect(await status({ fs, dir, gitdir, filepath: 'gone.txt' })).toBe(
       'absent'
     )
+  })
+  it('cherry-pick of a mode-only commit refuses when index or working tree has local changes', async () => {
+    const { fs, dir, gitdir } = await makeFixture('tmp-cherry-mode-only')
+    await init({ fs, dir, gitdir })
+    const author = {
+      name: 'Author',
+      email: 'author@example.com',
+      timestamp: 1600000000,
+      timezoneOffset: 0,
+    }
+    const baseBlob = Buffer.from('base\n')
+    const baseOid = await writeBlob({ fs, dir, gitdir, blob: baseBlob })
+    await fs._writeFile(join(dir, 'f'), baseBlob)
+    await updateIndex({
+      fs,
+      dir,
+      gitdir,
+      filepath: 'f',
+      oid: baseOid,
+      mode: 0o100644,
+      add: true,
+    })
+    const baseCommit = await gitCommit({
+      fs,
+      dir,
+      gitdir,
+      message: 'base',
+      author,
+    })
+
+    await branch({ fs, dir, gitdir, ref: 'feature' })
+    await checkout({ fs, dir, gitdir, ref: 'feature' })
+    await updateIndex({
+      fs,
+      dir,
+      gitdir,
+      filepath: 'f',
+      oid: baseOid,
+      mode: 0o100755,
+    })
+    const featureOid = await gitCommit({
+      fs,
+      dir,
+      gitdir,
+      message: 'chmod +x f',
+      author,
+    })
+
+    await checkout({ fs, dir, gitdir, ref: 'master' })
+    await fs._writeFile(join(dir, 'f'), 'staged\n')
+    await add({ fs, dir, gitdir, filepath: 'f' })
+    await fs._writeFile(join(dir, 'f'), 'local\n')
+
+    let error = null
+    try {
+      await cherryPick({ fs, dir, gitdir, oid: featureOid, committer: author })
+    } catch (e) {
+      error = e
+    }
+    expect(error && error.code).toBe(Errors.CherryPickLocalChangesError.code)
+    expect(await resolveRef({ fs, dir, gitdir, ref: 'HEAD' })).toBe(baseCommit)
+    expect(await fs.read(join(dir, 'f'), 'utf8')).toBe('local\n')
+    expect(await statusMatrix({ fs, dir, gitdir })).toEqual([['f', 1, 2, 3]])
   })
 })

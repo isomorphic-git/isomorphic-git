@@ -284,6 +284,14 @@ export async function _checkout({
         })
     )
 
+    const regularWritesByLower = collectRegularWritesByLower(ops)
+    const getCollidingRegularPaths = (fullpath, mode) =>
+      mode === 0o120000
+        ? (regularWritesByLower.get(fullpath.toLowerCase()) || []).filter(
+            p => p !== fullpath
+          )
+        : []
+
     if (nonBlocking) {
       // Filter eligible operations first
       const eligibleOps = ops.filter(
@@ -312,6 +320,7 @@ export async function _checkout({
                 oid,
                 mode,
                 chmod,
+                getCollidingRegularPaths(fullpath, mode),
               ])
         ),
         onProgress,
@@ -370,12 +379,18 @@ export async function _checkout({
                       })
                       await writeCheckoutEntry({
                         fs,
+                        dir,
+                        fullpath,
                         filepath,
                         oid,
                         object,
                         mode,
                         chmod,
                         method,
+                        collidingRegularPaths: getCollidingRegularPaths(
+                          fullpath,
+                          mode
+                        ),
                       })
                     }
 
@@ -466,13 +481,26 @@ async function analyze({
   restoreFromIndex,
 }) {
   let count = 0
+  let configPromise
   let filemode
+  let symlinks
+  const getConfig = async () => {
+    if (!configPromise) {
+      configPromise = GitConfigManager.get({ fs, gitdir })
+    }
+    return configPromise
+  }
   const getFilemode = async () => {
     if (filemode === undefined) {
-      const config = await GitConfigManager.get({ fs, gitdir })
-      filemode = Boolean(await config.get('core.filemode'))
+      filemode = Boolean(await (await getConfig()).get('core.filemode'))
     }
     return filemode
+  }
+  const getSymlinks = async () => {
+    if (symlinks === undefined) {
+      symlinks = (await (await getConfig()).get('core.symlinks')) !== false
+    }
+    return symlinks
   }
   const ops = await _walk({
     fs,
@@ -702,12 +730,18 @@ async function analyze({
               const commitMode = await commit.mode()
               const stageMode = await stage.mode()
               const workdirMode = workdir ? await workdir.mode() : undefined
+              const workdirIsLink =
+                workdirMode !== undefined && workdirMode >> 12 === 0b1010
+              const commitIsLink = commitMode >> 12 === 0b1010
               const isTypeChange =
                 workdirMode !== undefined &&
-                (workdirMode >> 12 === 0b1010) !== (commitMode >> 12 === 0b1010)
+                workdirIsLink !== commitIsLink &&
+                (!commitIsLink || (await getSymlinks()))
               const isFilemodeMismatch =
                 workdirMode !== undefined &&
                 !workdir._modeUnknown &&
+                !workdirIsLink &&
+                !commitIsLink &&
                 (await getFilemode()) &&
                 workdirMode !== commitMode
               // Has file mode changed? (With force, also reset unstaged workdir mode/type edits.)
@@ -890,7 +924,7 @@ async function updateIndex({ index, fullpath, stats, oid }) {
 }
 async function updateWorkingDir(
   { fs, cache, gitdir, dir },
-  [method, fullpath, oid, mode, chmod]
+  [method, fullpath, oid, mode, chmod, collidingRegularPaths]
 ) {
   const filepath = `${dir}/${fullpath}`
   if (method !== 'create-index' && method !== 'mkdir-index') {
@@ -898,12 +932,15 @@ async function updateWorkingDir(
     const { object } = await readObject({ fs, cache, gitdir, oid })
     await writeCheckoutEntry({
       fs,
+      dir,
+      fullpath,
       filepath,
       oid,
       object,
       mode,
       chmod,
       method,
+      collidingRegularPaths,
     })
   }
   const stats = await fs.lstat(filepath)
@@ -920,20 +957,74 @@ async function updateWorkingDir(
   return [fullpath, oid, stats]
 }
 
+function collectRegularWritesByLower(ops) {
+  const byLower = new Map()
+  for (const [method, fullpath, , mode] of ops) {
+    if (
+      (method === 'create' ||
+        method === 'update' ||
+        method === 'update-dir-to-blob') &&
+      mode !== 0o120000
+    ) {
+      const lower = fullpath.toLowerCase()
+      const list = byLower.get(lower) || []
+      list.push(fullpath)
+      byLower.set(lower, list)
+    }
+  }
+  return byLower
+}
+
+/**
+ * Return true if any path in `others` (which has the same case-folded name as
+ * `fullpath`) maps to the same on-disk entry on this filesystem.
+ */
+async function sharesDestinationOnDisk(fs, dir, fullpath, others) {
+  const partsA = fullpath.split('/')
+  for (const other of others) {
+    const partsB = other.split('/')
+    if (partsA.length !== partsB.length) continue
+    let prefix = dir
+    let distinct = true
+    for (let i = 0; i < partsA.length; i++) {
+      if (partsA[i] !== partsB[i]) {
+        const names = await fs.readdir(prefix)
+        if (!names.includes(partsA[i]) || !names.includes(partsB[i])) {
+          distinct = false
+          break
+        }
+      }
+      prefix = `${prefix}/${partsA[i]}`
+    }
+    if (!distinct) return true
+  }
+  return false
+}
+
 async function writeCheckoutEntry({
   fs,
+  dir,
+  fullpath,
   filepath,
   oid,
   object,
   mode,
   chmod,
   method,
+  collidingRegularPaths,
 }) {
   if (chmod) {
-    // Note: the mode option of fs.write only works when creating files,
-    // not updating them. Since the `fs` plugin doesn't expose `chmod` this
-    // is our only option.
-    await fs.rm(filepath)
+    const collides =
+      mode === 0o120000 &&
+      collidingRegularPaths &&
+      collidingRegularPaths.length > 0 &&
+      (await sharesDestinationOnDisk(fs, dir, fullpath, collidingRegularPaths))
+    if (!collides) {
+      // Note: the mode option of fs.write only works when creating files,
+      // not updating them. Since the `fs` plugin doesn't expose `chmod` this
+      // is our only option.
+      await fs.rm(filepath)
+    }
   }
   if (mode !== 0o120000 || method === 'update') {
     // When updating a symlink, remove only an existing symlink so retargeting

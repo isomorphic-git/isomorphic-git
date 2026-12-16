@@ -150,6 +150,14 @@ describeIf(
         value: 't@t',
       })
 
+      await git.setConfig({
+        fs,
+        dir,
+        gitdir,
+        path: 'core.symlinks',
+        value: true,
+      })
+
       await fsp.writeFile(join(dir, 'as_file'), 'same-bytes')
       await fsp.symlink('same-bytes', join(dir, 'as_link'))
       await git.add({ fs, dir, gitdir, filepath: '.' })
@@ -243,5 +251,82 @@ describeIf(
         expect((await fsp.lstat(join(dir, 'exec.sh'))).mode & 0o100).toBe(0)
       })
     }
+
+    it('preserves plain-file symlink representations on clean stash push and forced checkout when core.symlinks is false', async () => {
+      const { fs, dir, gitdir } = await makeFixture('test-core-symlinks-false')
+      await git.init({ fs, dir, gitdir })
+      await git.setConfig({ fs, dir, gitdir, path: 'user.name', value: 't' })
+      await git.setConfig({
+        fs,
+        dir,
+        gitdir,
+        path: 'user.email',
+        value: 't@t',
+      })
+      await git.setConfig({
+        fs,
+        dir,
+        gitdir,
+        path: 'core.filemode',
+        value: true,
+      })
+      await git.setConfig({
+        fs,
+        dir,
+        gitdir,
+        path: 'core.symlinks',
+        value: false,
+      })
+
+      await fsp.writeFile(join(dir, 'link'), 'target.txt')
+      const linkOid = await git.writeBlob({
+        fs,
+        dir,
+        gitdir,
+        blob: Buffer.from('target.txt'),
+      })
+      await git.updateIndex({
+        fs,
+        dir,
+        gitdir,
+        filepath: 'link',
+        oid: linkOid,
+        mode: 0o120000,
+        add: true,
+      })
+      await git.commit({ fs, dir, gitdir, message: 'symlink entry', author })
+
+      const noSymlinkFs = {
+        ...fs,
+        promises: {
+          ...fs.promises,
+          symlink: async () => {
+            throw Object.assign(new Error('Operation not permitted'), {
+              code: 'EPERM',
+            })
+          },
+        },
+      }
+
+      let stashErr = null
+      try {
+        await git.stash({ fs: noSymlinkFs, dir, gitdir, op: 'push' })
+      } catch (e) {
+        stashErr = e
+      }
+      expect(stashErr && stashErr.code).toBe(git.Errors.NotFoundError.code)
+      expect((await fsp.lstat(join(dir, 'link'))).isSymbolicLink()).toBe(false)
+      expect(await fsp.readFile(join(dir, 'link'), 'utf8')).toBe('target.txt')
+
+      await git.checkout({
+        fs: noSymlinkFs,
+        dir,
+        gitdir,
+        ref: 'master',
+        force: true,
+      })
+      expect((await fsp.lstat(join(dir, 'link'))).isSymbolicLink()).toBe(false)
+      expect(await fsp.readFile(join(dir, 'link'), 'utf8')).toBe('target.txt')
+    })
   }
 )
