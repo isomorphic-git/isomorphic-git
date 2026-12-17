@@ -635,6 +635,38 @@ describe('merge', () => {
     }
     expect(error).not.toBeNull()
     expect(error.code).toBe(Errors.NotFoundError.code)
+    // Nor with abortOnConflict: false, which must still report the conflict
+    // without writing it to the index or the working tree
+    const status = await statusMatrix({ fs, dir, gitdir, filepaths: ['o.txt'] })
+    error = null
+    try {
+      await merge({
+        fs,
+        dir,
+        gitdir,
+        ours: 'master',
+        theirs: 'other',
+        author,
+        dryRun: true,
+        abortOnConflict: false,
+      })
+    } catch (e) {
+      error = e
+    }
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.MergeConflictError.code)
+    expect(await fs.read(`${dir}/o.txt`, 'utf8')).toBe('other content\n')
+    expect(
+      await statusMatrix({ fs, dir, gitdir, filepaths: ['o.txt'] })
+    ).toEqual(status)
+    error = null
+    try {
+      await readBlob({ fs, gitdir, oid: conflictOid })
+    } catch (e) {
+      error = e
+    }
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.NotFoundError.code)
     // A real merge does write that blob
     error = null
     try {

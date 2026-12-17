@@ -54,6 +54,9 @@ export async function mergeTree({
   const ourTree = TREE({ ref: ourOid })
   const baseTree = TREE({ ref: baseOid })
   const theirTree = TREE({ ref: theirOid })
+  // A dry run reports conflicts but writes the result nowhere: not in the
+  // index, not in the working tree (its blobs and trees are not stored).
+  const writeResult = !abortOnConflict && !dryRun
 
   const unmergedFiles = []
   const bothModified = []
@@ -159,7 +162,7 @@ export async function mergeTree({
               if (!r.cleanMerge) {
                 unmergedFiles.push(filepath)
                 bothModified.push(filepath)
-                if (!abortOnConflict) {
+                if (writeResult) {
                   let baseOid = ''
                   if (base && (await base.type()) === 'blob') {
                     baseOid = await base.oid()
@@ -175,10 +178,9 @@ export async function mergeTree({
                   index.insert({ filepath, oid: ourOid, stage: 2 })
                   index.insert({ filepath, oid: theirOid, stage: 3 })
                 }
-              } else if (!abortOnConflict && !dryRun) {
-                // A dry run did not write the merged blob, so it must not
-                // be staged. Stage the merged mode too: without stats the
-                // file would be staged as 100644.
+              } else if (writeResult) {
+                // Stage the merged mode too: without stats the file would
+                // be staged as 100644.
                 index.insert({
                   filepath,
                   oid: r.mergeResult.oid,
@@ -209,7 +211,7 @@ export async function mergeTree({
           ) {
             unmergedFiles.push(filepath)
             deleteByUs.push(filepath)
-            if (!abortOnConflict) {
+            if (writeResult) {
               const baseOid = await base.oid()
               const theirOid = await theirs.oid()
 
@@ -237,7 +239,7 @@ export async function mergeTree({
           ) {
             unmergedFiles.push(filepath)
             deleteByTheirs.push(filepath)
-            if (!abortOnConflict) {
+            if (writeResult) {
               const baseOid = await base.oid()
               const ourOid = await ours.oid()
 
@@ -314,7 +316,7 @@ export async function mergeTree({
   })
 
   if (unmergedFiles.length !== 0) {
-    if (dir && !abortOnConflict) {
+    if (dir && writeResult) {
       await _walk({
         fs,
         cache,
