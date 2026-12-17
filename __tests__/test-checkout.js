@@ -1836,6 +1836,7 @@ describe('checkout', () => {
       expect(error).not.toBeNull()
       expect(error.code).toBe(Errors.UnmergedPathsError.code)
       expect(error.data.filepaths).toEqual(['a.txt', 'c.txt'])
+      expect(error.message).toContain('unmerged files: a.txt, c.txt.')
     }
     expect(await currentBranch({ fs, dir, gitdir })).toBe('master')
     expect(await fs.read(`${dir}/a.txt`, 'utf8')).toContain('<<<<<<<')
