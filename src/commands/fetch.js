@@ -244,25 +244,9 @@ export async function _fetch({
   // Work out the 'shallow' and 'unshallow' commands to apply
   const added = new Set()
   for (const oid of response.shallows) {
-    if (!oids.has(oid)) {
-      // this is in a try/catch mostly because my old test fixtures are missing objects
-      try {
-        // server says it's shallow, but do we have the parents?
-        const { object } = await readObject({ fs, cache, gitdir, oid })
-        const commit = new GitCommit(object)
-        const hasParents = await Promise.all(
-          commit
-            .headers()
-            .parent.map(oid => hasObject({ fs, cache, gitdir, oid }))
-        )
-        const haveAllParents =
-          hasParents.length === 0 || hasParents.every(has => has)
-        if (!haveAllParents) {
-          added.add(oid)
-        }
-      } catch (err) {
-        added.add(oid)
-      }
+    // server says it's shallow, but do we have the parents?
+    if (!oids.has(oid) && !(await haveAllParents({ fs, cache, gitdir, oid }))) {
+      added.add(oid)
     }
   }
   // Update local remote refs
@@ -404,8 +388,34 @@ export async function _fetch({
   await GitShallowManager.update({
     fs,
     gitdir,
-    add: added,
-    remove: response.unshallows,
+    async change(shallows) {
+      // If another fetch changed the file meanwhile, it may also have stored
+      // the parents of a commit this fetch found shallow, so check again.
+      const changed =
+        shallows.size !== oids.size || [...oids].some(oid => !shallows.has(oid))
+      for (const oid of added) {
+        if (!changed || !(await haveAllParents({ fs, cache, gitdir, oid }))) {
+          shallows.add(oid)
+        }
+      }
+      for (const oid of response.unshallows) {
+        shallows.delete(oid)
+      }
+    },
   })
   return res
+}
+
+async function haveAllParents({ fs, cache, gitdir, oid }) {
+  // this is in a try/catch mostly because my old test fixtures are missing objects
+  try {
+    const { object } = await readObject({ fs, cache, gitdir, oid })
+    const commit = new GitCommit(object)
+    const hasParents = await Promise.all(
+      commit.headers().parent.map(oid => hasObject({ fs, cache, gitdir, oid }))
+    )
+    return hasParents.length === 0 || hasParents.every(has => has)
+  } catch (err) {
+    return false
+  }
 }
