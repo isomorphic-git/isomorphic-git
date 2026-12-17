@@ -91,6 +91,9 @@ export async function _checkout({
     })
   }
 
+  // A checkout of paths that leaves HEAD alone, like `git checkout -- <path>`
+  // or `git checkout <ref> -- <path>`.
+  const pathsOnly = filepaths != null && filepaths.length > 0 && !!noUpdateHead
   // Refuse before anything is written, the remote tracking branch included.
   const { unmergedPaths, skipPaths } = noCheckout
     ? { unmergedPaths: [], skipPaths: [] }
@@ -99,7 +102,7 @@ export async function _checkout({
         cache,
         gitdir,
         filepaths,
-        noUpdateHead,
+        pathsOnly,
         force,
         restoreFromIndex,
       })
@@ -148,6 +151,7 @@ export async function _checkout({
         force,
         filepaths,
         restoreFromIndex,
+        pathsOnly,
         unmergedPaths,
         skipPaths,
       })
@@ -394,9 +398,10 @@ export async function _checkout({
                         // is our only option.
                         await fs.rm(filepath)
                       }
-                      if (mode !== 0o120000) {
-                        await removeSymlinkAt(fs, filepath)
-                      }
+                      // Remove a symlink already there: a file must not be
+                      // written through it, and a new symlink cannot be
+                      // created over it.
+                      await removeSymlinkAt(fs, filepath)
                       if (mode === 0o100644) {
                         // regular file
                         await fs.write(filepath, object)
@@ -500,6 +505,7 @@ async function analyze({
   force,
   filepaths,
   restoreFromIndex,
+  pathsOnly,
   unmergedPaths,
   skipPaths,
 }) {
@@ -657,15 +663,15 @@ async function analyze({
         // Something in stage but not in the commit OR the workdir.
         // Note: I verified this behavior against canonical git.
         case '100': {
-          // Without force, only a checkout of paths from a commit gets here:
-          // git leaves an unmerged path that the commit lacks as it is.
-          if (unmerged && !force) return
+          // Like git, a checkout of paths from a commit, forced or not, leaves
+          // an unmerged path that the commit lacks as it is.
+          if (unmerged && pathsOnly) return
           return ['delete-index', fullpath]
         }
         // Deleted entries
         // TODO: How to handle if stage type and workdir type mismatch?
         case '101': {
-          if (unmerged && !force) return
+          if (unmerged && pathsOnly) return
           switch (await stage.type()) {
             case 'tree': {
               if (workdir && (await workdir.type()) !== 'tree') {
@@ -887,7 +893,7 @@ async function analyze({
  * @param {any} args.cache
  * @param {string} args.gitdir
  * @param {string[]} [args.filepaths]
- * @param {boolean} [args.noUpdateHead]
+ * @param {boolean} args.pathsOnly
  * @param {boolean} [args.force]
  * @param {boolean} [args.restoreFromIndex]
  * @returns {Promise<{ unmergedPaths: string[], skipPaths: string[] }>} the
@@ -898,7 +904,7 @@ async function checkUnmergedPaths({
   cache,
   gitdir,
   filepaths,
-  noUpdateHead,
+  pathsOnly,
   force,
   restoreFromIndex,
 }) {
@@ -916,7 +922,6 @@ async function checkUnmergedPaths({
     }
     return { unmergedPaths, skipPaths }
   }
-  const pathsOnly = filepaths != null && filepaths.length > 0 && noUpdateHead
   if (!pathsOnly && !force) throw new UnmergedPathsError(unmergedPaths)
   return { unmergedPaths, skipPaths: [] }
 }
@@ -990,9 +995,9 @@ async function updateWorkingDir(
     if (chmod) {
       await fs.rm(filepath)
     }
-    if (mode !== 0o120000) {
-      await removeSymlinkAt(fs, filepath)
-    }
+    // Remove a symlink already there: a file must not be written through it,
+    // and a new symlink cannot be created over it.
+    await removeSymlinkAt(fs, filepath)
     if (mode === 0o100644) {
       // regular file
       await fs.write(filepath, object)

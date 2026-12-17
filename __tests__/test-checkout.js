@@ -1968,6 +1968,30 @@ describe('checkout', () => {
     expect(await currentBranch({ fs, dir, gitdir })).toBe('master')
   })
 
+  it('checkout of paths from a commit with force still leaves unmerged paths the commit lacks', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    await makeConflict({ fs, dir, gitdir })
+    const unmergedPaths = () =>
+      GitIndexManager.acquire(
+        { fs, gitdir, cache: {} },
+        async index => index.unmergedPaths
+      )
+    // `git checkout -f HEAD -- .` resolves a.txt and keeps the stages of
+    // c.txt, which HEAD does not have.
+    await checkout({
+      fs,
+      dir,
+      gitdir,
+      ref: 'HEAD',
+      filepaths: ['.'],
+      noUpdateHead: true,
+      force: true,
+    })
+    expect(await fs.read(`${dir}/a.txt`, 'utf8')).toBe('ours\n')
+    expect(await fs.read(`${dir}/c.txt`, 'utf8')).toBe('theirs\n')
+    expect(await unmergedPaths()).toEqual(['c.txt'])
+  })
+
   it('checkout compares an unmerged path with the commit by all of its stages', async () => {
     const { fs, dir, gitdir } = await makeFixture('test-empty')
     await makeModeConflict({ fs, dir, gitdir })
