@@ -14,12 +14,13 @@ function trustino() {
 }
 
 export class GitWalkerFs {
-  constructor({ fs, dir, gitdir, cache, refresh = true }) {
+  constructor({ fs, dir, gitdir, cache, refresh = true, lenient = false }) {
     this.fs = fs
     this.cache = cache
     this.dir = dir
     this.gitdir = gitdir
     this.refresh = refresh
+    this.lenient = lenient
     // Index entries whose stat info needs a refresh. `flush` writes them to
     // the index together when the walk is finished.
     this.refreshQueue = []
@@ -181,7 +182,7 @@ export class GitWalkerFs {
                 stage.flags.stage === 0 &&
                 oid === stage.oid &&
                 (!trustMode || stats.mode === stage.mode) &&
-                compareStats(stats, stage, trustMode, trustino())
+                compareStats(stage, stats, trustMode, trustino(), self.lenient)
               ) {
                 // A refresh renews the cached stats of an unchanged file,
                 // never its mode.
@@ -270,7 +271,8 @@ export class GitWalkerFs {
     // With no mode from the file system there is none to compare, as with
     // `core.filemode` false.
     const trustMode = entry._modeUnknown ? false : filemode
-    const changed = !stage || compareStats(stats, stage, trustMode, trustino())
+    const changed =
+      !stage || compareStats(stage, stats, trustMode, trustino(), this.lenient)
     return { stats, trustMode, changed }
   }
 
