@@ -21,6 +21,14 @@ function isNotFoundError(err) {
 // hold with CRLF, false none. The `text`, `crlf` (its old name) and `eol`
 // attributes decide, then `core.autocrlf`.
 function crlfAction(attributes = new Map(), autocrlf) {
+  // git converts a file with a `working-tree-encoding` other than UTF-8 to
+  // UTF-8 before it converts line endings. isomorphic-git does not convert
+  // encodings, so it keeps the bytes: a CR byte there can be part of a
+  // character.
+  const encoding = attributes.get('working-tree-encoding')
+  if (typeof encoding === 'string' && !/^(utf-?8)?$/i.test(encoding)) {
+    return false
+  }
   for (const name of ['text', 'crlf']) {
     const value = attributes.get(name)
     if (value === true || value === 'input') return 'text'

@@ -262,7 +262,7 @@ describeWithGit('.gitattributes compared with the git command line', () => {
     'lf.txt': '610a620a',
     'mixed.txt': '610a620d0a',
     'bom.txt': 'efbbbf610d0a',
-    'nul.dat': '6100620d0a',
+    'nulbyte.dat': '6100620d0a',
     'lonecr.txt': '610d620d0a',
     'control.dat': '61010d0a',
     'eof.txt': '610d0a1a',
@@ -290,6 +290,14 @@ describeWithGit('.gitattributes compared with the git command line', () => {
     ],
     [{}, { '.gitattributes': '*.txt crlf\n*.dat crlf=input\nsub/* -crlf\n' }],
     [{}, { '.gitattributes': '[attr]lf text eol=lf\n*.txt lf\n' }],
+    // git treats a UTF-8 or empty working-tree-encoding as no encoding
+    [
+      {},
+      {
+        '.gitattributes':
+          '* text working-tree-encoding=UTF-8\n*.dat working-tree-encoding=utf8\nsub/** working-tree-encoding=\n',
+      },
+    ],
     [
       {},
       {

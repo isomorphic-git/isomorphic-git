@@ -481,6 +481,38 @@ describe('add', () => {
       ]).toEqual([filepath, blob])
     }
   })
+  it('git add keeps the bytes of a file with a working-tree-encoding', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+    await init({ fs, dir, gitdir })
+    await fs.write(
+      `${dir}/.gitattributes`,
+      [
+        '* text',
+        '*.utf16 working-tree-encoding=UTF-16LE',
+        '*.utf8 working-tree-encoding=utf8',
+        '*.empty working-tree-encoding=',
+      ].join('\n')
+    )
+    // U+0D05 then LF in UTF-16LE: its 0d byte is not a CR. git stores this
+    // file as UTF-8 (e0b4850a); isomorphic-git does not convert encodings, so
+    // it keeps the bytes instead of breaking the character. Like in git, a
+    // UTF-8 or empty encoding means no encoding.
+    const cases = {
+      'x.utf16': ['050d0a00', '050d0a00'],
+      'x.utf8': ['610d0a', '610a'],
+      'x.empty': ['610d0a', '610a'],
+    }
+    for (const [filepath, [content]] of Object.entries(cases)) {
+      await fs.write(`${dir}/${filepath}`, Buffer.from(content, 'hex'))
+    }
+    await add({ fs, dir, gitdir, filepath: '.' })
+    for (const [filepath, [, blob]] of Object.entries(cases)) {
+      expect([
+        filepath,
+        await stagedHex({ fs, dir, gitdir, filepath }),
+      ]).toEqual([filepath, blob])
+    }
+  })
   it('git add with parallel=false applies the rules of a subfolder', async () => {
     const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
     await init({ fs, dir, gitdir })
