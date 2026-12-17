@@ -17,6 +17,16 @@ import { acquireLock } from '../utils/lock.js'
 
 import { GitConfigManager } from './GitConfigManager.js'
 
+// Deleting `a/b` leaves the directory `a` behind, and a loose ref cannot be
+// written over a directory. Remove it first, as git does. A non-empty one still
+// holds refs, so rmdir throws ENOTEMPTY instead of letting them be overwritten.
+async function writeRefFile(fs, gitdir, ref, contents) {
+  const filepath = join(gitdir, ref)
+  const stat = await fs.lstat(filepath)
+  if (stat && stat.isDirectory()) await fs.rmdir(filepath)
+  await fs.write(filepath, contents, 'utf8')
+}
+
 // @see https://git-scm.com/docs/git-rev-parse.html#_specifying_revisions
 const refpaths = ref => [
   `${ref}`,
@@ -205,7 +215,7 @@ export class GitRefManager {
     // and .git/refs/remotes/origin/refs/merge-requests
     for (const [key, value] of actualRefsToWrite) {
       await acquireLock(key, async () =>
-        fs.write(join(gitdir, key), `${value.trim()}\n`, 'utf8')
+        writeRefFile(fs, gitdir, key, `${value.trim()}\n`)
       )
     }
     return { pruned }
@@ -229,7 +239,7 @@ export class GitRefManager {
       throw new InvalidOidError(value)
     }
     await acquireLock(ref, async () =>
-      fs.write(join(gitdir, ref), `${value.trim()}\n`, 'utf8')
+      writeRefFile(fs, gitdir, ref, `${value.trim()}\n`)
     )
   }
 
@@ -246,7 +256,7 @@ export class GitRefManager {
   static async writeSymbolicRef({ fs, gitdir, ref, value }) {
     assertWritableRef(ref)
     await acquireLock(ref, async () =>
-      fs.write(join(gitdir, ref), 'ref: ' + `${value.trim()}\n`, 'utf8')
+      writeRefFile(fs, gitdir, ref, 'ref: ' + `${value.trim()}\n`)
     )
   }
 
@@ -410,9 +420,12 @@ export class GitRefManager {
       await GitRefManager.expand({ fs, gitdir, ref })
       return true
     } catch (err) {
-      if (err instanceof NotFoundError) return false
-      throw err
+      if (!(err instanceof NotFoundError)) throw err
     }
+    // A directory is not a ref, but one that holds refs (`a/b`) still blocks
+    // creating `a`.
+    const entries = await fs.readdir(join(gitdir, ref))
+    return entries !== null && entries.length > 0
   }
 
   /**
@@ -434,8 +447,11 @@ export class GitRefManager {
     // Look in all the proper paths, in this order
     const allpaths = refpaths(ref).filter(p => !GIT_FILES.includes(p)) // exclude git system files (#709)
     for (const ref of allpaths) {
-      const refExists = await acquireLock(ref, async () =>
-        fs.exists(`${gitdir}/${ref}`)
+      // A directory is not a ref: with a tag `a/b`, `refs/tags/a` must not
+      // shadow `refs/heads/a`. `read` returns null for one, as in `resolve`.
+      const refExists = await acquireLock(
+        ref,
+        async () => (await fs.read(`${gitdir}/${ref}`)) !== null
       )
       if (refExists) return ref
       if (packedMap.has(ref)) return ref
