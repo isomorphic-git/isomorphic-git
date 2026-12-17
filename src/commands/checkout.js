@@ -535,6 +535,9 @@ async function analyze({
       // `stage` shows only one of the stages of an unmerged path, so it must
       // not be compared with the commit.
       const unmerged = unmergedPaths.includes(fullpath)
+      const holdsUnmerged = unmergedPaths.some(filepath =>
+        filepath.startsWith(`${fullpath}/`)
+      )
       // Emit progress event
       if (onProgress) {
         await onProgress({ phase: 'Analyzing workdir', loaded: ++count })
@@ -664,14 +667,15 @@ async function analyze({
         // Note: I verified this behavior against canonical git.
         case '100': {
           // Like git, a checkout of paths from a commit, forced or not, leaves
-          // an unmerged path that the commit lacks as it is.
-          if (unmerged && pathsOnly) return
+          // an unmerged path that the commit lacks as it is, and so does not
+          // remove a directory that holds one either.
+          if ((unmerged || holdsUnmerged) && pathsOnly) return
           return ['delete-index', fullpath]
         }
         // Deleted entries
         // TODO: How to handle if stage type and workdir type mismatch?
         case '101': {
-          if (unmerged && pathsOnly) return
+          if ((unmerged || holdsUnmerged) && pathsOnly) return
           switch (await stage.type()) {
             case 'tree': {
               if (workdir && (await workdir.type()) !== 'tree') {

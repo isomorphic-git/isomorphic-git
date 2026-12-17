@@ -1993,6 +1993,53 @@ describe('checkout', () => {
     expect(await unmergedPaths()).toEqual(['c.txt'])
   })
 
+  it('checkout of paths from a commit keeps a directory that holds unmerged paths', async () => {
+    // `git checkout [-f] HEAD -- .` keeps the stages of d/c.txt, which master
+    // deleted and `theirs` changed, though HEAD has no `d` at all.
+    for (const force of [false, true]) {
+      const { fs, dir, gitdir } = await makeFixture('test-empty')
+      const unmergedPaths = () =>
+        GitIndexManager.acquire(
+          { fs, gitdir, cache: {} },
+          async index => index.unmergedPaths
+        )
+      await fs.mkdir(`${dir}/d`)
+      await fs.write(`${dir}/d/c.txt`, 'base\n')
+      await fs.write(`${dir}/k.txt`, 'base\n')
+      await add({ fs, dir, gitdir, filepath: ['d/c.txt', 'k.txt'] })
+      const base = await commit({ fs, dir, gitdir, message: 'base', author })
+      await fs.rm(`${dir}/d/c.txt`)
+      await remove({ fs, dir, gitdir, filepath: 'd/c.txt' })
+      await fs.write(`${dir}/k.txt`, 'ours\n')
+      await add({ fs, dir, gitdir, filepath: 'k.txt' })
+      await commit({ fs, dir, gitdir, message: 'ours', author })
+      await fs.write(`${dir}/d/c.txt`, 'theirs\n')
+      await add({ fs, dir, gitdir, filepath: 'd/c.txt' })
+      await commit({
+        fs,
+        dir,
+        gitdir,
+        ref: 'refs/heads/theirs',
+        parent: [base],
+        message: 'theirs',
+        author,
+      })
+      await expectMergeConflict({ fs, dir, gitdir })
+
+      await checkout({
+        fs,
+        dir,
+        gitdir,
+        ref: 'HEAD',
+        filepaths: ['.'],
+        noUpdateHead: true,
+        force,
+      })
+      expect(await fs.read(`${dir}/d/c.txt`, 'utf8')).toBe('theirs\n')
+      expect(await unmergedPaths()).toEqual(['d/c.txt'])
+    }
+  })
+
   it('checkout compares an unmerged path with the commit by all of its stages', async () => {
     const { fs, dir, gitdir } = await makeFixture('test-empty')
     await makeModeConflict({ fs, dir, gitdir })
