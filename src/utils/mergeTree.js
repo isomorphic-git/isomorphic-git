@@ -168,11 +168,27 @@ export async function mergeTree({
 
                   index.delete({ filepath })
 
+                  // Each stage keeps its own mode, as git does.
                   if (baseOid) {
-                    index.insert({ filepath, oid: baseOid, stage: 1 })
+                    index.insert({
+                      filepath,
+                      oid: baseOid,
+                      stats: modeStats(await base.mode()),
+                      stage: 1,
+                    })
                   }
-                  index.insert({ filepath, oid: ourOid, stage: 2 })
-                  index.insert({ filepath, oid: theirOid, stage: 3 })
+                  index.insert({
+                    filepath,
+                    oid: ourOid,
+                    stats: modeStats(await ours.mode()),
+                    stage: 2,
+                  })
+                  index.insert({
+                    filepath,
+                    oid: theirOid,
+                    stats: modeStats(await theirs.mode()),
+                    stage: 3,
+                  })
                 }
               } else if (!abortOnConflict) {
                 // Stage the merged mode too: without stats the file would
@@ -180,16 +196,7 @@ export async function mergeTree({
                 index.insert({
                   filepath,
                   oid: r.mergeResult.oid,
-                  stats: {
-                    ctime: new Date(0),
-                    mtime: new Date(0),
-                    dev: 0,
-                    ino: 0,
-                    mode: r.mergeResult.mode,
-                    uid: 0,
-                    gid: 0,
-                    size: 0,
-                  },
+                  stats: modeStats(r.mergeResult.mode),
                   stage: 0,
                 })
               }
@@ -213,8 +220,18 @@ export async function mergeTree({
 
               index.delete({ filepath })
 
-              index.insert({ filepath, oid: baseOid, stage: 1 })
-              index.insert({ filepath, oid: theirOid, stage: 3 })
+              index.insert({
+                filepath,
+                oid: baseOid,
+                stats: modeStats(await base.mode()),
+                stage: 1,
+              })
+              index.insert({
+                filepath,
+                oid: theirOid,
+                stats: modeStats(await theirs.mode()),
+                stage: 3,
+              })
             }
 
             return {
@@ -241,8 +258,18 @@ export async function mergeTree({
 
               index.delete({ filepath })
 
-              index.insert({ filepath, oid: baseOid, stage: 1 })
-              index.insert({ filepath, oid: ourOid, stage: 2 })
+              index.insert({
+                filepath,
+                oid: baseOid,
+                stats: modeStats(await base.mode()),
+                stage: 1,
+              })
+              index.insert({
+                filepath,
+                oid: ourOid,
+                stats: modeStats(await ours.mode()),
+                stage: 2,
+              })
             }
 
             return {
@@ -342,6 +369,25 @@ export async function mergeTree({
   }
 
   return results.oid
+}
+
+/**
+ * Stats that carry only a mode, to stage an entry read from a tree: without a
+ * mode, `GitIndex.insert` stages it as 100644.
+ *
+ * @param {number} mode
+ */
+function modeStats(mode) {
+  return {
+    ctime: new Date(0),
+    mtime: new Date(0),
+    dev: 0,
+    ino: 0,
+    mode,
+    uid: 0,
+    gid: 0,
+    size: 0,
+  }
 }
 
 /**
