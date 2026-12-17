@@ -141,6 +141,49 @@ describe('status', () => {
     )
   })
 
+  it('refreshes stats that give the times only as getters', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-status')
+    // New stats with the same content, so status hashes a.txt
+    const original = await fs.read(path.join(dir, 'a.txt'))
+    await fs.write(path.join(dir, 'a.txt'), original)
+    // lstat gives ctime and mtime as Date getters, without ctimeMs and mtimeMs
+    const gettersFs = Object.create(fs)
+    gettersFs.lstat = async filepath => {
+      const stats = await fs.lstat(filepath)
+      if (!stats) return stats
+      const { ctimeMs, mtimeMs, dev, ino, mode, uid, gid, size } = stats
+      const [isFile, isDirectory, isSymbolicLink] = [
+        stats.isFile(),
+        stats.isDirectory(),
+        stats.isSymbolicLink(),
+      ]
+      const prototype = {
+        get ctime() {
+          return new Date(ctimeMs)
+        },
+        get mtime() {
+          return new Date(mtimeMs)
+        },
+        isFile: () => isFile,
+        isDirectory: () => isDirectory,
+        isSymbolicLink: () => isSymbolicLink,
+      }
+      return Object.assign(Object.create(prototype), {
+        dev,
+        ino,
+        mode,
+        uid,
+        gid,
+        size,
+      })
+    }
+    // Test
+    expect(
+      await status({ fs: gettersFs, dir, gitdir, filepath: 'a.txt' })
+    ).toEqual('unmodified')
+  })
+
   it('does not resolve a conflict', async () => {
     // Setup
     const { fs, dir, gitdir } = await makeFixture('test-empty')

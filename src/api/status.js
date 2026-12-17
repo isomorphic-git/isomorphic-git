@@ -16,6 +16,7 @@ import { hasCrlfInIndex } from '../utils/hasCrlfInIndex.js'
 import { hashObject } from '../utils/hashObject.js'
 import { join } from '../utils/join.js'
 import { normalizeMode } from '../utils/normalizeMode.js'
+import { normalizeStats } from '../utils/normalizeStats.js'
 
 /**
  * Tell whether a file has been changed
@@ -166,7 +167,7 @@ export async function status({
                 if (index.entriesMap.get(filepath) !== indexEntry) return
                 index.insert({
                   filepath,
-                  stats: { ...stats, mode: indexEntry.mode },
+                  stats: { ...normalizeStats(stats), mode: indexEntry.mode },
                   oid: workdirOid,
                 })
               }
