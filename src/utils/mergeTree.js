@@ -153,6 +153,7 @@ export async function mergeTree({
               ourName,
               baseName,
               theirName,
+              dryRun,
               mergeDriver,
             }).then(async r => {
               if (!r.cleanMerge) {
@@ -174,9 +175,10 @@ export async function mergeTree({
                   index.insert({ filepath, oid: ourOid, stage: 2 })
                   index.insert({ filepath, oid: theirOid, stage: 3 })
                 }
-              } else if (!abortOnConflict) {
-                // Stage the merged mode too: without stats the file would
-                // be staged as 100644.
+              } else if (!abortOnConflict && !dryRun) {
+                // A dry run did not write the merged blob, so it must not
+                // be staged. Stage the merged mode too: without stats the
+                // file would be staged as 100644.
                 index.insert({
                   filepath,
                   oid: r.mergeResult.oid,
