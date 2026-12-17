@@ -403,6 +403,67 @@ describe('cherryPick in submodule', () => {
     expect(error.data.parentCount).toBe(mergeCommit.commit.parent.length)
   })
 
+  it('dryRun with abortOnConflict=false does not refresh the index (submodule)', async () => {
+    const { fs: fssp, dir: dirsp } = await makeFixture(
+      'superproject-cherry-dry-refresh'
+    )
+    const { dir: dirsm, gitdir: gitdirsm } = await makeFixture(
+      'tmp-cherry-dry-refresh-sub'
+    )
+    await fssp._mkdir(join(dirsp, '.git'))
+    await fssp._mkdir(join(dirsp, '.git', 'modules'))
+    const gitdirsmfullpath = join(dirsp, '.git', 'modules', 'mysubmodule')
+    await fssp._cp(gitdirsm, gitdirsmfullpath, { recursive: true })
+    const dir = join(dirsp, 'mysubmodule')
+    await fssp._cp(dirsm, dir, { recursive: true })
+    const gitdir = join(dir, '.git')
+    await fssp._writeFile(gitdir, 'gitdir: ../.git/modules/mysubmodule\n')
+    const fs = fssp
+
+    await init({ fs, dir, gitdir })
+    const author = {
+      name: 'Tester',
+      email: 'test@example.com',
+      timestamp: 1600000000,
+      timezoneOffset: 0,
+    }
+    await fs._writeFile(join(dir, 'file.txt'), 'base\n')
+    await add({ fs, dir, gitdir, filepath: 'file.txt' })
+    await gitCommit({ fs, dir, gitdir, message: 'base', author })
+
+    await branch({ fs, dir, gitdir, ref: 'feature' })
+    await checkout({ fs, dir, gitdir, ref: 'feature' })
+    await fs._writeFile(join(dir, 'file.txt'), 'feature change\n')
+    await add({ fs, dir, gitdir, filepath: 'file.txt' })
+    const featureOid = await gitCommit({
+      fs,
+      dir,
+      gitdir,
+      message: 'feature',
+      author,
+    })
+    await checkout({ fs, dir, gitdir, ref: 'master' })
+
+    // Same content, newer stats: a refresh would rewrite the index entry
+    await new Promise(resolve => setTimeout(resolve, 50))
+    await fs._writeFile(join(dir, 'file.txt'), 'base\n')
+    const indexBefore = await fs.read(join(gitdirsmfullpath, 'index'))
+
+    await cherryPick({
+      fs,
+      dir,
+      gitdir,
+      oid: featureOid,
+      dryRun: true,
+      abortOnConflict: false,
+      committer: author,
+    })
+
+    expect(Buffer.from(await fs.read(join(gitdirsmfullpath, 'index')))).toEqual(
+      Buffer.from(indexBefore)
+    )
+  })
+
   it('cherry-pick with custom committer', async () => {
     // Setup - programmatic submodule repo
     const { fs: fssp, dir: dirsp } = await makeFixture('superproject-test')
