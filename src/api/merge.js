@@ -38,6 +38,7 @@ import { normalizeCommitterObject } from '../utils/normalizeCommitterObject.js'
  *
  * When `abortOnConflict` is set to `false`, and a merge conflict cannot be automatically resolved, a `MergeConflictError` is thrown and the results of the incomplete merge will be written to the working directory.
  * This includes conflict markers in files with unresolved merge conflicts.
+ * A `dryRun` writes nothing, so it only throws the `MergeConflictError`, listing the conflicting files.
  *
  * To complete the merge, edit the conflicting files as you see fit, and then add and commit the resolved merge.
  *
@@ -90,7 +91,7 @@ import { normalizeCommitterObject } from '../utils/normalizeCommitterObject.js'
  * @param {string} args.theirs - The branch to be merged
  * @param {boolean} [args.fastForward = true] - If false, create a merge commit in all cases.
  * @param {boolean} [args.fastForwardOnly = false] - If true, then non-fast-forward merges will throw an Error instead of performing a merge.
- * @param {boolean} [args.dryRun = false] - If true, simulates a merge so you can test whether it would succeed.
+ * @param {boolean} [args.dryRun = false] - If true, simulates a merge so you can test whether it would succeed. Nothing is written: no objects, and no conflicts in the worktree or index, even with `abortOnConflict: false`.
  * @param {boolean} [args.noUpdateBranch = false] - If true, does not update the branch pointer after creating the commit.
  * @param {boolean} [args.abortOnConflict = true] - If true, merges with conflicts will not update the worktree or index.
  * @param {string} [args.message] - Overrides the default auto-generated merge commit message

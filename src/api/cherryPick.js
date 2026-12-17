@@ -28,9 +28,9 @@ import { normalizeCommitterObject } from '../utils/normalizeCommitterObject.js'
  * @param {string} [args.committer.email] - Default is `user.email` config.
  * @param {number} [args.committer.timestamp=Math.floor(Date.now()/1000)] - Set the committer timestamp field. This is the integer number of seconds since the Unix epoch (1970-01-01 00:00:00).
  * @param {number} [args.committer.timezoneOffset] - Set the committer timezone offset field. This is the difference, in minutes, from the current timezone to UTC. Default is `(new Date()).getTimezoneOffset()`.
- * @param {boolean} [args.dryRun=false] - If true, simulates cherry-picking so you can test whether it would succeed. Implies `noUpdateBranch`.
+ * @param {boolean} [args.dryRun=false] - If true, simulates cherry-picking so you can test whether it would succeed. Implies `noUpdateBranch`. Nothing is written: no objects, and no conflicts in the worktree or index, even with `abortOnConflict: false`.
  * @param {boolean} [args.noUpdateBranch=false] - If true, does not update the branch pointer after creating the commit.
- * @param {boolean} [args.abortOnConflict=true] - If true, merges with conflicts will throw a `MergeConflictError`. If false, merge conflicts will leave conflict markers in the working directory and index.
+ * @param {boolean} [args.abortOnConflict=true] - If true, merges with conflicts will throw a `MergeConflictError`. If false, merge conflicts will leave conflict markers in the working directory and index (except in a `dryRun`).
  * @param {MergeDriverCallback} [args.mergeDriver] - A custom merge driver for handling conflicts.
  *
  * @returns {Promise<string>} Resolves successfully with the SHA-1 object id of the newly created commit
