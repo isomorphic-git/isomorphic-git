@@ -10,6 +10,7 @@ import { CommitNotFetchedError } from '../errors/CommitNotFetchedError.js'
 import { InternalError } from '../errors/InternalError.js'
 import { MultipleGitError } from '../errors/MultipleGitError.js'
 import { NotFoundError } from '../errors/NotFoundError.js'
+import { UnmergedPathsError } from '../errors/UnmergedPathsError.js'
 import { GitConfigManager } from '../managers/GitConfigManager.js'
 import { GitIndexManager } from '../managers/GitIndexManager.js'
 import { GitRefManager } from '../managers/GitRefManager.js'
@@ -117,6 +118,30 @@ export async function _checkout({
 
   // Update working dir
   if (!noCheckout) {
+    // Like git, leave unresolved merge conflicts alone: refuse a checkout that
+    // moves HEAD or covers the whole tree, and a restore of an unmerged path
+    // from the index. With `force`, git switches anyway, discarding the
+    // conflicts, but skips unmerged paths when restoring from the index.
+    const unmergedPaths = await GitIndexManager.acquire(
+      { fs, gitdir, cache },
+      async index => index.unmergedPaths
+    )
+    let skipPaths = []
+    if (unmergedPaths.length > 0) {
+      const pathsOnly =
+        filepaths != null && filepaths.length > 0 && noUpdateHead
+      if (!pathsOnly) {
+        if (!force) throw new UnmergedPathsError(unmergedPaths)
+      } else if (restoreFromIndex) {
+        skipPaths = unmergedPaths.filter(filepath =>
+          isPathWithinSelection(filepath, filepaths)
+        )
+        if (skipPaths.length > 0 && !force) {
+          throw new UnmergedPathsError(skipPaths)
+        }
+      }
+    }
+
     let ops
     // First pass - just analyze files (not directories) and figure out what needs to be done
     try {
@@ -130,6 +155,7 @@ export async function _checkout({
         force,
         filepaths,
         restoreFromIndex,
+        skipPaths,
       })
     } catch (err) {
       // Throw a more helpful error message for this common mistake.
@@ -480,6 +506,7 @@ async function analyze({
   force,
   filepaths,
   restoreFromIndex,
+  skipPaths,
 }) {
   let count = 0
   let filemode
@@ -502,6 +529,8 @@ async function analyze({
       if (filepaths && !filepaths.some(base => worthWalking(fullpath, base))) {
         return null
       }
+      // A forced restore from the index leaves unmerged paths as they are.
+      if (skipPaths.includes(fullpath)) return null
       // Emit progress event
       if (onProgress) {
         await onProgress({ phase: 'Analyzing workdir', loaded: ++count })

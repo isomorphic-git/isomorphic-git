@@ -21,8 +21,10 @@ import {
   writeTag,
   writeRef,
   init,
+  merge,
 } from 'isomorphic-git'
 import http from 'isomorphic-git/http'
+import { GitIndexManager } from 'isomorphic-git/internal-apis'
 
 /* eslint-env node, browser, jasmine */
 
@@ -1792,4 +1794,155 @@ describe('checkout', () => {
     })
     expect(await fs.read(`${dir}/d/file`, 'utf8')).toBe('hello')
   })
+
+  it('checkout refuses to switch branches while the index has unmerged paths', async () => {
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
+    await makeConflict({ fs, dir, gitdir })
+    const unmergedPaths = () =>
+      GitIndexManager.acquire(
+        { fs, gitdir: gitdirsmfullpath, cache: {} },
+        async index => index.unmergedPaths
+      )
+    // `git checkout` refuses with "you need to resolve your current index
+    // first" (git 2.48.1), even for the current branch or a dry run.
+    for (const args of [
+      { ref: 'other' },
+      { ref: 'other', dryRun: true },
+      { ref: 'master' },
+      {},
+      { ref: 'other', filepaths: ['b.txt'] },
+    ]) {
+      let error = null
+      try {
+        await checkout({ fs, dir, gitdir, ...args })
+      } catch (e) {
+        error = e
+      }
+      expect(error).not.toBeNull()
+      expect(error.code).toBe(Errors.UnmergedPathsError.code)
+      expect(error.data.filepaths).toEqual(['a.txt'])
+    }
+    expect(await currentBranch({ fs, dir, gitdir })).toBe('master')
+    expect(await fs.read(`${dir}/a.txt`, 'utf8')).toContain('<<<<<<<')
+    expect(await fs.read(`${dir}/b.txt`, 'utf8')).toBe('theirs\n')
+    expect(await unmergedPaths()).toEqual(['a.txt'])
+
+    // Moving HEAD alone leaves the conflict as it is, like `git checkout -b`.
+    await checkout({ fs, dir, gitdir, ref: 'other', noCheckout: true })
+    expect(await currentBranch({ fs, dir, gitdir })).toBe('other')
+    expect(await unmergedPaths()).toEqual(['a.txt'])
+  })
+
+  it('checkout with force switches branches and drops unmerged paths', async () => {
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
+    await makeConflict({ fs, dir, gitdir })
+    const unmergedPaths = () =>
+      GitIndexManager.acquire(
+        { fs, gitdir: gitdirsmfullpath, cache: {} },
+        async index => index.unmergedPaths
+      )
+    await checkout({ fs, dir, gitdir, ref: 'other', force: true })
+    expect(await currentBranch({ fs, dir, gitdir })).toBe('other')
+    expect(await fs.read(`${dir}/a.txt`, 'utf8')).toBe('base\n')
+    expect(await fs.read(`${dir}/b.txt`, 'utf8')).toBe('base\n')
+    expect(await unmergedPaths()).toEqual([])
+  })
+
+  it('checkout refuses to restore an unmerged path from the index', async () => {
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
+    await makeConflict({ fs, dir, gitdir })
+    const unmergedPaths = () =>
+      GitIndexManager.acquire(
+        { fs, gitdir: gitdirsmfullpath, cache: {} },
+        async index => index.unmergedPaths
+      )
+    // `git checkout -- <path>` fails with "path '<path>' is unmerged".
+    for (const filepaths of [['a.txt'], ['.']]) {
+      let error = null
+      try {
+        await checkout({ fs, dir, gitdir, filepaths })
+      } catch (e) {
+        error = e
+      }
+      expect(error).not.toBeNull()
+      expect(error.code).toBe(Errors.UnmergedPathsError.code)
+      expect(error.data.filepaths).toEqual(['a.txt'])
+    }
+    expect(await fs.read(`${dir}/a.txt`, 'utf8')).toContain('<<<<<<<')
+    expect(await unmergedPaths()).toEqual(['a.txt'])
+
+    // Paths that are not unmerged can still be restored.
+    await checkout({ fs, dir, gitdir, filepaths: ['b.txt'] })
+  })
+
+  it('checkout with force restores from the index but leaves unmerged paths alone', async () => {
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
+    await makeConflict({ fs, dir, gitdir })
+    const unmergedPaths = () =>
+      GitIndexManager.acquire(
+        { fs, gitdir: gitdirsmfullpath, cache: {} },
+        async index => index.unmergedPaths
+      )
+    await fs.write(`${dir}/b.txt`, 'changed\n')
+    // `git checkout -f -- .` warns "path 'a.txt' is unmerged" and skips it.
+    await checkout({ fs, dir, gitdir, filepaths: ['.'], force: true })
+    expect(await fs.read(`${dir}/b.txt`, 'utf8')).toBe('theirs\n')
+    expect(await fs.read(`${dir}/a.txt`, 'utf8')).toContain('<<<<<<<')
+    expect(await unmergedPaths()).toEqual(['a.txt'])
+  })
 })
+
+/**
+ * Leave a merge stopped on a conflict: master and `theirs` both change a.txt,
+ * `theirs` also changes b.txt, and `other` stays at the base commit.
+ */
+async function makeConflict({ fs, dir, gitdir }) {
+  const author = {
+    name: 'Mr. Test',
+    email: 'mrtest@example.com',
+    timestamp: 1262356920,
+    timezoneOffset: -0,
+  }
+  await fs.write(`${dir}/a.txt`, 'base\n')
+  await fs.write(`${dir}/b.txt`, 'base\n')
+  await add({ fs, dir, gitdir, filepath: ['a.txt', 'b.txt'] })
+  const base = await commit({ fs, dir, gitdir, message: 'base', author })
+  await branch({ fs, dir, gitdir, ref: 'other' })
+
+  await fs.write(`${dir}/a.txt`, 'ours\n')
+  await add({ fs, dir, gitdir, filepath: 'a.txt' })
+  await commit({ fs, dir, gitdir, message: 'ours', author })
+
+  await fs.write(`${dir}/a.txt`, 'theirs\n')
+  await fs.write(`${dir}/b.txt`, 'theirs\n')
+  await add({ fs, dir, gitdir, filepath: ['a.txt', 'b.txt'] })
+  await commit({
+    fs,
+    dir,
+    gitdir,
+    ref: 'theirs',
+    parent: [base],
+    message: 'theirs',
+    author,
+  })
+
+  let error = null
+  try {
+    await merge({
+      fs,
+      dir,
+      gitdir,
+      ours: 'master',
+      theirs: 'theirs',
+      abortOnConflict: false,
+      author,
+    })
+  } catch (e) {
+    error = e
+  }
+  expect(error.code).toBe(Errors.MergeConflictError.code)
+}
