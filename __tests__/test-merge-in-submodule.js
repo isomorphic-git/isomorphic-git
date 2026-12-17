@@ -1675,7 +1675,7 @@ describe('merge', () => {
         fs,
         dir,
         gitdir,
-        ref,
+        ref: `refs/heads/${ref}`,
         tree,
         parent,
         message: ref,

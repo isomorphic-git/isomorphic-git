@@ -74,6 +74,7 @@ export async function _checkout({
 
   // Get tree oid
   let oid
+  let remoteRef
   try {
     oid = await GitRefManager.resolve({ fs, gitdir, ref })
     // TODO: Figure out what to do if both 'ref' and 'remote' are specified, ref already exists,
@@ -82,12 +83,28 @@ export async function _checkout({
     if (ref === 'HEAD' || !(err instanceof NotFoundError)) throw err
     // If `ref` doesn't exist, create a new remote tracking branch
     // Figure out the commit to checkout
-    const remoteRef = `${remote}/${ref}`
+    remoteRef = `${remote}/${ref}`
     oid = await GitRefManager.resolve({
       fs,
       gitdir,
       ref: remoteRef,
     })
+  }
+
+  // Refuse before anything is written, the remote tracking branch included.
+  const { unmergedPaths, skipPaths } = noCheckout
+    ? { unmergedPaths: [], skipPaths: [] }
+    : await checkUnmergedPaths({
+        fs,
+        cache,
+        gitdir,
+        filepaths,
+        noUpdateHead,
+        force,
+        restoreFromIndex,
+      })
+
+  if (remoteRef) {
     if (track) {
       // Set up remote tracking branch
       const config = await GitConfigManager.get({ fs, gitdir })
@@ -118,30 +135,6 @@ export async function _checkout({
 
   // Update working dir
   if (!noCheckout) {
-    // Like git, leave unresolved merge conflicts alone: refuse a checkout that
-    // moves HEAD or covers the whole tree, and a restore of an unmerged path
-    // from the index. With `force`, git switches anyway, discarding the
-    // conflicts, but skips unmerged paths when restoring from the index.
-    const unmergedPaths = await GitIndexManager.acquire(
-      { fs, gitdir, cache },
-      async index => index.unmergedPaths
-    )
-    let skipPaths = []
-    if (unmergedPaths.length > 0) {
-      const pathsOnly =
-        filepaths != null && filepaths.length > 0 && noUpdateHead
-      if (!pathsOnly) {
-        if (!force) throw new UnmergedPathsError(unmergedPaths)
-      } else if (restoreFromIndex) {
-        skipPaths = unmergedPaths.filter(filepath =>
-          isPathWithinSelection(filepath, filepaths)
-        )
-        if (skipPaths.length > 0 && !force) {
-          throw new UnmergedPathsError(skipPaths)
-        }
-      }
-    }
-
     let ops
     // First pass - just analyze files (not directories) and figure out what needs to be done
     try {
@@ -155,6 +148,7 @@ export async function _checkout({
         force,
         filepaths,
         restoreFromIndex,
+        unmergedPaths,
         skipPaths,
       })
     } catch (err) {
@@ -506,6 +500,7 @@ async function analyze({
   force,
   filepaths,
   restoreFromIndex,
+  unmergedPaths,
   skipPaths,
 }) {
   let count = 0
@@ -531,6 +526,9 @@ async function analyze({
       }
       // A forced restore from the index leaves unmerged paths as they are.
       if (skipPaths.includes(fullpath)) return null
+      // `stage` shows only one of the stages of an unmerged path, so it must
+      // not be compared with the commit.
+      const unmerged = unmergedPaths.includes(fullpath)
       // Emit progress event
       if (onProgress) {
         await onProgress({ phase: 'Analyzing workdir', loaded: ++count })
@@ -659,11 +657,15 @@ async function analyze({
         // Something in stage but not in the commit OR the workdir.
         // Note: I verified this behavior against canonical git.
         case '100': {
+          // Without force, only a checkout of paths from a commit gets here:
+          // git leaves an unmerged path that the commit lacks as it is.
+          if (unmerged && !force) return
           return ['delete-index', fullpath]
         }
         // Deleted entries
         // TODO: How to handle if stage type and workdir type mismatch?
         case '101': {
+          if (unmerged && !force) return
           switch (await stage.type()) {
             case 'tree': {
               if (workdir && (await workdir.type()) !== 'tree') {
@@ -705,6 +707,19 @@ async function analyze({
               return
             }
             case 'blob-blob': {
+              // Like git, replace a selected unmerged path with the commit's
+              // version, which resolves it. A path visited only to reach a
+              // selected path under it is left alone.
+              if (unmerged) {
+                if (!isPathWithinSelection(fullpath, filepaths)) return
+                return [
+                  'update',
+                  fullpath,
+                  await commit.oid(),
+                  await commit.mode(),
+                  !!workdir && (await commit.mode()) !== (await workdir.mode()),
+                ]
+              }
               // If the file hasn't changed, there is no need to do anything.
               // Existing file modifications in the workdir can be be left as is.
               if (
@@ -859,6 +874,51 @@ async function analyze({
   })
   // Internal markers are not operations.
   return ops.filter(([method]) => method !== 'untracked')
+}
+
+/**
+ * Like git, leave unresolved merge conflicts alone: refuse a checkout that
+ * moves HEAD or covers the whole tree, and a restore of an unmerged path from
+ * the index. With `force`, git switches anyway, dropping the conflicts, but
+ * skips unmerged paths when it restores from the index.
+ *
+ * @param {object} args
+ * @param {import('../models/FileSystem.js').FileSystem} args.fs
+ * @param {any} args.cache
+ * @param {string} args.gitdir
+ * @param {string[]} [args.filepaths]
+ * @param {boolean} [args.noUpdateHead]
+ * @param {boolean} [args.force]
+ * @param {boolean} [args.restoreFromIndex]
+ * @returns {Promise<{ unmergedPaths: string[], skipPaths: string[] }>} the
+ * unmerged paths, and those a restore from the index skips
+ */
+async function checkUnmergedPaths({
+  fs,
+  cache,
+  gitdir,
+  filepaths,
+  noUpdateHead,
+  force,
+  restoreFromIndex,
+}) {
+  const unmergedPaths = await GitIndexManager.acquire(
+    { fs, gitdir, cache },
+    async index => index.unmergedPaths
+  )
+  if (unmergedPaths.length === 0) return { unmergedPaths, skipPaths: [] }
+  if (restoreFromIndex) {
+    const skipPaths = unmergedPaths.filter(filepath =>
+      isPathWithinSelection(filepath, filepaths)
+    )
+    if (skipPaths.length > 0 && !force) {
+      throw new UnmergedPathsError(skipPaths)
+    }
+    return { unmergedPaths, skipPaths }
+  }
+  const pathsOnly = filepaths != null && filepaths.length > 0 && noUpdateHead
+  if (!pathsOnly && !force) throw new UnmergedPathsError(unmergedPaths)
+  return { unmergedPaths, skipPaths: [] }
 }
 
 /**
