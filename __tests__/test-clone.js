@@ -1,12 +1,17 @@
 /* eslint-env node, browser, jasmine */
 import {
   Errors,
+  add,
+  branch,
   checkout,
   clone,
+  commit,
   currentBranch,
   fetch,
-  resolveRef,
   getConfig,
+  init,
+  pull,
+  resolveRef,
 } from 'isomorphic-git'
 import http from 'isomorphic-git/http'
 
@@ -18,6 +23,33 @@ const localhost =
   typeof window === 'undefined' ? 'localhost' : window.location.hostname
 
 describe('clone', () => {
+  // Creates a repository at `dir` with a `main` branch and a local-only
+  // `feature` branch (one extra commit) that is not the default branch.
+  async function makeLocalSourceRepository({ fs, dir }) {
+    const author = {
+      name: 'Mr. Test',
+      email: 'mrtest@example.com',
+      timestamp: 1262356920,
+      timezoneOffset: 0,
+    }
+    await init({ fs, dir, defaultBranch: 'main' })
+    await fs.write(`${dir}/a.txt`, 'hello main\n')
+    await add({ fs, dir, filepath: 'a.txt' })
+    const mainOid = await commit({ fs, dir, author, message: 'main commit' })
+    await branch({ fs, dir, ref: 'feature' })
+    await checkout({ fs, dir, ref: 'feature' })
+    await fs.write(`${dir}/b.txt`, 'hello feature\n')
+    await add({ fs, dir, filepath: 'b.txt' })
+    const featureOid = await commit({
+      fs,
+      dir,
+      author,
+      message: 'feature commit',
+    })
+    await checkout({ fs, dir, ref: 'main' })
+    return { author, mainOid, featureOid }
+  }
+
   // Note: for a long time this test was disabled because it took too long.
   // It seems to only take a couple seconds longer than the "shallow fetch" tests now,
   // so I'm enabling it.
@@ -674,4 +706,96 @@ describe('clone', () => {
       expect(connectionLog[1]).toEqual('POST github.com:443')
     })
   }
+
+  it('clone from a local path', async () => {
+    const { fs, dir } = await makeFixture('test-clone-local')
+    const { mainOid, featureOid } = await makeLocalSourceRepository({
+      fs,
+      dir,
+    })
+    const cloneDir = `${dir}-clone`
+    // No `http` client: a local repository is read through `fs`.
+    await clone({ fs, dir: cloneDir, url: dir })
+    expect(await currentBranch({ fs, dir: cloneDir })).toBe('main')
+    expect(
+      await resolveRef({ fs, dir: cloneDir, ref: 'refs/heads/main' })
+    ).toBe(mainOid)
+    expect(
+      await resolveRef({
+        fs,
+        dir: cloneDir,
+        ref: 'refs/remotes/origin/feature',
+      })
+    ).toBe(featureOid)
+    expect(
+      await getConfig({ fs, dir: cloneDir, path: 'remote.origin.url' })
+    ).toBe(dir)
+    expect(await fs.exists(`${cloneDir}/a.txt`)).toBe(true)
+    expect(await fs.exists(`${cloneDir}/b.txt`)).toBe(false)
+  })
+
+  it('clone from a local path with a local-only branch', async () => {
+    const { fs, dir } = await makeFixture('test-clone-local')
+    const { featureOid } = await makeLocalSourceRepository({ fs, dir })
+    const cloneDir = `${dir}-clone`
+    await clone({ fs, dir: cloneDir, url: dir, ref: 'feature' })
+    expect(await currentBranch({ fs, dir: cloneDir })).toBe('feature')
+    expect(
+      await resolveRef({ fs, dir: cloneDir, ref: 'refs/heads/feature' })
+    ).toBe(featureOid)
+    expect(await fs.exists(`${cloneDir}/a.txt`)).toBe(true)
+    expect(await fs.exists(`${cloneDir}/b.txt`)).toBe(true)
+  })
+
+  it('clone from a file:// URL', async () => {
+    const { fs, dir } = await makeFixture('test-clone-local')
+    await makeLocalSourceRepository({ fs, dir })
+    const cloneDir = `${dir}-clone`
+    await clone({ fs, dir: cloneDir, url: `file://${dir}`, ref: 'feature' })
+    expect(await currentBranch({ fs, dir: cloneDir })).toBe('feature')
+    expect(await fs.exists(`${cloneDir}/b.txt`)).toBe(true)
+  })
+
+  it('clone from a local .git directory', async () => {
+    const { fs, dir } = await makeFixture('test-clone-local')
+    await makeLocalSourceRepository({ fs, dir })
+    const cloneDir = `${dir}-clone`
+    await clone({ fs, dir: cloneDir, url: `${dir}/.git` })
+    expect(await currentBranch({ fs, dir: cloneDir })).toBe('main')
+    expect(await fs.exists(`${cloneDir}/a.txt`)).toBe(true)
+  })
+
+  it('clone from a missing local path throws NotFoundError', async () => {
+    const { fs, dir } = await makeFixture('test-clone-local')
+    const cloneDir = `${dir}-clone`
+    let error = null
+    try {
+      await clone({ fs, dir: cloneDir, url: `${dir}/does-not-exist` })
+    } catch (err) {
+      error = err
+    }
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.NotFoundError.code)
+    expect(error.caller).toEqual('git.clone')
+    expect(await fs.exists(`${cloneDir}/.git`)).toBe(false)
+  })
+
+  it('fetch and pull from a local path without an http client', async () => {
+    const { fs, dir } = await makeFixture('test-clone-local')
+    const { author } = await makeLocalSourceRepository({ fs, dir })
+    const cloneDir = `${dir}-clone`
+    await clone({ fs, dir: cloneDir, url: dir })
+    // A new commit on the source repository's default branch.
+    await fs.write(`${dir}/c.txt`, 'hello again\n')
+    await add({ fs, dir, filepath: 'c.txt' })
+    const newOid = await commit({ fs, dir, author, message: 'second commit' })
+    // The remote url comes from the config written by `clone`.
+    const result = await fetch({ fs, dir: cloneDir })
+    expect(result.fetchHead).toBe(newOid)
+    await pull({ fs, dir: cloneDir, author })
+    expect(await fs.exists(`${cloneDir}/c.txt`)).toBe(true)
+    expect(
+      await resolveRef({ fs, dir: cloneDir, ref: 'refs/heads/main' })
+    ).toBe(newOid)
+  })
 })

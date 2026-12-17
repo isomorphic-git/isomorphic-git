@@ -6,13 +6,14 @@ import { FileSystem } from '../models/FileSystem.js'
 import { assertParameter } from '../utils/assertParameter.js'
 import { discoverGitdir } from '../utils/discoverGitdir.js'
 import { join } from '../utils/join.js'
+import { parseLocalPath } from '../utils/parseLocalPath.js'
 
 /**
  * Clone a repository
  *
  * @param {object} args
  * @param {FsClient} args.fs - a file system implementation
- * @param {HttpClient} args.http - an HTTP client
+ * @param {HttpClient} [args.http] - an HTTP client. Not required when `url` is a local path or `file://` URL.
  * @param {ProgressCallback} [args.onProgress] - optional progress event callback
  * @param {MessageCallback} [args.onMessage] - optional message event callback
  * @param {AuthCallback} [args.onAuth] - optional auth fill callback
@@ -21,7 +22,7 @@ import { join } from '../utils/join.js'
  * @param {PostCheckoutCallback} [args.onPostCheckout] - optional post-checkout hook callback
  * @param {string} args.dir - The [working tree](dir-vs-gitdir.md) directory path
  * @param {string} [args.gitdir=join(dir,'.git')] - [required] The [git directory](dir-vs-gitdir.md) path
- * @param {string} args.url - The URL of the remote repository
+ * @param {string} args.url - The URL of the remote repository, or a local path (e.g. `/path/to/repo`, `./repo`) or `file://` URL of a repository on the local filesystem
  * @param {string} [args.corsProxy] - Optional [CORS proxy](https://www.npmjs.com/%40isomorphic-git/cors-proxy). Value is stored in the git config file for that repo, unless `noConfig` is true.
  * @param {string} [args.ref] - Which branch to checkout. By default this is the designated "main branch" of the repository.
  * @param {boolean} [args.singleBranch = false] - Instead of the default behavior of fetching all the branches, only fetch a single branch.
@@ -85,7 +86,10 @@ export async function clone({
 }) {
   try {
     assertParameter('fs', fs)
-    assertParameter('http', http)
+    // A local repository is read through `fs`, so no HTTP client is needed.
+    if (parseLocalPath(url) === null) {
+      assertParameter('http', http)
+    }
     assertParameter('gitdir', gitdir)
     if (!noCheckout) {
       assertParameter('dir', dir)
