@@ -13,6 +13,7 @@ import { GitCommit } from '../models/GitCommit.js'
 import { GitPackIndex } from '../models/GitPackIndex.js'
 import { hasObject } from '../storage/hasObject.js'
 import { _readObject as readObject } from '../storage/readObject.js'
+import { readPackIndex } from '../storage/readPackIndex.js'
 import { abbreviateRef } from '../utils/abbreviateRef.js'
 import { addCredentialUsername } from '../utils/addCredentialUsername.js'
 import { collect } from '../utils/collect.js'
@@ -214,6 +215,7 @@ export async function _fetch({
   }
   haves = [...new Set(haves)]
   const oids = await GitShallowManager.read({ fs, gitdir })
+  const packsBefore = await fs.readdir(join(gitdir, 'objects/pack'))
   const shallows = remoteHTTP.capabilities.has('shallow') ? [...oids] : []
   const packstream = writeUploadPackRequest({
     capabilities,
@@ -244,9 +246,25 @@ export async function _fetch({
   // Work out the 'shallow' and 'unshallow' commands to apply
   const added = new Set()
   for (const oid of response.shallows) {
-    // server says it's shallow, but do we have the parents?
-    if (!oids.has(oid) && !(await haveAllParents({ fs, cache, gitdir, oid }))) {
-      added.add(oid)
+    if (!oids.has(oid)) {
+      // this is in a try/catch mostly because my old test fixtures are missing objects
+      try {
+        // server says it's shallow, but do we have the parents?
+        const { object } = await readObject({ fs, cache, gitdir, oid })
+        const commit = new GitCommit(object)
+        const hasParents = await Promise.all(
+          commit
+            .headers()
+            .parent.map(oid => hasObject({ fs, cache, gitdir, oid }))
+        )
+        const haveAllParents =
+          hasParents.length === 0 || hasParents.every(has => has)
+        if (!haveAllParents) {
+          added.add(oid)
+        }
+      } catch (err) {
+        added.add(oid)
+      }
     }
   }
   // Update local remote refs
@@ -389,12 +407,16 @@ export async function _fetch({
     fs,
     gitdir,
     async change(shallows) {
-      // If another fetch changed the file meanwhile, it may also have stored
-      // the parents of a commit this fetch found shallow, so check again.
-      const changed =
-        shallows.size !== oids.size || [...oids].some(oid => !shallows.has(oid))
       for (const oid of added) {
-        if (!changed || !(await haveAllParents({ fs, cache, gitdir, oid }))) {
+        const stored = await parentsStoredMeanwhile({
+          fs,
+          cache,
+          gitdir,
+          oid,
+          packsBefore,
+          ownPack: `pack-${packfileSha}.idx`,
+        })
+        if (!stored) {
           shallows.add(oid)
         }
       }
@@ -406,15 +428,43 @@ export async function _fetch({
   return res
 }
 
-async function haveAllParents({ fs, cache, gitdir, oid }) {
-  // this is in a try/catch mostly because my old test fixtures are missing objects
+// Whether all the parents of a commit this fetch found shallow are stored now,
+// and another fetch stored some of them while this one was downloading. Then
+// the commit is not a shallow boundary any more.
+async function parentsStoredMeanwhile({
+  fs,
+  cache,
+  gitdir,
+  oid,
+  packsBefore,
+  ownPack,
+}) {
   try {
+    const packs = []
+    for (const filename of await fs.readdir(join(gitdir, 'objects/pack'))) {
+      if (
+        filename.endsWith('.idx') &&
+        filename !== ownPack &&
+        !packsBefore.includes(filename)
+      ) {
+        packs.push(
+          await readPackIndex({
+            fs,
+            cache,
+            filename: join(gitdir, 'objects/pack', filename),
+            getExternalRefDelta: oid => readObject({ fs, cache, gitdir, oid }),
+          })
+        )
+      }
+    }
     const { object } = await readObject({ fs, cache, gitdir, oid })
-    const commit = new GitCommit(object)
-    const hasParents = await Promise.all(
-      commit.headers().parent.map(oid => hasObject({ fs, cache, gitdir, oid }))
-    )
-    return hasParents.length === 0 || hasParents.every(has => has)
+    const parents = new GitCommit(object).headers().parent
+    let storedMeanwhile = false
+    for (const parent of parents) {
+      if (!(await hasObject({ fs, cache, gitdir, oid: parent }))) return false
+      if (packs.some(p => p.offsets.has(parent))) storedMeanwhile = true
+    }
+    return storedMeanwhile
   } catch (err) {
     return false
   }

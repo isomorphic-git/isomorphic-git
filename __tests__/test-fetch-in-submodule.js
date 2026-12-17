@@ -599,46 +599,79 @@ describe('fetch', () => {
   })
 
   it('a shallower fetch keeps the history a deeper fetch stored during its download', async () => {
-    const { fs, dir, gitdir, gitdirsmfullpath } =
-      await makeFixtureAsSubmodule('test-empty')
     const url = `http://${localhost}:8888/test-fetch-server.git`
-    await fetch({ fs, http, dir, gitdir, url, depth: 1, singleBranch: true })
-    // Fetch A waits at its packfile write until fetch B is done.
-    let reached = () => {}
-    let release = () => {}
-    const atGate = new Promise(resolve => {
-      reached = () => resolve(undefined)
-    })
-    const gate = new Promise(resolve => {
-      release = () => resolve(undefined)
-    })
-    const gatedFs = Object.create(fs)
-    gatedFs.write = async function (filepath, ...rest) {
-      if (filepath.endsWith('.pack')) {
-        reached()
-        await gate
+    for (const { start, deeper, shallow } of [
+      // B deepens a shallow repository further.
+      {
+        start: 1,
+        deeper: 3,
+        shallow: '5a8905a02e181fe1821068b8c0f48cb6633d5b81\n',
+      },
+      // B fetches the whole history into an empty repository, so it leaves
+      // .git/shallow as it was: absent.
+      { start: undefined, deeper: undefined, shallow: null },
+    ]) {
+      const { fs, dir, gitdir, gitdirsmfullpath } =
+        await makeFixtureAsSubmodule('test-empty')
+      if (start) {
+        await fetch({
+          fs,
+          http,
+          dir,
+          gitdir,
+          url,
+          depth: start,
+          singleBranch: true,
+        })
       }
-      return fs.write(filepath, ...rest)
+      // Fetch A waits at its packfile write until fetch B is done.
+      let reached = () => {}
+      let release = () => {}
+      const atGate = new Promise(resolve => {
+        reached = () => resolve(undefined)
+      })
+      const gate = new Promise(resolve => {
+        release = () => resolve(undefined)
+      })
+      const gatedFs = Object.create(fs)
+      gatedFs.write = async function (filepath, ...rest) {
+        if (filepath.endsWith('.pack')) {
+          reached()
+          await gate
+        }
+        return fs.write(filepath, ...rest)
+      }
+      const a = fetch({
+        fs: gatedFs,
+        http,
+        dir,
+        gitdir,
+        url,
+        depth: 2,
+        singleBranch: true,
+      })
+      await atGate
+      await fetch({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        depth: deeper,
+        singleBranch: true,
+      })
+      release()
+      await a
+      expect(await fs.read(`${gitdirsmfullpath}/shallow`, 'utf8')).toEqual(
+        shallow
+      )
+      const commits = await log({
+        fs,
+        gitdir,
+        ref: 'refs/remotes/origin/master',
+      })
+      expect(commits.length).toBe(3)
     }
-    const a = fetch({
-      fs: gatedFs,
-      http,
-      dir,
-      gitdir,
-      url,
-      depth: 2,
-      singleBranch: true,
-    })
-    await atGate
-    // Fetch B deepens further while A is downloading.
-    await fetch({ fs, http, dir, gitdir, url, depth: 3, singleBranch: true })
-    release()
-    await a
-    expect(await fs.read(`${gitdirsmfullpath}/shallow`, 'utf8')).toEqual(
-      '5a8905a02e181fe1821068b8c0f48cb6633d5b81\n'
-    )
-    const commits = await log({ fs, gitdir, ref: 'refs/remotes/origin/master' })
-    expect(commits.length).toBe(3)
   })
 
   it('a shallow fetch whose reply ends early without an error leaves .git/shallow as it was', async () => {
