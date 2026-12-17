@@ -1,5 +1,5 @@
 // Code units from U+D800 up. Only these can make the two orders differ.
-const NEEDS_CODE_POINT_ORDER = /[\ud800-￿]/
+const NEEDS_CODE_POINT_ORDER = /[\ud800-\uffff]/
 
 // Is the code unit at index i a surrogate with no partner? Such a unit is not valid Unicode.
 // A high surrogate needs a low one after it. A low surrogate needs a high one before it.
