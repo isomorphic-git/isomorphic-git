@@ -481,7 +481,7 @@ describe('add', () => {
       ]).toEqual([filepath, blob])
     }
   })
-  it('git add keeps the bytes of a file with a working-tree-encoding', async () => {
+  it('git add keeps the bytes of a UTF-16 or UTF-32 working-tree-encoding', async () => {
     const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
     await init({ fs, dir, gitdir })
     await fs.write(
@@ -489,17 +489,26 @@ describe('add', () => {
       [
         '* text',
         '*.utf16 working-tree-encoding=UTF-16LE',
+        '*.utf32 working-tree-encoding=utf32le',
+        '*.ucs2 working-tree-encoding=UCS-2LE',
         '*.utf8 working-tree-encoding=utf8',
+        '*.latin1 working-tree-encoding=ISO-8859-1',
+        '*.cp1252 working-tree-encoding=windows-1252',
         '*.empty working-tree-encoding=',
       ].join('\n')
     )
     // U+0D05 then LF in UTF-16LE: its 0d byte is not a CR. git stores this
     // file as UTF-8 (e0b4850a); isomorphic-git does not convert encodings, so
-    // it keeps the bytes instead of breaking the character. Like in git, a
-    // UTF-8 or empty encoding means no encoding.
+    // it keeps the bytes of UTF-16 and UTF-32 files instead of breaking a
+    // character. In other encodings CR and LF are single bytes, so the line
+    // endings are converted like git does (`git add` stores 610a).
     const cases = {
       'x.utf16': ['050d0a00', '050d0a00'],
+      'x.utf32': ['0d0a00000a000000', '0d0a00000a000000'],
+      'x.ucs2': ['050d0a00', '050d0a00'],
       'x.utf8': ['610d0a', '610a'],
+      'x.latin1': ['610d0a', '610a'],
+      'x.cp1252': ['610d0a', '610a'],
       'x.empty': ['610d0a', '610a'],
     }
     for (const [filepath, [content]] of Object.entries(cases)) {

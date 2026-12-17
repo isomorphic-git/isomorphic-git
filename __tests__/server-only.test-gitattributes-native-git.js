@@ -290,6 +290,15 @@ describeWithGit('.gitattributes compared with the git command line', () => {
     ],
     [{}, { '.gitattributes': '*.txt crlf\n*.dat crlf=input\nsub/* -crlf\n' }],
     [{}, { '.gitattributes': '[attr]lf text eol=lf\n*.txt lf\n' }],
+    // git converts these encodings to UTF-8; for ASCII content that changes
+    // nothing but the line endings
+    [
+      { 'core.autocrlf': 'true' },
+      {
+        '.gitattributes':
+          '* text eol=crlf\n*.txt -text\n*.dat working-tree-encoding=ISO-8859-1\nsub/** text working-tree-encoding=windows-1252\n',
+      },
+    ],
     // git treats a UTF-8 or empty working-tree-encoding as no encoding
     [
       {},
