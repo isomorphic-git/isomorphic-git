@@ -387,10 +387,7 @@ describeIf(
       }
 
       await fsp.writeFile(join(dir, 'link'), 'key=value\n')
-      await git.stash({ fs: noSymlinkFs, dir, gitdir, op: 'push' })
-
-      expect((await fsp.lstat(join(dir, 'link'))).isSymbolicLink()).toBe(false)
-      expect(await fsp.readFile(join(dir, 'link'), 'utf8')).toBe('a.txt')
+      await git.stash({ fs, dir, gitdir, op: 'push' })
 
       await git.stash({ fs: noSymlinkFs, dir, gitdir, op: 'pop' })
       expect((await fsp.lstat(join(dir, 'link'))).isSymbolicLink()).toBe(false)

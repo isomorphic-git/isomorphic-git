@@ -284,10 +284,6 @@ export async function _checkout({
         })
     )
 
-    const coreSymlinks =
-      (await (
-        await GitConfigManager.get({ fs, gitdir })
-      ).get('core.symlinks')) !== false
     const regularWritesByLower = collectRegularWritesByLower(ops)
     const getCollidingRegularPaths = (fullpath, mode) =>
       mode === 0o120000
@@ -325,7 +321,6 @@ export async function _checkout({
                 mode,
                 chmod,
                 getCollidingRegularPaths(fullpath, mode),
-                coreSymlinks,
               ])
         ),
         onProgress,
@@ -396,7 +391,6 @@ export async function _checkout({
                           fullpath,
                           mode
                         ),
-                        symlinks: coreSymlinks,
                       })
                     }
 
@@ -406,8 +400,6 @@ export async function _checkout({
                     // TODO: Figure out how git handles this internally.
                     if (mode === 0o100755) {
                       stats.mode = 0o755
-                    } else if (!coreSymlinks && mode === 0o120000) {
-                      stats.mode = 0o120000
                     } else if (!(stats.mode > 0)) {
                       // A file system without modes cannot say the bit is gone,
                       // or that the file is a symbolic link.
@@ -932,7 +924,7 @@ async function updateIndex({ index, fullpath, stats, oid }) {
 }
 async function updateWorkingDir(
   { fs, cache, gitdir, dir },
-  [method, fullpath, oid, mode, chmod, collidingRegularPaths, symlinks]
+  [method, fullpath, oid, mode, chmod, collidingRegularPaths]
 ) {
   const filepath = `${dir}/${fullpath}`
   if (method !== 'create-index' && method !== 'mkdir-index') {
@@ -949,14 +941,11 @@ async function updateWorkingDir(
       chmod,
       method,
       collidingRegularPaths,
-      symlinks,
     })
   }
   const stats = await fs.lstat(filepath)
   if (mode === 0o100755) {
     stats.mode = 0o755
-  } else if (!symlinks && mode === 0o120000) {
-    stats.mode = 0o120000
   } else if (!(stats.mode > 0)) {
     // A file system without modes cannot say the bit is gone, or that the
     // file is a symbolic link.
@@ -1023,12 +1012,10 @@ async function writeCheckoutEntry({
   chmod,
   method,
   collidingRegularPaths,
-  symlinks = true,
 }) {
-  const createSymlink = symlinks && mode === 0o120000
   if (chmod) {
     const collides =
-      createSymlink &&
+      mode === 0o120000 &&
       collidingRegularPaths &&
       collidingRegularPaths.length > 0 &&
       (await sharesDestinationOnDisk(fs, dir, fullpath, collidingRegularPaths))
@@ -1039,13 +1026,13 @@ async function writeCheckoutEntry({
       await fs.rm(filepath)
     }
   }
-  if (!createSymlink || method === 'update') {
+  if (mode !== 0o120000 || method === 'update') {
     // When updating a symlink, remove only an existing symlink so retargeting
     // succeeds while a colliding regular destination still rejects with EEXIST.
     await removeSymlinkAt(fs, filepath)
   }
-  if (mode === 0o100644 || (mode === 0o120000 && !symlinks)) {
-    // regular file (or plain-file symlink representation when core.symlinks=false)
+  if (mode === 0o100644) {
+    // regular file
     await fs.write(filepath, object)
   } else if (mode === 0o100755) {
     // executable file

@@ -119,23 +119,26 @@ export async function writeTreeChanges({
       const type = await stage.type()
       const stageMode = await stage.mode()
       const headMode = head ? await head.mode() : undefined
+      const stageOid = await stage.oid()
+      const oidChanged =
+        head && stageOid !== undefined && (await head.oid()) !== stageOid
       // With core.filemode=false or an unknown workdir mode (e.g. mode 0),
       // preserve tracked regular-file executable bits from the baseline tree.
-      // With core.symlinks=false, preserve tracked 120000 symlink modes when
-      // the workdir holds their plain-file link-text representation.
+      // With core.symlinks=false, preserve tracked 120000 symlink modes only
+      // when the plain-file link-text content is unedited (`!oidChanged`).
       const keepRegularMode =
         (!filemode || stage._modeUnknown) &&
         isRegularFile(headMode) &&
         isRegularFile(stageMode)
       const keepSymlinkAsPlain =
-        !symlinks && headMode === 0o120000 && isRegularFile(stageMode)
+        !symlinks &&
+        !oidChanged &&
+        headMode === 0o120000 &&
+        isRegularFile(stageMode)
       const mode =
         !isStage && (keepRegularMode || keepSymlinkAsPlain)
           ? headMode
           : stageMode
-      const stageOid = await stage.oid()
-      const oidChanged =
-        head && stageOid !== undefined && (await head.oid()) !== stageOid
       const modeChanged = head && type === 'blob' && headMode !== mode
 
       if (!head || oidChanged || modeChanged) {
@@ -235,8 +238,6 @@ export async function applyTreeChanges({
   wasStaged,
   stageDeletions = false,
 }) {
-  const config = await GitConfigManager.get({ fs, gitdir })
-  const symlinks = (await config.get('core.symlinks')) !== false
   const dirRemoved = []
   const stageUpdated = []
 
@@ -335,13 +336,11 @@ export async function applyTreeChanges({
             // destination that is itself a symlink is removed rather than
             // written through; fs.exists follows symlinks, so a symlink to a
             // missing file would otherwise escape the working tree.
-            const workdirMode =
-              !symlinks && op.mode === 0o120000 ? 0o100644 : op.mode
             await writeWorkingTreeEntry({
               fs,
               dir,
               filepath: op.filepath,
-              mode: workdirMode,
+              mode: op.mode,
               content: object,
             })
             if (wasStaged) {
