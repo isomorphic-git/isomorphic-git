@@ -278,6 +278,7 @@ export class GitIndex {
       for (const key of this._entries.keys()) {
         if (key.startsWith(filepath + '/')) {
           this._entries.delete(key)
+          this._unmergedPaths.delete(key)
         }
       }
     }

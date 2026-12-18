@@ -1902,7 +1902,7 @@ describe('checkout', () => {
     expect(await fs.read(`${dir}/a.txt`, 'utf8')).toContain('<<<<<<<')
     expect(await unmergedPaths()).toEqual(['a.txt', 'c.txt'])
 
-    // Paths that are not unmerged can still be restored.
+    // Only the selected unmerged paths are refused, not other paths.
     await checkout({ fs, dir, gitdir, filepaths: ['b.txt'] })
   })
 
@@ -2038,6 +2038,113 @@ describe('checkout', () => {
       expect(await fs.read(`${dir}/d/c.txt`, 'utf8')).toBe('theirs\n')
       expect(await unmergedPaths()).toEqual(['d/c.txt'])
     }
+  })
+
+  it('checkout of a directory from a commit forgets the unmerged paths it replaces', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    const unmergedPaths = () =>
+      GitIndexManager.acquire(
+        { fs, gitdir, cache: {} },
+        async index => index.unmergedPaths
+      )
+    // d/c.txt: deleted by master, changed by `theirs`.
+    await fs.mkdir(`${dir}/d`)
+    await fs.write(`${dir}/d/c.txt`, 'base\n')
+    await add({ fs, dir, gitdir, filepath: 'd/c.txt' })
+    const base = await commit({ fs, dir, gitdir, message: 'base', author })
+    await fs.rm(`${dir}/d/c.txt`)
+    await remove({ fs, dir, gitdir, filepath: 'd/c.txt' })
+    const ours = await commit({ fs, dir, gitdir, message: 'ours', author })
+    await fs.write(`${dir}/d/c.txt`, 'theirs\n')
+    await add({ fs, dir, gitdir, filepath: 'd/c.txt' })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      ref: 'refs/heads/theirs',
+      parent: [base],
+      message: 'theirs',
+      author,
+    })
+    // In `file`, d is a file.
+    const oid = await writeBlob({ fs, dir, gitdir, blob: Buffer.from('d\n') })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      ref: 'refs/heads/file',
+      parent: [ours],
+      message: 'file',
+      author,
+      tree: await writeTree({
+        fs,
+        dir,
+        gitdir,
+        tree: [{ mode: '100644', path: 'd', oid, type: 'blob' }],
+      }),
+    })
+    await expectMergeConflict({ fs, dir, gitdir })
+
+    // A cache kept across calls must not remember d/c.txt as unmerged once
+    // the file d has replaced the directory.
+    const cache = {}
+    await checkout({
+      fs,
+      dir,
+      gitdir,
+      ref: 'file',
+      filepaths: ['d'],
+      noUpdateHead: true,
+      cache,
+    })
+    expect(await fs.read(`${dir}/d`, 'utf8')).toBe('d\n')
+    expect(await unmergedPaths()).toEqual([])
+    await checkout({ fs, dir, gitdir, ref: 'file', cache })
+    expect(await currentBranch({ fs, dir, gitdir })).toBe('file')
+  })
+
+  it('checkout of paths from a commit replaces a selected unmerged file with a directory', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    // In `dir`, a.txt is a directory.
+    const oid = await writeBlob({ fs, dir, gitdir, blob: Buffer.from('dir\n') })
+    const subtree = await writeTree({
+      fs,
+      dir,
+      gitdir,
+      tree: [{ mode: '100644', path: 'inside', oid, type: 'blob' }],
+    })
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      ref: 'refs/heads/dir',
+      message: 'dir',
+      author,
+      tree: await writeTree({
+        fs,
+        dir,
+        gitdir,
+        tree: [{ mode: '040000', path: 'a.txt', oid: subtree, type: 'tree' }],
+      }),
+    })
+
+    await makeConflict({ fs, dir, gitdir })
+    const unmergedPaths = () =>
+      GitIndexManager.acquire(
+        { fs, gitdir, cache: {} },
+        async index => index.unmergedPaths
+      )
+    // `git checkout dir -- a.txt` writes the directory over the conflict.
+    await checkout({
+      fs,
+      dir,
+      gitdir,
+      ref: 'dir',
+      filepaths: ['a.txt'],
+      noUpdateHead: true,
+    })
+    expect(await fs.read(`${dir}/a.txt/inside`, 'utf8')).toBe('dir\n')
+    expect(await unmergedPaths()).toEqual(['c.txt'])
   })
 
   it('checkout compares an unmerged path with the commit by all of its stages', async () => {

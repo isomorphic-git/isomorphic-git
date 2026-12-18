@@ -818,8 +818,9 @@ async function analyze({
                 return ['conflict', fullpath]
               }
               // A file replaced by a directory discards workdir modifications,
-              // so protect local changes like the blob-blob case does.
-              if (workdir && !force) {
+              // so protect local changes like the blob-blob case does. Like
+              // git, a selected unmerged path takes the commit's version.
+              if (workdir && !force && !unmerged) {
                 const workdirMode = await workdir.mode()
                 const stageMode = await stage.mode()
                 if (
