@@ -675,7 +675,14 @@ async function analyze({
         // Deleted entries
         // TODO: How to handle if stage type and workdir type mismatch?
         case '101': {
-          if ((unmerged || holdsUnmerged) && pathsOnly) return
+          if ((unmerged || holdsUnmerged) && pathsOnly) {
+            // A file where the index holds a directory is untracked: keep it
+            // visible so a parent replaced by a file still reports a conflict.
+            if (holdsUnmerged && workdir && (await workdir.type()) !== 'tree') {
+              return ['untracked', fullpath]
+            }
+            return
+          }
           switch (await stage.type()) {
             case 'tree': {
               if (workdir && (await workdir.type()) !== 'tree') {
@@ -722,6 +729,16 @@ async function analyze({
               // selected path under it is left alone.
               if (unmerged) {
                 if (!isPathWithinSelection(fullpath, filepaths)) return
+                // A directory in its place is removed like a tracked one, so
+                // untracked files inside it still make it a conflict.
+                if (workdir && (await workdir.type()) === 'tree') {
+                  return [
+                    'update-dir-to-blob',
+                    fullpath,
+                    await commit.oid(),
+                    await commit.mode(),
+                  ]
+                }
                 return [
                   'update',
                   fullpath,
@@ -919,6 +936,8 @@ async function checkUnmergedPaths({
   )
   if (unmergedPaths.length === 0) return { unmergedPaths, skipPaths: [] }
   if (restoreFromIndex) {
+    // Asked to update HEAD as well, it is a checkout of HEAD.
+    if (!pathsOnly && !force) throw new UnmergedPathsError(unmergedPaths)
     const skipPaths = unmergedPaths.filter(filepath =>
       isPathWithinSelection(filepath, filepaths)
     )
