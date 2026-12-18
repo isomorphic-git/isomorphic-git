@@ -43,6 +43,7 @@ async function setup(name, wrapFs) {
   const victim = `${dir}-victim`
   await fsp.writeFile(victim, SENTINEL)
   await git.init({ fs, dir, gitdir })
+  await git.setConfig({ fs, dir, gitdir, path: 'core.symlinks', value: true })
   const blob = s => git.writeBlob({ fs, dir, gitdir, blob: Buffer.from(s) })
   const commit = async (tree, parent) =>
     git.writeCommit({
@@ -91,7 +92,7 @@ async function setup(name, wrapFs) {
   const disk = fs.promises
   const lstat = name => disk.lstat(`${dir}/${name}`)
   const read = name => disk.readFile(`${dir}/${name}`, 'utf8')
-  return { victim, commit, checkout, link, file, lstat, read }
+  return { dir, disk, victim, commit, checkout, link, file, lstat, read }
 }
 
 const filesystems = [
@@ -144,6 +145,36 @@ for (const [label, enabled, wrapFs] of filesystems) {
         for (const name of names) {
           expect((await lstat(name)).isSymbolicLink()).toBe(false)
           expect(await read(name)).toBe(PAYLOAD)
+        }
+      })
+
+      it(`does not delete a regular file written in the same checkout when force-replacing a colliding symlink (nonBlocking: ${nonBlocking})`, async () => {
+        const { dir, disk, victim, commit, checkout, link, file, lstat, read } =
+          await setup('test-checkout-symlink-collision-force', wrapFs)
+        const first = await commit([await link('X')], [])
+        await checkout(first, nonBlocking)
+        // Simulate regular file `X` replacing symlink `X` on disk while index still holds `120000`.
+        await disk.unlink(`${dir}/X`)
+        await disk.writeFile(`${dir}/X`, victim, 'utf8')
+
+        let error
+        try {
+          await checkout(
+            await commit([await link('X'), await file('x')], [first]),
+            nonBlocking
+          )
+        } catch (e) {
+          error = e
+        }
+        expect(await fsp.readFile(victim, 'utf8')).toBe(SENTINEL)
+        if (
+          label === 'emulated case-insensitive fs' ||
+          tmpdirIsCaseInsensitive
+        ) {
+          expect(error && error.code).toBe('MultipleGitError')
+          expect(error.errors.map(e => e.code)).toEqual(['EEXIST'])
+          expect((await lstat('x')).isSymbolicLink()).toBe(false)
+          expect(await read('x')).toBe(PAYLOAD)
         }
       })
     }

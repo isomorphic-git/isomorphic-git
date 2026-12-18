@@ -1,5 +1,6 @@
 /* eslint-env node, browser, jasmine */
 import {
+  Errors,
   STAGE,
   add,
   branch,
@@ -7,8 +8,11 @@ import {
   commit,
   init,
   merge,
+  readCommit,
+  readTree,
   remove,
   resetIndex,
+  resolveRef,
   setConfig,
   stash,
   status,
@@ -249,6 +253,47 @@ describe('a file system that reports no file modes', () => {
     // Test
     await stash({ ...repo, op: 'apply' })
     expect(await statusMatrix(repo)).toEqual([['run.sh', 1, 2, 2]])
+    expect(await stagedMode(repo, 'run.sh')).toBe(0o100755)
+  })
+
+  it('stash push treats a clean executable file as unchanged when core.filemode is true', async () => {
+    // Setup
+    const repo = await makeRepo()
+    await setConfig({ ...repo, path: 'user.name', value: author.name })
+    await setConfig({ ...repo, path: 'core.filemode', value: true })
+    // Test
+    let error = null
+    try {
+      await stash({ ...repo, op: 'push' })
+    } catch (e) {
+      error = e
+    }
+    expect(error && error.code).toBe(Errors.NotFoundError.code)
+    expect(await repo.fs.lstat(`${repo.dir}/run.sh`)).not.toBeNull()
+    expect(await stagedMode(repo, 'run.sh')).toBe(0o100755)
+  })
+
+  it('stash push keeps the mode of an untouched executable file when core.filemode is true', async () => {
+    // Setup
+    const repo = await makeRepo()
+    await setConfig({ ...repo, path: 'user.name', value: author.name })
+    await setConfig({ ...repo, path: 'core.filemode', value: true })
+    await repo.fs.write(`${repo.dir}/a.txt`, 'a1\n')
+    await add({ ...repo, filepath: 'a.txt' })
+    await commit({ ...repo, author, message: 'add a.txt' })
+    await repo.fs.write(`${repo.dir}/a.txt`, 'a2\n')
+    // Test
+    await stash({ ...repo, op: 'push' })
+    const stashOid = await resolveRef({ ...repo, ref: 'refs/stash' })
+    const stashCommit = await readCommit({ ...repo, oid: stashOid })
+    const { tree } = await readTree({ ...repo, oid: stashCommit.commit.tree })
+    expect(tree.find(e => e.path === 'run.sh')?.mode).toBe('100755')
+    expect(await repo.fs.lstat(`${repo.dir}/run.sh`)).not.toBeNull()
+    expect(await stagedMode(repo, 'run.sh')).toBe(0o100755)
+    await stash({ ...repo, op: 'pop' })
+    expect(
+      Buffer.from(await repo.fs.read(`${repo.dir}/a.txt`)).toString('utf8')
+    ).toBe('a2\n')
     expect(await stagedMode(repo, 'run.sh')).toBe(0o100755)
   })
 
