@@ -1,0 +1,42 @@
+50f68079d26c621af95a1112e38a9969dd94a913 1 1 9
+author Alice
+author-mail <alice@example.com>
+author-time 1700518400
+author-tz +0200
+committer Alice
+committer-mail <alice@example.com>
+committer-time 1700518400
+committer-tz +0200
+summary Merge branch 'side'
+boundary
+filename lines.txt
+	golf
+50f68079d26c621af95a1112e38a9969dd94a913 2 2
+	hotel
+50f68079d26c621af95a1112e38a9969dd94a913 3 3
+	alpha
+50f68079d26c621af95a1112e38a9969dd94a913 4 4
+	bravo
+50f68079d26c621af95a1112e38a9969dd94a913 5 5
+	india
+50f68079d26c621af95a1112e38a9969dd94a913 6 6
+	CHARLIE
+50f68079d26c621af95a1112e38a9969dd94a913 7 7
+	DELTA
+50f68079d26c621af95a1112e38a9969dd94a913 8 8
+	echo
+50f68079d26c621af95a1112e38a9969dd94a913 9 9
+	juliet
+4801a51987918e75112699df4313c291f36b9d1f 10 10 1
+author Carol
+author-mail <carol@example.com>
+author-time 1700604800
+author-tz +0530
+committer Carol
+committer-mail <carol@example.com>
+committer-time 1700608400
+committer-tz +0530
+summary Add a line after the merge
+previous 50f68079d26c621af95a1112e38a9969dd94a913 lines.txt
+filename lines.txt
+	kilo

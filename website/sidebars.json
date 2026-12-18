@@ -6,6 +6,7 @@
       "clone",
       "commit",
       "log",
+      "blame",
       "fetch",
       "checkout",
       "push",

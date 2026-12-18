@@ -1,6 +1,7 @@
 export * from './AlreadyExistsError.js'
 export * from './AmbiguousError.js'
 // BaseError.js
+export * from './BlameBinaryFileError.js'
 export * from './CheckoutConflictError.js'
 export * from './CherryPickLocalChangesError.js'
 export * from './CherryPickMergeCommitError.js'
