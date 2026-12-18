@@ -31,6 +31,17 @@ async function removeEmptyDirectories(fs, dirpath) {
   return true
 }
 
+// True if a file exists anywhere below dirpath. Directories left behind by
+// deleted refs (`a/b/c` removed leaves `a/b`) do not count.
+async function containsRefFile(fs, dirpath) {
+  for (const name of (await fs.readdir(dirpath)) || []) {
+    const stat = await fs.lstat(join(dirpath, name))
+    if (!stat || !stat.isDirectory()) return true
+    if (await containsRefFile(fs, join(dirpath, name))) return true
+  }
+  return false
+}
+
 // A directory that still holds refs makes rmdir throw ENOTEMPTY instead of
 // letting them be overwritten.
 async function writeRefFile(fs, gitdir, ref, contents) {
@@ -452,9 +463,8 @@ export class GitRefManager {
       if (!(err instanceof NotFoundError)) throw err
     }
     // A directory is not a ref, but one that holds refs (`a/b`) still blocks
-    // creating `a`.
-    const entries = await fs.readdir(join(gitdir, ref))
-    return entries !== null && entries.length > 0
+    // creating `a`. Empty leftovers such as `a/b/` do not.
+    return containsRefFile(fs, join(gitdir, ref))
   }
 
   /**
