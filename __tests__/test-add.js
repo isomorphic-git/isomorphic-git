@@ -609,6 +609,12 @@ describe('add', () => {
         '*.utf32 working-tree-encoding=utf32le',
         '*.ucs2 working-tree-encoding=UCS-2LE',
         '*.unicode working-tree-encoding=UNICODELITTLE',
+        '*.ucs2iso working-tree-encoding=ISO-10646-UCS-2',
+        '*.u11 working-tree-encoding=UNICODE-1-1',
+        '*.csu11 working-tree-encoding=csUnicode11',
+        '*.ucs4iso working-tree-encoding=ISO-10646-UCS-4',
+        '*.csucs4 working-tree-encoding=csUCS4',
+        '*.utf7 working-tree-encoding=UNICODE-1-1-UTF-7',
         '*.utf8 working-tree-encoding=utf8',
         '*.latin1 working-tree-encoding=ISO-8859-1',
         '*.cp1252 working-tree-encoding=windows-1252',
@@ -617,14 +623,22 @@ describe('add', () => {
     )
     // U+0D05 then LF in UTF-16LE: its 0d byte is not a CR. git stores this
     // file as UTF-8 (e0b4850a); isomorphic-git does not convert encodings, so
-    // it keeps the bytes of UTF-16 and UTF-32 files instead of breaking a
-    // character. In other encodings CR and LF are single bytes, so the line
-    // endings are converted like git does (`git add` stores 610a).
+    // it keeps the bytes of UTF-16 and UTF-32 files, by any of their names,
+    // instead of breaking a character (also U+0D0A then CRLF in UCS-2 and
+    // UCS-4 big-endian). In other encodings, UTF-7 included, CR and LF are
+    // single bytes, so the line endings are converted like git does (`git
+    // add` stores 610a).
     const cases = {
       'x.utf16': ['050d0a00', '050d0a00'],
       'x.utf32': ['0d0a00000a000000', '0d0a00000a000000'],
       'x.ucs2': ['050d0a00', '050d0a00'],
       'x.unicode': ['fffe050d0a00', 'fffe050d0a00'],
+      'x.ucs2iso': ['0d0a000d000a', '0d0a000d000a'],
+      'x.u11': ['0d0a000d000a', '0d0a000d000a'],
+      'x.csu11': ['0d0a000d000a', '0d0a000d000a'],
+      'x.ucs4iso': ['00000d0a0000000d0000000a', '00000d0a0000000d0000000a'],
+      'x.csucs4': ['00000d0a0000000d0000000a', '00000d0a0000000d0000000a'],
+      'x.utf7': ['610d0a', '610a'],
       'x.utf8': ['610d0a', '610a'],
       'x.latin1': ['610d0a', '610a'],
       'x.cp1252': ['610d0a', '610a'],

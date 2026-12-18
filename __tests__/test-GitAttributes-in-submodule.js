@@ -344,6 +344,37 @@ describe('GitAttributes', () => {
     expect(read.filter(p => p.endsWith('.gitattributes'))).toEqual([])
   })
 
+  it('does not read an attributes file of 100 MB or more, like git', async () => {
+    // Setup
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
+    await init({ fs, dir, gitdir })
+    await fs.write(`${dir}/.gitattributes`, '* text\n')
+    await fs.write(`${gitdirsmfullpath}/info/attributes`, '* eol=lf\n')
+    // Report both files as 100 MB
+    const lstat = fs._lstat
+    fs._lstat = async filepath => {
+      const stat = await lstat(filepath)
+      return filepath.endsWith('attributes')
+        ? Object.assign(Object.create(stat), { size: 100 * 1024 * 1024 })
+        : stat
+    }
+    const read = []
+    const readFile = fs._readFile
+    fs._readFile = (filepath, options) => {
+      read.push(filepath)
+      return readFile(filepath, options)
+    }
+    const attributes = new GitAttributes({
+      fs,
+      dir,
+      gitdir: gitdirsmfullpath,
+    })
+    // Test
+    expect([...(await attributes.get('a.txt'))]).toEqual([])
+    expect(read.filter(p => p.endsWith('attributes'))).toEqual([])
+  })
+
   it('matches case-sensitively unless core.ignorecase is true', async () => {
     // Setup
     const { fs, dir, gitdir, gitdirsmfullpath } =

@@ -433,3 +433,62 @@ describeWithGit('.gitattributes compared with the git command line', () => {
     }
   })
 })
+
+// git converts a file with a working-tree-encoding with iconv, so ask iconv
+// how each encoding it knows writes CR LF. Skipped without the iconv command.
+const iconvNames = (() => {
+  const result = spawnSync('iconv', ['-l'])
+  if (result.status !== 0) return []
+  // `GNU libiconv` lists `NAME NAME`, glibc `NAME//, NAME//`
+  return String(result.stdout)
+    .split(/[\s,]+/)
+    .map(name => name.replace(/\/+$/, ''))
+    .filter(Boolean)
+})()
+const describeWithIconv = iconvNames.length > 0 ? describe : describe.skip
+
+function iconv(name, text) {
+  const result = spawnSync('iconv', ['-f', 'UTF-8', '-t', name], {
+    input: text,
+  })
+  return result.status === 0 && result.stdout.length > 0 ? result.stdout : null
+}
+
+describeWithIconv('working-tree-encoding compared with iconv', () => {
+  it('converts line endings only where iconv writes CR LF as 0d 0a', async () => {
+    const dir = nodefs.mkdtempSync(join(os.tmpdir(), 'encodings-'))
+    try {
+      const fs = new FileSystem(nodefs)
+      const filepath = join(dir, 'f')
+      const wrong = []
+      for (const name of iconvNames) {
+        const crlf = iconv(name, '\r\n')
+        if (!crlf) continue
+        let content, expected
+        if (crlf.toString('hex') === '0d0a') {
+          // CR and LF are single bytes: convert, like git
+          content = Buffer.from('0d0a0d0a', 'hex')
+          expected = Buffer.from('0a0a', 'hex')
+        } else if (crlf.includes(0)) {
+          // 2 or 4 byte units: keep the bytes, where 0d 0a is a character
+          // (U+0D0A in big-endian, U+0A0D in little-endian)
+          content = iconv(name, 'ഊ਍\r\n')
+          expected = content
+        }
+        // Other encodings (EBCDIC, ...) have no 0d 0a to convert
+        if (!content || !expected) continue
+        nodefs.writeFileSync(filepath, content)
+        const buffer = await fs.read(filepath, {
+          attributes: async () =>
+            new Map(
+              Object.entries({ text: true, 'working-tree-encoding': name })
+            ),
+        })
+        if (!Buffer.from(buffer).equals(expected)) wrong.push(name)
+      }
+      expect(wrong).toEqual([])
+    } finally {
+      nodefs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
