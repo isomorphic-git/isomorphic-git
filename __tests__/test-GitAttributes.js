@@ -278,20 +278,30 @@ describe('GitAttributes', () => {
     expect(await get('é')).toEqual({ p2: true })
   })
 
-  it('fails when a .gitattributes cannot be read', async () => {
+  it('reads an attributes file that cannot be read as empty, like git', async () => {
     // Setup
     const { fs, dir, gitdir } = await makeFixture('test-empty')
     await init({ fs, dir, gitdir })
     await fs.write(`${dir}/.gitattributes`, '* text\n')
+    await fs.write(`${gitdir}/info/attributes`, '*.txt -text\n')
     const readFile = fs._readFile
-    fs._readFile = (filepath, options) =>
-      filepath.endsWith('.gitattributes')
-        ? Promise.reject(Object.assign(new Error('EACCES'), { code: 'EACCES' }))
-        : readFile(filepath, options)
-    const attributes = new GitAttributes({ fs, dir, gitdir })
+    const error = Object.assign(new Error('EACCES'), { code: 'EACCES' })
     // Test
-    // Treating it as empty would store the wrong line endings without a word
-    await expect(attributes.get('a.txt')).rejects.toThrow('EACCES')
+    // Expected values are what `git check-attr text a.txt` gives with the
+    // file unreadable: a warning, then the other file's rules
+    for (const [unreadable, text] of [
+      ['/.gitattributes', false],
+      ['/info/attributes', true],
+    ]) {
+      fs._readFile = (filepath, options) =>
+        filepath.endsWith(unreadable)
+          ? Promise.reject(error)
+          : readFile(filepath, options)
+      const attributes = new GitAttributes({ fs, dir, gitdir })
+      expect([unreadable, (await attributes.get('a.txt')).get('text')]).toEqual(
+        [unreadable, text]
+      )
+    }
   })
 
   it('matches case-sensitively unless core.ignorecase is true', async () => {
