@@ -332,5 +332,69 @@ describeIf(
       expect((await fsp.lstat(join(dir, 'link'))).isSymbolicLink()).toBe(false)
       expect(await fsp.readFile(join(dir, 'link'), 'utf8')).toBe('target.txt')
     })
+
+    it('restores edited plain-file symlink content as a regular file on stash push and pop when core.symlinks is false', async () => {
+      const {
+        _fs: rawFs,
+        fs,
+        dir,
+        gitdir,
+      } = await makeFixture('test-core-symlinks-false-roundtrip')
+      await git.init({ fs, dir, gitdir })
+      await git.setConfig({ fs, dir, gitdir, path: 'user.name', value: 't' })
+      await git.setConfig({
+        fs,
+        dir,
+        gitdir,
+        path: 'user.email',
+        value: 't@t',
+      })
+      await git.setConfig({
+        fs,
+        dir,
+        gitdir,
+        path: 'core.symlinks',
+        value: false,
+      })
+
+      await fsp.writeFile(join(dir, 'link'), 'a.txt')
+      const linkOid = await git.writeBlob({
+        fs,
+        dir,
+        gitdir,
+        blob: Buffer.from('a.txt'),
+      })
+      await git.updateIndex({
+        fs,
+        dir,
+        gitdir,
+        filepath: 'link',
+        oid: linkOid,
+        mode: 0o120000,
+        add: true,
+      })
+      await git.commit({ fs, dir, gitdir, message: 'symlink entry', author })
+
+      const noSymlinkFs = {
+        promises: {
+          ...rawFs.promises,
+          symlink: async () => {
+            throw Object.assign(new Error('Operation not permitted'), {
+              code: 'EPERM',
+            })
+          },
+        },
+      }
+
+      await fsp.writeFile(join(dir, 'link'), 'key=value\n')
+      await git.stash({ fs: noSymlinkFs, dir, gitdir, op: 'push' })
+
+      expect((await fsp.lstat(join(dir, 'link'))).isSymbolicLink()).toBe(false)
+      expect(await fsp.readFile(join(dir, 'link'), 'utf8')).toBe('a.txt')
+
+      await git.stash({ fs: noSymlinkFs, dir, gitdir, op: 'pop' })
+      expect((await fsp.lstat(join(dir, 'link'))).isSymbolicLink()).toBe(false)
+      expect(await fsp.readFile(join(dir, 'link'), 'utf8')).toBe('key=value\n')
+    })
   }
 )

@@ -11,6 +11,7 @@ import { CherryPickLocalChangesError } from '../errors/CherryPickLocalChangesErr
 import { CherryPickMergeCommitError } from '../errors/CherryPickMergeCommitError.js'
 import { CherryPickRootCommitError } from '../errors/CherryPickRootCommitError.js'
 import { MergeConflictError } from '../errors/MergeConflictError.js'
+import { GitConfigManager } from '../managers/GitConfigManager.js'
 import { GitIndexManager } from '../managers/GitIndexManager.js'
 import { GitRefManager } from '../managers/GitRefManager.js'
 import { mergeTree } from '../utils/mergeTree.js'
@@ -227,6 +228,11 @@ async function findLocalChanges({
   })
   if (changed.length === 0 && !allTracked) return []
 
+  const symlinks =
+    (await (
+      await GitConfigManager.get({ fs, gitdir })
+    ).get('core.symlinks')) !== false
+
   return _walk({
     fs,
     cache,
@@ -249,10 +255,15 @@ async function findLocalChanges({
       if (stageOid !== headOid || stageMode !== headMode) return filepath
       // A file missing from the working tree has nothing to lose.
       if (!workdir) return
+      const workdirIsSymlink = (await workdir.mode()) === 0o120000
+      const headIsSymlink = headMode === 0o120000
+      const isTypeChange =
+        workdirIsSymlink !== headIsSymlink && (workdirIsSymlink || symlinks)
       // Untracked files, directories in the way, and unstaged edits.
       if (
         !headOid ||
         (await workdir.type()) !== 'blob' ||
+        isTypeChange ||
         (await workdir.oid()) !== headOid
       ) {
         return filepath

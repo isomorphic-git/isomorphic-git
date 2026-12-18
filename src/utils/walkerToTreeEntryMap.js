@@ -235,6 +235,8 @@ export async function applyTreeChanges({
   wasStaged,
   stageDeletions = false,
 }) {
+  const config = await GitConfigManager.get({ fs, gitdir })
+  const symlinks = (await config.get('core.symlinks')) !== false
   const dirRemoved = []
   const stageUpdated = []
 
@@ -333,11 +335,13 @@ export async function applyTreeChanges({
             // destination that is itself a symlink is removed rather than
             // written through; fs.exists follows symlinks, so a symlink to a
             // missing file would otherwise escape the working tree.
+            const workdirMode =
+              !symlinks && op.mode === 0o120000 ? 0o100644 : op.mode
             await writeWorkingTreeEntry({
               fs,
               dir,
               filepath: op.filepath,
-              mode: op.mode,
+              mode: workdirMode,
               content: object,
             })
             if (wasStaged) {
