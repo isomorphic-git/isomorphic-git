@@ -255,6 +255,18 @@ export async function _checkout({
                 // fs.rmdir fails with ENOTEMPTY when nested directories
                 // remain.
                 await assertNoSymlinkInLeadingPath(fs, dir, fullpath)
+                if (index.has({ filepath: fullpath })) {
+                  // A directory in place of an unmerged file was empty when
+                  // analyzed. Unless forced, never delete a file that has
+                  // appeared in it since. Its stages stay in the index until
+                  // the blob written in its place replaces them.
+                  if (force) {
+                    await removeDirectory(fs, filepath)
+                  } else {
+                    await removeEmptyDirectory(fs, filepath, fullpath)
+                  }
+                  continue
+                }
                 await removeDirectory(fs, filepath)
               } else if (method === 'rmdir') {
                 await fs.rmdir(filepath)
@@ -1006,6 +1018,30 @@ async function removeDirectory(fs, dir) {
     }
   }
   await fs.rmdir(dir)
+}
+
+/**
+ * Remove an empty directory, or report a checkout conflict for `fullpath` if
+ * anything is in it.
+ *
+ * @param {import('../models/FileSystem.js').FileSystem} fs
+ * @param {string} filepath - the directory on disk
+ * @param {string} fullpath - the directory's path in the repository
+ */
+async function removeEmptyDirectory(fs, filepath, fullpath) {
+  const stats = await fs.lstat(filepath)
+  if (!stats) return
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    throw new CheckoutConflictError([fullpath])
+  }
+  try {
+    await fs.rmdir(filepath)
+  } catch (err) {
+    if (err.code === 'ENOTEMPTY' || err.code === 'EEXIST') {
+      throw new CheckoutConflictError([fullpath])
+    }
+    throw err
+  }
 }
 
 async function updateIndex({ index, fullpath, stats, oid }) {

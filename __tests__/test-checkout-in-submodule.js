@@ -2280,6 +2280,64 @@ describe('checkout', () => {
     expect(await unmergedPaths()).toEqual(['c.txt'])
   })
 
+  it('checkout keeps a selected unmerged file when replacing the directory in its place fails', async () => {
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
+    await makeConflict({ fs, dir, gitdir })
+    const unmergedPaths = () =>
+      GitIndexManager.acquire(
+        { fs, gitdir: gitdirsmfullpath, cache: {} },
+        async index => index.unmergedPaths
+      )
+    await fs.rm(`${dir}/a.txt`)
+    await fs.mkdir(`${dir}/a.txt`)
+    const checkoutA = onProgress =>
+      checkout({
+        fs,
+        dir,
+        gitdir,
+        ref: 'HEAD',
+        filepaths: ['a.txt'],
+        noUpdateHead: true,
+        onProgress,
+      })
+
+    // A file created in the directory after it was found empty is kept.
+    // a.txt is the first path analyzed, after its directory was read.
+    let created = false
+    let error = null
+    try {
+      await checkoutA(async ({ phase }) => {
+        if (phase === 'Analyzing workdir' && !created) {
+          created = true
+          await fs.write(`${dir}/a.txt/new`, 'new\n')
+        }
+      })
+    } catch (e) {
+      error = e
+    }
+    expect(created).toBe(true)
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.CheckoutConflictError.code)
+    expect(await fs.read(`${dir}/a.txt/new`, 'utf8')).toBe('new\n')
+    expect(await unmergedPaths()).toEqual(['a.txt', 'c.txt'])
+
+    // A blob that cannot be written leaves the stages in the index.
+    await fs.rm(`${dir}/a.txt/new`)
+    const { oid } = await hashBlob({ object: 'ours\n' })
+    await fs.rm(
+      `${gitdirsmfullpath}/objects/${oid.slice(0, 2)}/${oid.slice(2)}`
+    )
+    error = null
+    try {
+      await checkoutA()
+    } catch (e) {
+      error = e
+    }
+    expect(error).not.toBeNull()
+    expect(await unmergedPaths()).toEqual(['a.txt', 'c.txt'])
+  })
+
   it('checkout compares an unmerged path with the commit by all of its stages', async () => {
     const { fs, dir, gitdir, gitdirsmfullpath } =
       await makeFixtureAsSubmodule('test-empty')
