@@ -304,6 +304,25 @@ describe('GitAttributes', () => {
     }
   })
 
+  it('does not read what a .gitattributes symbolic link points to', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    await init({ fs, dir, gitdir })
+    await fs.write(`${dir}/target`, '* text\n')
+    await fs.writelink(`${dir}/.gitattributes`, Buffer.from('target'))
+    // Reading through a link to a FIFO or a device could block
+    const read = []
+    const readFile = fs._readFile
+    fs._readFile = (filepath, options) => {
+      read.push(filepath)
+      return readFile(filepath, options)
+    }
+    const attributes = new GitAttributes({ fs, dir, gitdir })
+    // Test
+    expect((await attributes.get('a.txt')).get('text')).toBeUndefined()
+    expect(read.filter(p => p.endsWith('.gitattributes'))).toEqual([])
+  })
+
   it('matches case-sensitively unless core.ignorecase is true', async () => {
     // Setup
     const { fs, dir, gitdir } = await makeFixture('test-empty')

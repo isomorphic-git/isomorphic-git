@@ -23,12 +23,12 @@ function isNotFoundError(err) {
 function crlfAction(attributes = new Map(), autocrlf) {
   // git converts a file with a `working-tree-encoding` to UTF-8 before it
   // converts line endings. isomorphic-git does not convert encodings, so it
-  // keeps the bytes of a UTF-16 or UTF-32 file, where a 0d byte can be part
-  // of a character. Other encodings hold CR and LF as single bytes.
+  // keeps the bytes of a UTF-16 or UTF-32 file (also named UCS-2, UCS-4 or
+  // UNICODE), where a 0d byte can be part of a character. Other encodings hold CR and LF as single bytes.
   const encoding = attributes.get('working-tree-encoding')
   if (
     typeof encoding === 'string' &&
-    /^(utf-?(16|32)|ucs-?[24])/i.test(encoding)
+    /^(utf-?(16|32)|ucs-?[24]|(cs)?unicode(big|little)?$)/i.test(encoding)
   ) {
     return false
   }
