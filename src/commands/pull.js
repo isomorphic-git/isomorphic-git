@@ -5,6 +5,7 @@ import { _currentBranch } from '../commands/currentBranch.js'
 import { _fetch } from '../commands/fetch.js'
 import { _merge } from '../commands/merge.js'
 import { MissingParameterError } from '../errors/MissingParameterError.js'
+import { GitIndexManager } from '../managers/GitIndexManager.js'
 
 /**
  * @param {object} args
@@ -71,6 +72,12 @@ export async function _pull({
   signingKey,
 }) {
   try {
+    // Like git, refuse to pull over unmerged paths before fetching: a
+    // fast-forward would move the branch before checkout refuses them.
+    await GitIndexManager.acquire(
+      { fs, gitdir, cache, allowUnmerged: false },
+      async () => {}
+    )
     // If ref is undefined, use 'HEAD'
     if (!ref) {
       const head = await _currentBranch({ fs, gitdir })

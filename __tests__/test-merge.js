@@ -10,7 +10,10 @@ import {
   statusMatrix,
   commit as gitCommit,
   annotatedTag,
+  writeBlob,
+  writeTree,
 } from 'isomorphic-git'
+import { GitIndexManager } from 'isomorphic-git/internal-apis'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
 
@@ -1618,5 +1621,110 @@ describe('merge', () => {
 
     // The text conflict still materialises in the working directory.
     expect(await fs.read(`${dir}/doc.txt`, 'utf8')).toContain('<<<<<<<')
+  })
+
+  it('merge conflict stages keep the mode of each side', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    const author = {
+      name: 'Mr. Test',
+      email: 'mrtest@example.com',
+      timestamp: 1262356920,
+      timezoneOffset: -0,
+    }
+    // Build the trees directly, so the modes do not depend on the file system.
+    const makeCommit = async (ref, files, parent) => {
+      const tree = await writeTree({
+        fs,
+        dir,
+        gitdir,
+        tree: await Promise.all(
+          files.map(async ([path, mode, content]) => ({
+            mode,
+            path,
+            oid: await writeBlob({
+              fs,
+              dir,
+              gitdir,
+              blob: Buffer.from(content),
+            }),
+            type: 'blob',
+          }))
+        ),
+      })
+      return gitCommit({
+        fs,
+        dir,
+        gitdir,
+        ref: `refs/heads/${ref}`,
+        tree,
+        parent,
+        message: ref,
+        author,
+      })
+    }
+    // a.sh: their side makes it executable, and both sides change it.
+    // l: a symlink both sides point somewhere else.
+    // x.sh: an executable file we delete and they change.
+    // y.sh: an executable file we change and they delete.
+    const base = await makeCommit(
+      'base',
+      [
+        ['a.sh', '100644', 'base\n'],
+        ['l', '120000', 'a'],
+        ['x.sh', '100755', 'base\n'],
+        ['y.sh', '100755', 'base\n'],
+      ],
+      []
+    )
+    await makeCommit(
+      'ours',
+      [
+        ['a.sh', '100644', 'ours\n'],
+        ['l', '120000', 'b'],
+        ['y.sh', '100755', 'ours\n'],
+      ],
+      [base]
+    )
+    await makeCommit(
+      'theirs',
+      [
+        ['a.sh', '100755', 'theirs\n'],
+        ['l', '120000', 'c'],
+        ['x.sh', '100755', 'theirs\n'],
+      ],
+      [base]
+    )
+
+    let error = null
+    try {
+      await merge({
+        fs,
+        gitdir,
+        ours: 'ours',
+        theirs: 'theirs',
+        abortOnConflict: false,
+        author,
+      })
+    } catch (e) {
+      error = e
+    }
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.MergeConflictError.code)
+
+    // As `git ls-files -s` shows after `git merge` (git 2.48.1).
+    const staged = {}
+    await GitIndexManager.acquire({ fs, gitdir, cache: {} }, async index => {
+      for (const entry of index) {
+        staged[entry.path] = entry.stages
+          .map((stage, i) => stage && `${i} ${stage.mode.toString(8)}`)
+          .filter(Boolean)
+      }
+    })
+    expect(staged).toEqual({
+      'a.sh': ['1 100644', '2 100644', '3 100755'],
+      l: ['1 120000', '2 120000', '3 120000'],
+      'x.sh': ['1 100755', '3 100755'],
+      'y.sh': ['1 100755', '2 100755'],
+    })
   })
 })
