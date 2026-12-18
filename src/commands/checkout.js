@@ -518,6 +518,19 @@ async function analyze({
     }
     return filemode
   }
+  // Look up unmerged paths, and the directories that hold them, in sets so
+  // each visited path costs the same however many conflicts there are.
+  const skipSet = new Set(skipPaths)
+  const unmergedSet = new Set(unmergedPaths)
+  const unmergedDirs = new Set()
+  for (const filepath of unmergedPaths) {
+    for (let i = filepath.lastIndexOf('/'); i > 0; ) {
+      const dirpath = filepath.slice(0, i)
+      if (unmergedDirs.has(dirpath)) break
+      unmergedDirs.add(dirpath)
+      i = filepath.lastIndexOf('/', i - 1)
+    }
+  }
   const ops = await _walk({
     fs,
     cache,
@@ -531,13 +544,11 @@ async function analyze({
         return null
       }
       // A forced restore from the index leaves unmerged paths as they are.
-      if (skipPaths.includes(fullpath)) return null
+      if (skipSet.has(fullpath)) return null
       // `stage` shows only one of the stages of an unmerged path, so it must
       // not be compared with the commit.
-      const unmerged = unmergedPaths.includes(fullpath)
-      const holdsUnmerged = unmergedPaths.some(filepath =>
-        filepath.startsWith(`${fullpath}/`)
-      )
+      const unmerged = unmergedSet.has(fullpath)
+      const holdsUnmerged = unmergedDirs.has(fullpath)
       // Emit progress event
       if (onProgress) {
         await onProgress({ phase: 'Analyzing workdir', loaded: ++count })
