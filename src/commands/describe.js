@@ -59,7 +59,8 @@ async function readTagNames({ fs, cache, gitdir, tags }) {
         const tag = GitAnnotatedTag.from(object).parse()
         if (!annotated) {
           annotated = true
-          label = tag.tag
+          // A tag object without a name header falls back to the ref name.
+          label = tag.tag || name
           date = tag.tagger ? tag.tagger.timestamp : 0
         }
         oid = tag.object
@@ -193,8 +194,16 @@ export async function _describe({
       if (!(flagsOf(current.oid) & candidate.flag)) candidate.depth++
     }
     await visitParents(current.oid)
-    // Nothing is left to visit and a tag has been found: nothing else to see.
-    if (annotatedCount && queue.length === 0) break
+    // Stop once a tag has been found and every commit left to visit can be
+    // reached from all of the tags found so far: none of them can add to a depth.
+    if (
+      annotatedCount &&
+      queue.every(({ oid }) =>
+        candidates.every(({ flag }) => flagsOf(oid) & flag)
+      )
+    ) {
+      break
+    }
   }
 
   if (candidates.length === 0) {
