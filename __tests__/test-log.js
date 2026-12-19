@@ -1356,4 +1356,226 @@ dGs=
       'Alice first',
     ])
   })
+
+  function stamp(timestamp) {
+    return {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp,
+      timezoneOffset: 0,
+    }
+  }
+
+  it('filepath history follows a rename back to the adding commit', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    await init({ fs, dir })
+    await fs.write(path.join(dir, 'old.txt'), 'same\n')
+    await add({ fs, dir, filepath: 'old.txt' })
+    await commit({
+      fs,
+      dir,
+      message: 'add old',
+      author: stamp(1000),
+      committer: stamp(1000),
+    })
+    await remove({ fs, dir, filepath: 'old.txt' })
+    await fs.rm(path.join(dir, 'old.txt'))
+    await fs.write(path.join(dir, 'new.txt'), 'same\n')
+    await add({ fs, dir, filepath: 'new.txt' })
+    await commit({
+      fs,
+      dir,
+      message: 'rename to new',
+      author: stamp(2000),
+      committer: stamp(2000),
+    })
+    await fs.write(path.join(dir, 'new.txt'), 'edited\n')
+    await add({ fs, dir, filepath: 'new.txt' })
+    await commit({
+      fs,
+      dir,
+      message: 'edit new',
+      author: stamp(3000),
+      committer: stamp(3000),
+    })
+
+    const commits = await log({
+      fs,
+      dir,
+      filepath: 'new.txt',
+      follow: true,
+    })
+    expect(commits.map(({ commit }) => commit.message.trim())).toEqual([
+      'edit new',
+      'rename to new',
+      'add old',
+    ])
+  })
+
+  it('filepath follow keeps the add across a merge rename', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    const blob = await writeBlob({ fs, dir, blob: Buffer.from('same\n') })
+    const note = await writeBlob({ fs, dir, blob: Buffer.from('note\n') })
+    const other = await writeBlob({ fs, dir, blob: Buffer.from('other\n') })
+    const empty = await writeTree({ fs, dir, tree: [] })
+    const added = await writeTree({
+      fs,
+      dir,
+      tree: [{ mode: '100644', path: 'old.txt', oid: blob, type: 'blob' }],
+    })
+    const changed = await writeTree({
+      fs,
+      dir,
+      tree: [
+        { mode: '100644', path: 'old.txt', oid: blob, type: 'blob' },
+        { mode: '100644', path: 'note.txt', oid: note, type: 'blob' },
+      ],
+    })
+    const side = await writeTree({
+      fs,
+      dir,
+      tree: [{ mode: '100644', path: 'other.txt', oid: other, type: 'blob' }],
+    })
+    const renamed = await writeTree({
+      fs,
+      dir,
+      tree: [
+        { mode: '100644', path: 'new.txt', oid: blob, type: 'blob' },
+        { mode: '100644', path: 'note.txt', oid: note, type: 'blob' },
+      ],
+    })
+    const make = (message, parent, tree, timestamp) => {
+      const person = {
+        name: 'Test',
+        email: 'test@example.com',
+        timestamp,
+        timezoneOffset: 0,
+      }
+      return writeCommit({
+        fs,
+        dir,
+        commit: {
+          message,
+          tree,
+          parent,
+          author: person,
+          committer: person,
+        },
+      })
+    }
+    const root = await make('R', [], empty, 500)
+    const add = await make('A', [root], added, 1000)
+    const sideCommit = await make('B', [root], side, 1900)
+    const parent = await make('P', [add], changed, 2000)
+    const merge = await make('M', [parent, sideCommit], renamed, 3000)
+
+    const commits = await log({
+      fs,
+      dir,
+      ref: merge,
+      filepath: 'new.txt',
+      follow: true,
+    })
+    expect(commits.map(({ commit }) => commit.message.trim())).toEqual([
+      'M',
+      'A',
+    ])
+  })
+
+  it('filepath history since keeps the commit inside the window', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    await init({ fs, dir })
+    await fs.write(path.join(dir, 'a.txt'), 'base\n')
+    await add({ fs, dir, filepath: 'a.txt' })
+    await commit({
+      fs,
+      dir,
+      message: 'base',
+      author: stamp(2000),
+      committer: stamp(2000),
+    })
+    await fs.write(path.join(dir, 'a.txt'), 'edited\n')
+    await add({ fs, dir, filepath: 'a.txt' })
+    await commit({
+      fs,
+      dir,
+      message: 'edit',
+      author: stamp(3000),
+      committer: stamp(3000),
+    })
+
+    const commits = await log({
+      fs,
+      dir,
+      filepath: 'a.txt',
+      since: new Date(2500 * 1000),
+    })
+    expect(commits.map(({ commit }) => commit.message.trim())).toEqual(['edit'])
+  })
+
+  it('filepath history since skips a commit that did not change the file', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    await init({ fs, dir })
+    await fs.write(path.join(dir, 'a.txt'), 'base\n')
+    await add({ fs, dir, filepath: 'a.txt' })
+    await commit({
+      fs,
+      dir,
+      message: 'base',
+      author: stamp(2000),
+      committer: stamp(2000),
+    })
+    await fs.write(path.join(dir, 'other.txt'), 'note\n')
+    await add({ fs, dir, filepath: 'other.txt' })
+    await commit({
+      fs,
+      dir,
+      message: 'untouched',
+      author: stamp(2800),
+      committer: stamp(2800),
+    })
+    await fs.write(path.join(dir, 'a.txt'), 'edited\n')
+    await add({ fs, dir, filepath: 'a.txt' })
+    await commit({
+      fs,
+      dir,
+      message: 'edit',
+      author: stamp(3000),
+      committer: stamp(3000),
+    })
+
+    const commits = await log({
+      fs,
+      dir,
+      filepath: 'a.txt',
+      since: new Date(2500 * 1000),
+    })
+    expect(commits.map(({ commit }) => commit.message.trim())).toEqual(['edit'])
+  })
+
+  it('filepath history depth counts file commits', async () => {
+    const { fs, dir } = await makeFixture('test-init')
+    await init({ fs, dir })
+    const steps = [
+      { message: 'first', body: '1\n', timestamp: 1000 },
+      { message: 'second', body: '2\n', timestamp: 2000 },
+      { message: 'third', body: '3\n', timestamp: 3000 },
+    ]
+    for (const step of steps) {
+      await fs.write(path.join(dir, 'a.txt'), step.body)
+      await add({ fs, dir, filepath: 'a.txt' })
+      await commit({
+        fs,
+        dir,
+        message: step.message,
+        author: stamp(step.timestamp),
+        committer: stamp(step.timestamp),
+      })
+    }
+
+    const commits = await log({ fs, dir, filepath: 'a.txt', depth: 1 })
+    expect(commits.map(({ commit }) => commit.message.trim())).toEqual([
+      'third',
+    ])
+  })
 })
