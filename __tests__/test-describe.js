@@ -2,11 +2,13 @@
 import {
   Errors,
   annotatedTag,
+  deleteTag,
   describe as gitDescribe,
   init,
   resolveRef,
   tag,
   writeCommit,
+  writeRef,
   writeTree,
 } from 'isomorphic-git'
 
@@ -230,6 +232,34 @@ describe('describe', () => {
       expect(await gitDescribe({ fs, gitdir, ref: x })).toBe('outer')
       expect(await gitDescribe({ fs, gitdir, ref: y })).toBe(
         `outer-1-g${short(y)}`
+      )
+    })
+
+    it('keeps counting commits that are only reachable through a merge', async () => {
+      const { fs, gitdir, commit, annotated } = await makeRepo('tmp-describe-8')
+      //  r [old] --- a --- b --- m
+      //   \_____________________/
+      const r = await commit(100, 'r')
+      const a = await commit(100, 'a', r)
+      const b = await commit(100, 'b', a)
+      const m = await commit(100, 'm', r, b)
+      await annotated('old', r, 100)
+      expect(await gitDescribe({ fs, gitdir, ref: m })).toBe(
+        `old-3-g${short(m)}`
+      )
+    })
+
+    it('uses the name written in the tag, even if the tag ref was renamed', async () => {
+      const { fs, gitdir, commit, annotated } = await makeRepo('tmp-describe-9')
+      const c1 = await commit(100, 'c1')
+      const c2 = await commit(200, 'c2', c1)
+      await annotated('v1', c1, 150)
+      const object = await resolveRef({ fs, gitdir, ref: 'refs/tags/v1' })
+      await deleteTag({ fs, gitdir, ref: 'v1' })
+      await writeRef({ fs, gitdir, ref: 'refs/tags/alias', value: object })
+      expect(await gitDescribe({ fs, gitdir, ref: c1 })).toBe('v1')
+      expect(await gitDescribe({ fs, gitdir, ref: c2 })).toBe(
+        `v1-1-g${short(c2)}`
       )
     })
 

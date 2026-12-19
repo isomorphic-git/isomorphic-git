@@ -18,6 +18,14 @@ const SEEN = 1
 const ANNOTATED = 2
 const LIGHTWEIGHT = 1
 
+// What to return when no tag can describe the commit.
+function notDescribed({ start, shortLength, tags, always }) {
+  if (always) return shortLength ? start.slice(0, shortLength) : start
+  throw new NotFoundError(
+    `${tags ? 'a tag' : 'an annotated tag'} that can describe ${start}`
+  )
+}
+
 /**
  * Map each commit that a tag points to onto the tag that names it.
  *
@@ -41,6 +49,9 @@ async function readTagNames({ fs, cache, gitdir, tags }) {
     })
     let annotated = false
     let date = 0
+    // git prints the name written inside the tag object, even when the ref was
+    // renamed afterwards.
+    let label = name
     try {
       let { type, object } = await readObject({ fs, cache, gitdir, oid })
       // Follow a tag of a tag down to the object it finally points to.
@@ -48,6 +59,7 @@ async function readTagNames({ fs, cache, gitdir, tags }) {
         const tag = GitAnnotatedTag.from(object).parse()
         if (!annotated) {
           annotated = true
+          label = tag.tag
           date = tag.tagger ? tag.tagger.timestamp : 0
         }
         oid = tag.object
@@ -70,7 +82,7 @@ async function readTagNames({ fs, cache, gitdir, tags }) {
         priority === ANNOTATED &&
         known.date < date)
     ) {
-      names.set(oid, { name, priority, date })
+      names.set(oid, { name: label, priority, date })
     }
   }
   return names
@@ -112,6 +124,8 @@ export async function _describe({
 
   const exact = names.get(start)
   if (exact) return exact.name
+  if (names.size === 0)
+    return notDescribed({ start, shortLength, tags, always })
 
   const shallows = await GitShallowManager.read({ fs, gitdir })
   const info = new Map()
@@ -178,16 +192,13 @@ export async function _describe({
     for (const candidate of candidates) {
       if (!(flagsOf(current.oid) & candidate.flag)) candidate.depth++
     }
-    // The last commit to visit, and a tag has been found: nothing else to see.
-    if (annotatedCount && queue.length === 0) break
     await visitParents(current.oid)
+    // Nothing is left to visit and a tag has been found: nothing else to see.
+    if (annotatedCount && queue.length === 0) break
   }
 
   if (candidates.length === 0) {
-    if (always) return shortLength ? start.slice(0, shortLength) : start
-    throw new NotFoundError(
-      `${tags ? 'a tag' : 'an annotated tag'} that can describe ${start}`
-    )
+    return notDescribed({ start, shortLength, tags, always })
   }
 
   candidates.sort((a, b) => a.depth - b.depth || a.order - b.order)
