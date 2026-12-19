@@ -16,7 +16,8 @@ import { makeFixture } from './__helpers__/FixtureFS.js'
 
 const short = oid => oid.slice(0, 7)
 
-// Every expected value in this file is what `git describe` prints for the same history.
+// Every expected value in this file is what `git describe` (git 2.56.1) prints
+// for the same history.
 describe('describe', () => {
   describe('in a repository with history', () => {
     // test-git-http-mock-server has 33 commits and four annotated tags (v1.0.0
@@ -257,19 +258,29 @@ describe('describe', () => {
       const object = await resolveRef({ fs, gitdir, ref: 'refs/tags/v1' })
       await deleteTag({ fs, gitdir, ref: 'v1' })
       await writeRef({ fs, gitdir, ref: 'refs/tags/alias', value: object })
-      expect(await gitDescribe({ fs, gitdir, ref: c1 })).toBe('v1')
+      // git always adds the suffix for a renamed tag, with the full id when
+      // abbrev is 0.
+      expect(await gitDescribe({ fs, gitdir, ref: c1 })).toBe(
+        `v1-0-g${short(c1)}`
+      )
+      expect(await gitDescribe({ fs, gitdir, ref: c1, abbrev: 0 })).toBe(
+        `v1-0-g${c1}`
+      )
       expect(await gitDescribe({ fs, gitdir, ref: c2 })).toBe(
         `v1-1-g${short(c2)}`
       )
+      expect(await gitDescribe({ fs, gitdir, ref: c2, abbrev: 0 })).toBe(
+        `v1-1-g${c2}`
+      )
     })
 
-    it('picks the tag with the fewest commits since it when commit dates are out of order', async () => {
+    it('stops looking once every tag has been found, like git 2.56', async () => {
       const { fs, gitdir, commit, annotated } =
         await makeRepo('tmp-describe-10')
       // c1 has parent c0, c2 has parents c0 and c1, c3 has parents c2 and c0.
-      // t0 is on c0 (3 commits before c3) and t2 is on c2 (2 commits before c3).
-      // Parents are older than their children here, which a real repository can
-      // have after a clock change or a rebase.
+      // The commit dates are out of order, so git reaches c0 before c2. Once
+      // both tags are found git stops counting, and t0 comes out ahead of t2
+      // even though fewer commits separate t2 from c3. Git 2.43 printed t2-2.
       const c0 = await commit(8, 'c0')
       const c1 = await commit(4, 'c1', c0)
       const c2 = await commit(1, 'c2', c0, c1)
@@ -277,11 +288,11 @@ describe('describe', () => {
       await annotated('t0', c0, 10)
       await annotated('t2', c2, 11)
       expect(await gitDescribe({ fs, gitdir, ref: c3, tags: true })).toBe(
-        `t2-2-g${short(c3)}`
+        `t0-3-g${short(c3)}`
       )
       expect(
         await gitDescribe({ fs, gitdir, ref: c3, tags: true, abbrev: 0 })
-      ).toBe('t2')
+      ).toBe('t0')
     })
 
     it('throws NotFoundError when the repository has no usable tag', async () => {

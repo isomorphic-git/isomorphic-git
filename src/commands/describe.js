@@ -34,10 +34,14 @@ function notDescribed({ start, shortLength, tags, always }) {
  * @param {any} args.cache
  * @param {string} args.gitdir
  * @param {boolean} args.tags - also use lightweight tags
- * @returns {Promise<Map<string, {name: string, priority: number, date: number}>>}
+ * @returns {Promise<{names: Map<string, {name: string, priority: number, date: number, renamed: boolean}>, known: number}>}
+ *   `names` holds the tags that can name a commit. `known` is how many different
+ *   objects the tags point to. It counts lightweight tags even without `tags`,
+ *   because git does too when it decides that every tag has been found.
  */
 async function readTagNames({ fs, cache, gitdir, tags }) {
   const names = new Map()
+  const pointedTo = new Set()
   // listTags returns the names sorted, like git's ref order. When two tags tie,
   // the one that comes first in that order is used.
   const tagNames = await GitRefManager.listTags({ fs, gitdir })
@@ -66,12 +70,19 @@ async function readTagNames({ fs, cache, gitdir, tags }) {
         oid = tag.object
         ;({ type, object } = await readObject({ fs, cache, gitdir, oid }))
       }
-      if (type !== 'commit') continue
+      if (type !== 'commit') {
+        pointedTo.add(oid)
+        continue
+      }
     } catch (err) {
       // A tag whose objects are missing (a shallow clone) cannot name anything.
-      if (err instanceof NotFoundError) continue
+      if (err instanceof NotFoundError) {
+        pointedTo.add(oid)
+        continue
+      }
       throw err
     }
+    pointedTo.add(oid)
     if (!annotated && !tags) continue
     const priority = annotated ? ANNOTATED : LIGHTWEIGHT
     const known = names.get(oid)
@@ -83,10 +94,12 @@ async function readTagNames({ fs, cache, gitdir, tags }) {
         priority === ANNOTATED &&
         known.date < date)
     ) {
-      names.set(oid, { name: label, priority, date })
+      // git adds the commit count to a renamed tag even when it points right at
+      // the commit, so that the output is not taken for the ref's name.
+      names.set(oid, { name: label, priority, date, renamed: label !== name })
     }
   }
-  return names
+  return { names, known: pointedTo.size }
 }
 
 /**
@@ -121,10 +134,12 @@ export async function _describe({
   })
   // Git shows at least 4 characters of an abbreviated id, and `0` means none.
   const shortLength = abbrev === 0 ? 0 : Math.min(40, Math.max(4, abbrev))
-  const names = await readTagNames({ fs, cache, gitdir, tags })
+  const { names, known } = await readTagNames({ fs, cache, gitdir, tags })
 
+  // With `abbrev: 0` a renamed tag still gets a suffix, with the full id.
+  const id = shortLength ? start.slice(0, shortLength) : start
   const exact = names.get(start)
-  if (exact) return exact.name
+  if (exact) return exact.renamed ? `${exact.name}-0-g${id}` : exact.name
   if (names.size === 0)
     return notDescribed({ start, shortLength, tags, always })
 
@@ -174,12 +189,14 @@ export async function _describe({
   while (queue.length) {
     const current = /** @type {{oid: string, date: number}} */ (queue.shift())
     seen++
+    // Git stops looking once it has the most candidates it keeps, or once every
+    // tag has been found: the rest of the history cannot add another one.
+    if (candidates.length === MAX_CANDIDATES || candidates.length === known) {
+      giveUpAt = current
+      break
+    }
     const name = names.get(current.oid)
     if (name) {
-      if (candidates.length >= MAX_CANDIDATES) {
-        giveUpAt = current
-        break
-      }
       const candidate = {
         tag: name,
         depth: seen - 1,
@@ -193,17 +210,22 @@ export async function _describe({
     for (const candidate of candidates) {
       if (!(flagsOf(current.oid) & candidate.flag)) candidate.depth++
     }
-    await visitParents(current.oid)
-    // Stop once a tag has been found and every commit left to visit can be
-    // reached from all of the tags found so far: none of them can add to a depth.
-    if (
-      annotatedCount &&
-      queue.every(({ oid }) =>
-        candidates.every(({ flag }) => flagsOf(oid) & flag)
-      )
-    ) {
-      break
+    // The last commit to visit, and a tag has been found: stop if the commit
+    // can be reached from every one of the nearest tags.
+    if (annotatedCount && queue.length === 0) {
+      let bestDepth = Infinity
+      let bestWithin = 0
+      for (const { depth, flag } of candidates) {
+        if (depth < bestDepth) {
+          bestDepth = depth
+          bestWithin = flag
+        } else if (depth === bestDepth) {
+          bestWithin |= flag
+        }
+      }
+      if ((flagsOf(current.oid) & bestWithin) === bestWithin) break
     }
+    await visitParents(current.oid)
   }
 
   if (candidates.length === 0) {
@@ -226,6 +248,6 @@ export async function _describe({
     await visitParents(current.oid)
   }
 
-  if (!shortLength) return best.tag.name
-  return `${best.tag.name}-${best.depth}-g${start.slice(0, shortLength)}`
+  if (!shortLength && !best.tag.renamed) return best.tag.name
+  return `${best.tag.name}-${best.depth}-g${id}`
 }
