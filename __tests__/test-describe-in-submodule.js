@@ -286,6 +286,30 @@ describe('describe', () => {
       )
     })
 
+    it('shows the inner tag for an exact match on a renamed tag of a tag', async () => {
+      const { fs, gitdir, commit, annotated } =
+        await makeRepo('tmp-describe-11')
+      const c1 = await commit(100, 'c1')
+      const c2 = await commit(200, 'c2', c1)
+      await annotated('inner', c1, 110)
+      const inner = await resolveRef({ fs, gitdir, ref: 'refs/tags/inner' })
+      await annotated('outer', inner, 120)
+      const outer = await resolveRef({ fs, gitdir, ref: 'refs/tags/outer' })
+      await deleteTag({ fs, gitdir, ref: 'outer' })
+      await writeRef({ fs, gitdir, ref: 'refs/tags/alias', value: outer })
+      // For an exact match git shows what the renamed tag points to directly,
+      // which is the inner tag here, not the commit.
+      expect(await gitDescribe({ fs, gitdir, ref: c1 })).toBe(
+        `outer-0-g${short(inner)}`
+      )
+      expect(await gitDescribe({ fs, gitdir, ref: c1, abbrev: 0 })).toBe(
+        `outer-0-g${inner}`
+      )
+      expect(await gitDescribe({ fs, gitdir, ref: c2 })).toBe(
+        `outer-1-g${short(c2)}`
+      )
+    })
+
     it('stops looking once every tag has been found, like git 2.56', async () => {
       const { fs, gitdir, commit, annotated } =
         await makeRepo('tmp-describe-10')

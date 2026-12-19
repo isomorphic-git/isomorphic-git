@@ -34,7 +34,7 @@ function notDescribed({ start, shortLength, tags, always }) {
  * @param {any} args.cache
  * @param {string} args.gitdir
  * @param {boolean} args.tags - also use lightweight tags
- * @returns {Promise<{names: Map<string, {name: string, priority: number, date: number, renamed: boolean}>, known: number}>}
+ * @returns {Promise<{names: Map<string, {name: string, priority: number, date: number, renamed: boolean, target: string}>, known: number}>}
  *   `names` holds the tags that can name a commit. `known` is how many different
  *   objects the tags point to. It counts lightweight tags even without `tags`,
  *   because git does too when it decides that every tag has been found.
@@ -56,6 +56,9 @@ async function readTagNames({ fs, cache, gitdir, tags }) {
     // git prints the name written inside the tag object, even when the ref was
     // renamed afterwards.
     let label = name
+    // What the tag points to directly: the commit, or for a tag of a tag the
+    // inner tag. git shows its id for an exact match on a renamed tag.
+    let target = oid
     try {
       let { type, object } = await readObject({ fs, cache, gitdir, oid })
       // Follow a tag of a tag down to the object it finally points to.
@@ -66,6 +69,7 @@ async function readTagNames({ fs, cache, gitdir, tags }) {
           // A tag object without a name header falls back to the ref name.
           label = tag.tag || name
           date = tag.tagger ? tag.tagger.timestamp : 0
+          target = tag.object
         }
         oid = tag.object
         ;({ type, object } = await readObject({ fs, cache, gitdir, oid }))
@@ -96,7 +100,13 @@ async function readTagNames({ fs, cache, gitdir, tags }) {
     ) {
       // git adds the commit count to a renamed tag even when it points right at
       // the commit, so that the output is not taken for the ref's name.
-      names.set(oid, { name: label, priority, date, renamed: label !== name })
+      names.set(oid, {
+        name: label,
+        priority,
+        date,
+        renamed: label !== name,
+        target,
+      })
     }
   }
   return { names, known: pointedTo.size }
@@ -137,9 +147,14 @@ export async function _describe({
   const { names, known } = await readTagNames({ fs, cache, gitdir, tags })
 
   // With `abbrev: 0` a renamed tag still gets a suffix, with the full id.
-  const id = shortLength ? start.slice(0, shortLength) : start
+  const abbreviate = oid => (shortLength ? oid.slice(0, shortLength) : oid)
+  const id = abbreviate(start)
   const exact = names.get(start)
-  if (exact) return exact.renamed ? `${exact.name}-0-g${id}` : exact.name
+  if (exact) {
+    return exact.renamed
+      ? `${exact.name}-0-g${abbreviate(exact.target)}`
+      : exact.name
+  }
   if (names.size === 0)
     return notDescribed({ start, shortLength, tags, always })
 
