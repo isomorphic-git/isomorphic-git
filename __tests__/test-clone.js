@@ -1,10 +1,15 @@
 /* eslint-env node, browser, jasmine */
 import {
   Errors,
+  add,
+  addRemote,
   checkout,
   clone,
+  commit,
   currentBranch,
   fetch,
+  init,
+  log,
   resolveRef,
   getConfig,
 } from 'isomorphic-git'
@@ -16,6 +21,22 @@ import { makeWriteBlocklistFS } from './__helpers__/makeFailingFS.js'
 // this is so it works with either Node local tests or Browser WAN tests
 const localhost =
   typeof window === 'undefined' ? 'localhost' : window.location.hostname
+
+// A repository with one commit and an 'origin' remote. Returns the commit oid.
+async function makeRepoWithOrigin({ fs, dir, gitdir }, url) {
+  await init({ fs, dir, gitdir })
+  await fs.write(`${dir}/a.txt`, 'local work\n')
+  await add({ fs, dir, gitdir, filepath: 'a.txt' })
+  const oid = await commit({
+    fs,
+    dir,
+    gitdir,
+    message: 'local commit',
+    author: { name: 'Test', email: 'test@example.com' },
+  })
+  await addRemote({ fs, dir, gitdir, remote: 'origin', url })
+  return oid
+}
 
 describe('clone', () => {
   // Note: for a long time this test was disabled because it took too long.
@@ -589,6 +610,62 @@ describe('clone', () => {
       // Intentionally left blank.
     }
     expect(await fs.exists(gitdir)).toBe(false, `'gitdir' does not exist`)
+  })
+
+  it('removes a gitdir it created when clone fails', async () => {
+    const { fs, dir } = await makeFixture('isomorphic-git')
+    const gitdir = `${dir}/.git`
+    try {
+      await clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url: `http://${localhost}:8888/test-missing.git`,
+      })
+    } catch (err) {
+      // Intentionally left blank.
+    }
+    expect(await fs.exists(gitdir)).toBe(false, `'gitdir' does not exist`)
+  })
+
+  it('keeps an existing repository when its remote has another url', async () => {
+    const { fs, dir, gitdir } = await makeFixture('isomorphic-git')
+    const origin = `http://${localhost}:8888/test-empty.git`
+    const oid = await makeRepoWithOrigin({ fs, dir, gitdir }, origin)
+    let error = null
+    try {
+      await clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url: `http://${localhost}:8888/test-clone.git`,
+      })
+    } catch (err) {
+      error = err
+    }
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.AlreadyExistsError.code)
+    expect((await log({ fs, dir, gitdir })).map(c => c.oid)).toEqual([oid])
+    expect(
+      await getConfig({ fs, dir, gitdir, path: 'remote.origin.url' })
+    ).toBe(origin)
+  })
+
+  it('keeps an existing repository when fetch fails', async () => {
+    const { fs, dir, gitdir } = await makeFixture('isomorphic-git')
+    const url = `http://${localhost}:8888/test-missing.git`
+    const oid = await makeRepoWithOrigin({ fs, dir, gitdir }, url)
+    let error = null
+    try {
+      await clone({ fs, http, dir, gitdir, url })
+    } catch (err) {
+      error = err
+    }
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.HttpError.code)
+    expect((await log({ fs, dir, gitdir })).map(c => c.oid)).toEqual([oid])
   })
 
   it('should set up the remote tracking branch by default', async () => {
