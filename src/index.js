@@ -18,6 +18,7 @@ import { deleteBranch } from './api/deleteBranch.js'
 import { deleteRef } from './api/deleteRef.js'
 import { deleteRemote } from './api/deleteRemote.js'
 import { deleteTag } from './api/deleteTag.js'
+import { describe } from './api/describe.js'
 import { expandOid } from './api/expandOid.js'
 import { expandRef } from './api/expandRef.js'
 import { fastForward } from './api/fastForward.js'
@@ -96,6 +97,7 @@ export {
   deleteRef,
   deleteRemote,
   deleteTag,
+  describe,
   expandOid,
   expandRef,
   fastForward,
@@ -171,6 +173,7 @@ export default {
   deleteRef,
   deleteRemote,
   deleteTag,
+  describe,
   expandOid,
   expandRef,
   fastForward,
