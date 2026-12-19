@@ -69,6 +69,9 @@ export async function _clone({
   nonBlocking,
   batchSize = 100,
 }) {
+  // A failed clone only removes a gitdir that was missing or empty, so it
+  // never deletes an existing repository.
+  const isNewGitdir = (await fs.readdir(gitdir))?.length === 0
   try {
     await _init({ fs, gitdir, noHooks, noConfig })
     if (!noConfig) {
@@ -123,9 +126,11 @@ export async function _clone({
     // Remove partial local repository, see #1283
     // Ignore any error as we are already failing.
     // The catch is necessary so the original error is not masked.
-    await fs
-      .rmdir(gitdir, { recursive: true, maxRetries: 10 })
-      .catch(() => undefined)
+    if (isNewGitdir) {
+      await fs
+        .rmdir(gitdir, { recursive: true, maxRetries: 10 })
+        .catch(() => undefined)
+    }
     throw err
   }
 }
