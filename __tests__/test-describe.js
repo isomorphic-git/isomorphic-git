@@ -263,6 +263,27 @@ describe('describe', () => {
       )
     })
 
+    it('picks the tag with the fewest commits since it when commit dates are out of order', async () => {
+      const { fs, gitdir, commit, annotated } =
+        await makeRepo('tmp-describe-10')
+      // c1 has parent c0, c2 has parents c0 and c1, c3 has parents c2 and c0.
+      // t0 is on c0 (3 commits before c3) and t2 is on c2 (2 commits before c3).
+      // Parents are older than their children here, which a real repository can
+      // have after a clock change or a rebase.
+      const c0 = await commit(8, 'c0')
+      const c1 = await commit(4, 'c1', c0)
+      const c2 = await commit(1, 'c2', c0, c1)
+      const c3 = await commit(2, 'c3', c2, c0)
+      await annotated('t0', c0, 10)
+      await annotated('t2', c2, 11)
+      expect(await gitDescribe({ fs, gitdir, ref: c3, tags: true })).toBe(
+        `t2-2-g${short(c3)}`
+      )
+      expect(
+        await gitDescribe({ fs, gitdir, ref: c3, tags: true, abbrev: 0 })
+      ).toBe('t2')
+    })
+
     it('throws NotFoundError when the repository has no usable tag', async () => {
       const { fs, gitdir, commit, light } = await makeRepo('tmp-describe-7')
       const x = await commit(100, 'x')
