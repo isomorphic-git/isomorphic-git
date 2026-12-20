@@ -12,8 +12,11 @@ import { _readObject } from '../storage/readObject.js'
 import { assertParameter } from '../utils/assertParameter.js'
 import { compareStats } from '../utils/compareStats.js'
 import { discoverGitdir } from '../utils/discoverGitdir.js'
+import { hasCrlfInIndex } from '../utils/hasCrlfInIndex.js'
 import { hashObject } from '../utils/hashObject.js'
 import { join } from '../utils/join.js'
+import { normalizeMode } from '../utils/normalizeMode.js'
+import { normalizeStats } from '../utils/normalizeStats.js'
 
 /**
  * Tell whether a file has been changed
@@ -117,7 +120,8 @@ export async function status({
       (H || I || (await hasExactCasePath({ fs, dir, filepath })))
 
     const getWorkdirOid = async () => {
-      if (I && !compareStats(indexEntry, stats)) {
+      // With no mode from the file system there is none to compare.
+      if (I && !compareStats(indexEntry, stats, stats.mode > 0)) {
         return indexEntry.oid
       } else {
         // Read through the same core.autocrlf normalisation GitWalkerFs uses,
@@ -125,7 +129,16 @@ export async function status({
         // CRLF checkout of an LF blob reads as modified.
         const config = await GitConfigManager.get({ fs, gitdir: updatedGitdir })
         const autocrlf = await config.get('core.autocrlf')
-        const object = await fs.read(join(dir, filepath), { autocrlf })
+        const object = await fs.read(join(dir, filepath), {
+          autocrlf,
+          hasCrlfInIndex: () =>
+            hasCrlfInIndex({
+              fs,
+              cache,
+              gitdir: updatedGitdir,
+              entry: indexEntry,
+            }),
+        })
         const workdirOid = await hashObject({
           gitdir: updatedGitdir,
           type: 'blob',
@@ -133,11 +146,15 @@ export async function status({
         })
         // If the oid in the index === working dir oid but stats differed update cache.
         // An intent-to-add entry is left alone: inserting it again would stage it.
+        // So is a conflict entry, which inserting would resolve, and a file
+        // whose mode changed, since a refresh never changes the staged mode.
         if (
           refresh &&
           I &&
           !indexEntry.flags.intentToAdd &&
-          indexEntry.oid === workdirOid
+          indexEntry.flags.stage === 0 &&
+          indexEntry.oid === workdirOid &&
+          (!(stats.mode > 0) || normalizeMode(stats.mode) === indexEntry.mode)
         ) {
           // and as long as our fs.stats aren't bad.
           // size of -1 happens over a BrowserFS HTTP Backend that doesn't serve Content-Length headers
@@ -146,7 +163,13 @@ export async function status({
             await GitIndexManager.acquire(
               { fs, gitdir: updatedGitdir, cache },
               async function (index) {
-                index.insert({ filepath, stats, oid: workdirOid })
+                // Only refresh the entry read above, if it is still there.
+                if (index.entriesMap.get(filepath) !== indexEntry) return
+                index.insert({
+                  filepath,
+                  stats: { ...normalizeStats(stats), mode: indexEntry.mode },
+                  oid: workdirOid,
+                })
               }
             )
           }

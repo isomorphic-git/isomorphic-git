@@ -29,6 +29,19 @@ export async function listpack(stream, onData) {
     const offset = reader.tell()
     const { type, length, ofs, reference } = await parseHeader(reader)
     const inflator = new pako.Inflate()
+    // pako emits output in fixed blocks and only then concatenates them.
+    // Reject a block that would pass the size stored in the object header
+    // before those blocks are joined.
+    let produced = 0
+    inflator.onData = chunk => {
+      produced += chunk.length
+      if (produced > length) {
+        throw new InternalError(
+          `Inflated object size is different from that stated in packfile.`
+        )
+      }
+      inflator.chunks.push(chunk)
+    }
     while (!inflator.result) {
       const chunk = await reader.chunk()
       if (!chunk) break

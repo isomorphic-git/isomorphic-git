@@ -326,4 +326,91 @@ describe('GitPackIndex', () => {
     expect(p.hashes).toEqual([oid])
     expect(p.offsets.size).toBe(1)
   })
+  it('from .pack skips an ofs-delta that is its own base', async () => {
+    const blob = Buffer.from('hello\n')
+    const first = packEntry(3, blob)
+    // An offset of 0 points the delta at itself. Native git rejects it with
+    // "delta base offset is out of bound".
+    const second = packEntry(6, Buffer.from([0]), Buffer.from([0]))
+    const header = Buffer.alloc(12)
+    header.write('PACK')
+    header.writeUInt32BE(2, 4)
+    header.writeUInt32BE(2, 8)
+    const pack = Buffer.concat([header, first, second, Buffer.alloc(20)])
+    const p = await GitPackIndex.fromPack({ pack })
+    const oid = await shasum(GitObject.wrap({ type: 'blob', object: blob }))
+    expect(p.hashes).toEqual([oid])
+    await expect(
+      p.readSlice({ start: header.byteLength + first.byteLength })
+    ).rejects.toThrow('delta base offset is out of bound')
+  })
+  it('from .pack keeps the first copy of an object that appears twice', async () => {
+    const blob = Buffer.from('hello\n')
+    const oid = await shasum(GitObject.wrap({ type: 'blob', object: blob }))
+    const first = packEntry(3, blob)
+    // A ref-delta on the blob that copies all 6 bytes, so it is the same blob.
+    // If the index pointed the oid at this copy, reading it would read itself.
+    const copy = Buffer.from([6, 6, 0x90, 6])
+    const second = packEntry(7, copy, Buffer.from(oid, 'hex'))
+    const header = Buffer.alloc(12)
+    header.write('PACK')
+    header.writeUInt32BE(2, 4)
+    header.writeUInt32BE(2, 8)
+    const pack = Buffer.concat([header, first, second, Buffer.alloc(20)])
+    const p = await GitPackIndex.fromPack({ pack })
+    expect(p.hashes).toEqual([oid])
+    expect(p.offsets.get(oid)).toBe(header.byteLength)
+    const { object } = await p.read({ oid })
+    expect(object.equals(blob)).toBe(true)
+  })
+  it('read stops at a ref-delta that the index points back at itself', async () => {
+    const blob = Buffer.from('hello\n')
+    const oid = await shasum(GitObject.wrap({ type: 'blob', object: blob }))
+    const first = packEntry(3, blob)
+    const second = packEntry(
+      7,
+      Buffer.from([6, 6, 0x90, 6]),
+      Buffer.from(oid, 'hex')
+    )
+    const header = Buffer.alloc(12)
+    header.write('PACK')
+    header.writeUInt32BE(2, 4)
+    header.writeUInt32BE(2, 8)
+    const pack = Buffer.concat([header, first, second, Buffer.alloc(20)])
+    // `git index-pack` lists the oid at both offsets, and `fromIdx` keeps the last.
+    const start = header.byteLength + first.byteLength
+    const p = new GitPackIndex({
+      pack: Promise.resolve(pack),
+      hashes: [oid],
+      offsets: new Map([[oid, start]]),
+      crcs: {},
+    })
+    await expect(p.read({ oid })).rejects.toThrow(
+      'delta chain loops back to itself'
+    )
+  })
+  it('read resolves a ref-delta whose base comes later in the pack', async () => {
+    const blob = Buffer.from('hello\n')
+    const oid = await shasum(GitObject.wrap({ type: 'blob', object: blob }))
+    // Copy the 6 bytes of the base, then add "world\n".
+    const delta = Buffer.concat([
+      Buffer.from([6, 12, 0x90, 6, 6]),
+      Buffer.from('world\n'),
+    ])
+    const first = packEntry(7, delta, Buffer.from(oid, 'hex'))
+    const second = packEntry(3, blob)
+    const header = Buffer.alloc(12)
+    header.write('PACK')
+    header.writeUInt32BE(2, 4)
+    header.writeUInt32BE(2, 8)
+    const pack = Buffer.concat([header, first, second, Buffer.alloc(20)])
+    const p = new GitPackIndex({
+      pack: Promise.resolve(pack),
+      hashes: [oid],
+      offsets: new Map([[oid, header.byteLength + first.byteLength]]),
+      crcs: {},
+    })
+    const { object } = await p.readSlice({ start: header.byteLength })
+    expect(object.toString()).toBe('hello\nworld\n')
+  })
 })

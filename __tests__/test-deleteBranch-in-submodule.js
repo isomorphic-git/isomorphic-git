@@ -1,6 +1,7 @@
 /* eslint-env node, browser, jasmine */
 import {
   Errors,
+  branch,
   deleteBranch,
   currentBranch,
   listBranches,
@@ -45,6 +46,22 @@ describe('deleteBranch', () => {
     expect(error instanceof Errors.NotFoundError).toBe(true)
   })
 
+  it('refuse to delete a directory of branches (#2572)', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixtureAsSubmodule('test-deleteBranch')
+    await branch({ fs, gitdir, ref: 'p/q' })
+    let error = null
+    // Test
+    // refs/heads/p is a directory that holds p/q, not a branch.
+    try {
+      await deleteBranch({ fs, gitdir, ref: 'p' })
+    } catch (err) {
+      error = err
+    }
+    expect(error instanceof Errors.NotFoundError).toBe(true)
+    expect(await listBranches({ fs, gitdir })).toContain('p/q')
+  })
+
   it('missing ref argument', async () => {
     // Setup
     const { fs, gitdir } = await makeFixtureAsSubmodule('test-deleteBranch')
@@ -84,5 +101,17 @@ describe('deleteBranch', () => {
     expect(
       await getConfig({ fs, gitdir, path: 'branch.remote.merge' })
     ).toBeUndefined()
+  })
+
+  it('delete branch in a repository without a config file', async () => {
+    // Setup
+    const { fs, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-deleteBranch')
+    await fs.rm(`${gitdirsmfullpath}/config`)
+    // Test
+    await deleteBranch({ fs, gitdir, ref: 'test' })
+    const branches = await listBranches({ fs, gitdir })
+    expect(branches.includes('test')).toBe(false)
+    expect(await fs.exists(`${gitdirsmfullpath}/config`)).toBe(false)
   })
 })
