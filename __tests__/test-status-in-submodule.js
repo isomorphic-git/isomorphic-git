@@ -3,13 +3,21 @@ import * as path from 'path'
 
 import { configureSingle, fs as zenfs, InMemory } from '@zenfs/core'
 import {
+  Errors,
+  STAGE,
   status,
   add,
+  branch,
+  checkout,
   commit,
   init,
+  merge,
   remove,
   setConfig,
   statusMatrix,
+  updateIndex,
+  walk,
+  writeBlob,
 } from 'isomorphic-git'
 
 import { makeFixtureAsSubmodule } from './__helpers__/FixtureFSSubmodule.js'
@@ -265,6 +273,153 @@ describe('status', () => {
     expect(a).toEqual('unmodified')
     const indexAfter = await fs.read(path.join(gitdir, 'index'))
     expect(indexAfter).toEqual(indexBefore)
+  })
+
+  it('does not undo a change staged while it hashes the file', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-status')
+    const cache = {}
+    // New stats with the same content, so status hashes a.txt
+    const original = await fs.read(path.join(dir, 'a.txt'))
+    await fs.write(path.join(dir, 'a.txt'), original)
+    // While status reads a.txt, a.txt is changed and staged.
+    const racingFs = Object.create(fs)
+    racingFs.read = async (filepath, ...args) => {
+      const content = await fs.read(filepath, ...args)
+      if (filepath.replace(/\\/g, '/').endsWith('/a.txt')) {
+        await fs.write(path.join(dir, 'a.txt'), 'changed')
+        await add({ fs, dir, gitdir, cache, filepath: 'a.txt' })
+      }
+      return content
+    }
+    // Test
+    await status({ fs: racingFs, dir, gitdir, cache, filepath: 'a.txt' })
+    expect(await status({ fs, dir, gitdir, filepath: 'a.txt' })).toEqual(
+      'modified'
+    )
+  })
+
+  it('refreshes stats that give the times only as getters', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-status')
+    // New stats with the same content, so status hashes a.txt
+    const original = await fs.read(path.join(dir, 'a.txt'))
+    await fs.write(path.join(dir, 'a.txt'), original)
+    // lstat gives ctime and mtime as Date getters, without ctimeMs and mtimeMs
+    const gettersFs = Object.create(fs)
+    gettersFs.lstat = async filepath => {
+      const stats = await fs.lstat(filepath)
+      if (!stats) return stats
+      const { ctimeMs, mtimeMs, dev, ino, mode, uid, gid, size } = stats
+      const [isFile, isDirectory, isSymbolicLink] = [
+        stats.isFile(),
+        stats.isDirectory(),
+        stats.isSymbolicLink(),
+      ]
+      const prototype = {
+        get ctime() {
+          return new Date(ctimeMs)
+        },
+        get mtime() {
+          return new Date(mtimeMs)
+        },
+        isFile: () => isFile,
+        isDirectory: () => isDirectory,
+        isSymbolicLink: () => isSymbolicLink,
+      }
+      return Object.assign(Object.create(prototype), {
+        dev,
+        ino,
+        mode,
+        uid,
+        gid,
+        size,
+      })
+    }
+    // Test
+    expect(
+      await status({ fs: gettersFs, dir, gitdir, filepath: 'a.txt' })
+    ).toEqual('unmodified')
+  })
+
+  it('does not resolve a conflict', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+    const author = { name: 'Test', email: 'test@example.com' }
+    await init({ fs, dir, gitdir })
+    await fs.write(path.join(dir, 'a.txt'), 'base\n')
+    await add({ fs, dir, gitdir, filepath: 'a.txt' })
+    await commit({ fs, dir, gitdir, author, message: 'base' })
+    await branch({ fs, dir, gitdir, ref: 'theirs' })
+    await branch({ fs, dir, gitdir, ref: 'ours', checkout: true })
+    await fs.write(path.join(dir, 'a.txt'), 'ours\n')
+    await add({ fs, dir, gitdir, filepath: 'a.txt' })
+    await commit({ fs, dir, gitdir, author, message: 'ours' })
+    await checkout({ fs, dir, gitdir, ref: 'theirs' })
+    await fs.write(path.join(dir, 'a.txt'), 'theirs\n')
+    await add({ fs, dir, gitdir, filepath: 'a.txt' })
+    await commit({ fs, dir, gitdir, author, message: 'theirs' })
+    await checkout({ fs, dir, gitdir, ref: 'ours' })
+    let error = null
+    try {
+      await merge({
+        fs,
+        dir,
+        gitdir,
+        author,
+        theirs: 'theirs',
+        abortOnConflict: false,
+      })
+    } catch (err) {
+      error = err
+    }
+    expect(error.code).toBe(Errors.MergeConflictError.code)
+    // The working file is the base of the conflict.
+    await fs.write(path.join(dir, 'a.txt'), 'base\n')
+    // Test
+    await status({ fs, dir, gitdir, filepath: 'a.txt' })
+    error = null
+    try {
+      await commit({ fs, dir, gitdir, author, message: 'merge' })
+    } catch (err) {
+      error = err
+    }
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.UnmergedPathsError.code)
+  })
+
+  it('does not change the staged mode', async () => {
+    // Setup: run.sh is staged as executable, the file on disk is not.
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
+    await init({ fs, dir, gitdir })
+    await fs.write(path.join(dir, 'run.sh'), 'echo 1\n')
+    const blob = await fs.read(path.join(dir, 'run.sh'))
+    const oid = await writeBlob({ fs, dir, gitdir, blob })
+    const mode = 0o100755
+    await updateIndex({
+      fs,
+      dir,
+      gitdir,
+      filepath: 'run.sh',
+      oid,
+      mode,
+      add: true,
+    })
+    const indexPath = path.join(gitdirsmfullpath, 'index')
+    const indexBefore = await fs.read(indexPath)
+    // Test
+    await status({ fs, dir, gitdir, filepath: 'run.sh' })
+    expect(await fs.read(indexPath)).toEqual(indexBefore)
+    const [stagedMode] = await walk({
+      fs,
+      dir,
+      gitdir,
+      trees: [STAGE()],
+      map: async (filepath, [entry]) =>
+        entry && filepath === 'run.sh' ? entry.mode() : undefined,
+    })
+    expect(stagedMode).toEqual(mode)
   })
 
   it('tracked file that matches a .gitignore rule', async () => {

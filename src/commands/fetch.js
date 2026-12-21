@@ -16,6 +16,7 @@ import { abbreviateRef } from '../utils/abbreviateRef.js'
 import { addCredentialUsername } from '../utils/addCredentialUsername.js'
 import { collect } from '../utils/collect.js'
 import { emptyPackfile } from '../utils/emptyPackfile.js'
+import { extractAuthFromUrl } from '../utils/extractAuthFromUrl.js'
 import { filterCapabilities } from '../utils/filterCapabilities.js'
 import { forAwait } from '../utils/forAwait.js'
 import { join } from '../utils/join.js'
@@ -99,6 +100,15 @@ export async function _fetch({
   if (typeof url === 'undefined') {
     throw new MissingParameterError('remote OR url')
   }
+  // A url for a remote that isn't in the config (e.g. after a `noConfig`
+  // clone) saves branches with the refspec `addRemote` would have written.
+  const refspecs =
+    _url && !(await config.hasSection('remote', remote))
+      ? [
+          `+HEAD:refs/remotes/${remote}/HEAD`,
+          `+refs/heads/*:refs/remotes/${remote}/*`,
+        ]
+      : undefined
   // Figure out what remote ref to use.
   const remoteRef =
     _remoteRef ||
@@ -283,6 +293,7 @@ export async function _fetch({
       refs,
       symrefs,
       tags,
+      refspecs,
       prune,
     })
     if (prune) {
@@ -296,6 +307,7 @@ export async function _fetch({
       refs: remoteRefs,
       symrefs: remoteHTTP.symrefs,
       tags,
+      refspecs,
       prune,
       pruneTags,
     })
@@ -322,9 +334,12 @@ export async function _fetch({
     }
   }
   const noun = fullref.startsWith('refs/tags') ? 'tag' : 'branch'
+  // Like canonical git, leave any credentials embedded in the URL out of the
+  // description, because `pull` writes it into the merge commit message.
+  const { url: urlWithoutAuth } = extractAuthFromUrl(url)
   response.FETCH_HEAD = {
     oid,
-    description: `${noun} '${abbreviateRef(fullref)}' of ${url}`,
+    description: `${noun} '${abbreviateRef(fullref)}' of ${urlWithoutAuth}`,
   }
 
   if (onProgress || onMessage) {

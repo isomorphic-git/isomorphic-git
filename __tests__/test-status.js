@@ -3,13 +3,21 @@ import * as path from 'path'
 
 import { configureSingle, fs as zenfs, InMemory } from '@zenfs/core'
 import {
+  Errors,
+  STAGE,
   status,
   add,
+  branch,
+  checkout,
   commit,
   init,
+  merge,
   remove,
   setConfig,
   statusMatrix,
+  updateIndex,
+  walk,
+  writeBlob,
 } from 'isomorphic-git'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
@@ -165,6 +173,120 @@ describe('status', () => {
     expect(await status({ fs: racing, dir, filepath })).toBe('*deleted')
   })
 
+  it('hashes symlink text with forward slashes, as add stores it', async () => {
+    await configureSingle({ backend: InMemory })
+    const { promises: fsp } = zenfs
+    const dir = '/status-symlinks'
+    await fsp.mkdir(dir)
+    await init({ fs: zenfs, dir })
+
+    const opts = { fs: zenfs, dir }
+    const filepath = 'link'
+    const link = dir + '/' + filepath
+    const target = 'sub/target.txt'
+    await fsp.symlink(target, link)
+    await add({ ...opts, filepath })
+    await commit({
+      ...opts,
+      message: 'Track symlink',
+      author: { name: 'Test', email: 'test@example.com' },
+    })
+
+    // Recreate the link so its stat information no longer matches the index.
+    await fsp.unlink(link)
+    await fsp.symlink(target, link)
+    // On Windows readlink returns nested targets with backslashes.
+    const windows = {
+      promises: new Proxy(fsp, {
+        get(target, name) {
+          if (name === 'readlink') {
+            return async () => Buffer.from('sub\\target.txt')
+          }
+          const value = target[name]
+          return typeof value === 'function' ? value.bind(target) : value
+        },
+      }),
+    }
+    expect(await status({ fs: windows, dir, filepath })).toBe('unmodified')
+
+    await fsp.unlink(link)
+    await fsp.symlink(target, link)
+    expect(
+      await statusMatrix({ fs: windows, dir, filepaths: [filepath] })
+    ).toEqual([[filepath, 1, 1, 1]])
+  })
+
+  it.each([
+    ['true', true, '*modified', [1, 2, 1]],
+    ['unset', undefined, '*modified', [1, 2, 1]],
+    ['false', false, 'unmodified', [1, 1, 1]],
+  ])(
+    'agrees with statusMatrix on a plain file in place of a symlink when core.symlinks is %s',
+    async (_, symlinks, expected, row) => {
+      await configureSingle({ backend: InMemory })
+      const { promises: fsp } = zenfs
+      const dir = '/status-symlinks'
+      await fsp.mkdir(dir)
+      await init({ fs: zenfs, dir })
+
+      const opts = { fs: zenfs, dir }
+      const filepath = 'link'
+      const link = dir + '/' + filepath
+      await fsp.symlink('target.txt', link)
+      await add({ ...opts, filepath })
+      await commit({
+        ...opts,
+        message: 'Track symlink',
+        author: { name: 'Test', email: 'test@example.com' },
+      })
+      await setConfig({ ...opts, path: 'core.symlinks', value: symlinks })
+
+      // A plain file holding the link text hashes to the same blob as the link.
+      await fsp.unlink(link)
+      await fsp.writeFile(link, 'target.txt')
+      expect(await statusMatrix({ ...opts, filepaths: [filepath] })).toEqual([
+        [filepath, ...row],
+      ])
+      expect(await status({ ...opts, filepath })).toBe(expected)
+    }
+  )
+
+  it.each([
+    ['true', true],
+    ['unset', undefined],
+    ['false', false],
+  ])(
+    'agrees with statusMatrix on a staged symlink-to-file change when core.symlinks is %s',
+    async (_, symlinks) => {
+      await configureSingle({ backend: InMemory })
+      const { promises: fsp } = zenfs
+      const dir = '/status-staged-symlink'
+      await fsp.mkdir(dir)
+      await init({ fs: zenfs, dir })
+
+      const opts = { fs: zenfs, dir }
+      const filepath = 'link'
+      const link = dir + '/' + filepath
+      await fsp.symlink('target.txt', link)
+      await add({ ...opts, filepath })
+      await commit({
+        ...opts,
+        message: 'Track symlink',
+        author: { name: 'Test', email: 'test@example.com' },
+      })
+
+      await setConfig({ ...opts, path: 'core.symlinks', value: true })
+      await fsp.unlink(link)
+      await fsp.writeFile(link, 'target.txt')
+      await add({ ...opts, filepath })
+      await setConfig({ ...opts, path: 'core.symlinks', value: symlinks })
+      expect(await statusMatrix({ ...opts, filepaths: [filepath] })).toEqual([
+        [filepath, 1, 2, 2],
+      ])
+      expect(await status({ ...opts, filepath })).toBe('modified')
+    }
+  )
+
   it('status', async () => {
     // Setup
     const { fs, dir, gitdir } = await makeFixture('test-status')
@@ -260,6 +382,151 @@ describe('status', () => {
     expect(indexAfter).toEqual(indexBefore)
   })
 
+  it('does not undo a change staged while it hashes the file', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-status')
+    const cache = {}
+    // New stats with the same content, so status hashes a.txt
+    const original = await fs.read(path.join(dir, 'a.txt'))
+    await fs.write(path.join(dir, 'a.txt'), original)
+    // While status reads a.txt, a.txt is changed and staged.
+    const racingFs = Object.create(fs)
+    racingFs.read = async (filepath, ...args) => {
+      const content = await fs.read(filepath, ...args)
+      if (filepath.replace(/\\/g, '/').endsWith('/a.txt')) {
+        await fs.write(path.join(dir, 'a.txt'), 'changed')
+        await add({ fs, dir, gitdir, cache, filepath: 'a.txt' })
+      }
+      return content
+    }
+    // Test
+    await status({ fs: racingFs, dir, gitdir, cache, filepath: 'a.txt' })
+    expect(await status({ fs, dir, gitdir, filepath: 'a.txt' })).toEqual(
+      'modified'
+    )
+  })
+
+  it('refreshes stats that give the times only as getters', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-status')
+    // New stats with the same content, so status hashes a.txt
+    const original = await fs.read(path.join(dir, 'a.txt'))
+    await fs.write(path.join(dir, 'a.txt'), original)
+    // lstat gives ctime and mtime as Date getters, without ctimeMs and mtimeMs
+    const gettersFs = Object.create(fs)
+    gettersFs.lstat = async filepath => {
+      const stats = await fs.lstat(filepath)
+      if (!stats) return stats
+      const { ctimeMs, mtimeMs, dev, ino, mode, uid, gid, size } = stats
+      const [isFile, isDirectory, isSymbolicLink] = [
+        stats.isFile(),
+        stats.isDirectory(),
+        stats.isSymbolicLink(),
+      ]
+      const prototype = {
+        get ctime() {
+          return new Date(ctimeMs)
+        },
+        get mtime() {
+          return new Date(mtimeMs)
+        },
+        isFile: () => isFile,
+        isDirectory: () => isDirectory,
+        isSymbolicLink: () => isSymbolicLink,
+      }
+      return Object.assign(Object.create(prototype), {
+        dev,
+        ino,
+        mode,
+        uid,
+        gid,
+        size,
+      })
+    }
+    // Test
+    expect(
+      await status({ fs: gettersFs, dir, gitdir, filepath: 'a.txt' })
+    ).toEqual('unmodified')
+  })
+
+  it('does not resolve a conflict', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    const author = { name: 'Test', email: 'test@example.com' }
+    await init({ fs, dir, gitdir })
+    await fs.write(path.join(dir, 'a.txt'), 'base\n')
+    await add({ fs, dir, gitdir, filepath: 'a.txt' })
+    await commit({ fs, dir, gitdir, author, message: 'base' })
+    await branch({ fs, dir, gitdir, ref: 'theirs' })
+    await branch({ fs, dir, gitdir, ref: 'ours', checkout: true })
+    await fs.write(path.join(dir, 'a.txt'), 'ours\n')
+    await add({ fs, dir, gitdir, filepath: 'a.txt' })
+    await commit({ fs, dir, gitdir, author, message: 'ours' })
+    await checkout({ fs, dir, gitdir, ref: 'theirs' })
+    await fs.write(path.join(dir, 'a.txt'), 'theirs\n')
+    await add({ fs, dir, gitdir, filepath: 'a.txt' })
+    await commit({ fs, dir, gitdir, author, message: 'theirs' })
+    await checkout({ fs, dir, gitdir, ref: 'ours' })
+    let error = null
+    try {
+      await merge({
+        fs,
+        dir,
+        gitdir,
+        author,
+        theirs: 'theirs',
+        abortOnConflict: false,
+      })
+    } catch (err) {
+      error = err
+    }
+    expect(error.code).toBe(Errors.MergeConflictError.code)
+    // The working file is the base of the conflict.
+    await fs.write(path.join(dir, 'a.txt'), 'base\n')
+    // Test
+    await status({ fs, dir, gitdir, filepath: 'a.txt' })
+    error = null
+    try {
+      await commit({ fs, dir, gitdir, author, message: 'merge' })
+    } catch (err) {
+      error = err
+    }
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.UnmergedPathsError.code)
+  })
+
+  it('does not change the staged mode', async () => {
+    // Setup: run.sh is staged as executable, the file on disk is not.
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    await init({ fs, dir, gitdir })
+    await fs.write(path.join(dir, 'run.sh'), 'echo 1\n')
+    const blob = await fs.read(path.join(dir, 'run.sh'))
+    const oid = await writeBlob({ fs, dir, gitdir, blob })
+    const mode = 0o100755
+    await updateIndex({
+      fs,
+      dir,
+      gitdir,
+      filepath: 'run.sh',
+      oid,
+      mode,
+      add: true,
+    })
+    const indexBefore = await fs.read(path.join(gitdir, 'index'))
+    // Test
+    await status({ fs, dir, gitdir, filepath: 'run.sh' })
+    expect(await fs.read(path.join(gitdir, 'index'))).toEqual(indexBefore)
+    const [stagedMode] = await walk({
+      fs,
+      dir,
+      gitdir,
+      trees: [STAGE()],
+      map: async (filepath, [entry]) =>
+        entry && filepath === 'run.sh' ? entry.mode() : undefined,
+    })
+    expect(stagedMode).toEqual(mode)
+  })
+
   it('tracked file that matches a .gitignore rule', async () => {
     // Setup
     const { fs, dir, gitdir } = await makeFixture('test-add')
@@ -306,6 +573,46 @@ describe('status', () => {
     expect(await statusMatrix({ fs, dir, gitdir })).toEqual([
       ['a.txt', 1, 1, 1],
     ])
+  })
+
+  it('reports a file committed with CRLF as unmodified with core.autocrlf', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    await init({ fs, dir, gitdir })
+    const files = {
+      // "caf\xe9\r\n" in Latin-1, which is not valid UTF-8
+      'latin1.txt': Buffer.from('636166e90d0a', 'hex'),
+      'utf8.txt': Buffer.from('one\r\ntwo\r\n'),
+    }
+    for (const [filepath, content] of Object.entries(files)) {
+      await fs.write(path.join(dir, filepath), content)
+      await add({ fs, dir, gitdir, filepath })
+    }
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'initial',
+      author: { name: 'Test', email: 'test@example.com' },
+    })
+    await setConfig({ fs, dir, gitdir, path: 'core.autocrlf', value: true })
+    // Rewrite the same bytes so the index stats no longer match and status
+    // has to hash the working copy
+    await new Promise(resolve => setTimeout(resolve, 1100))
+    for (const [filepath, content] of Object.entries(files)) {
+      await fs.write(path.join(dir, filepath), content)
+    }
+    // Test
+    // The blobs in the index have CRLF, so canonical git does not convert
+    // the working copy and reports both files as clean. statusMatrix comes
+    // first and does not refresh the index, so status has to hash as well.
+    expect(await statusMatrix({ fs, dir, gitdir, refresh: false })).toEqual([
+      ['latin1.txt', 1, 1, 1],
+      ['utf8.txt', 1, 1, 1],
+    ])
+    for (const filepath of Object.keys(files)) {
+      expect(await status({ fs, dir, gitdir, filepath })).toEqual('unmodified')
+    }
   })
 
   it('returns absent for case-mismatched paths on a case-insensitive filesystem', async () => {

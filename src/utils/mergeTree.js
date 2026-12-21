@@ -12,6 +12,7 @@ import { basename } from './basename.js'
 import { join } from './join.js'
 import { mergeFile } from './mergeFile.js'
 import { modified } from './modified.js'
+import { writeWorkingTreeEntry } from './writeWorkingTreeEntry.js'
 
 /**
  * Create a merged tree
@@ -174,7 +175,23 @@ export async function mergeTree({
                   index.insert({ filepath, oid: theirOid, stage: 3 })
                 }
               } else if (!abortOnConflict) {
-                index.insert({ filepath, oid: r.mergeResult.oid, stage: 0 })
+                // Stage the merged mode too: without stats the file would
+                // be staged as 100644.
+                index.insert({
+                  filepath,
+                  oid: r.mergeResult.oid,
+                  stats: {
+                    ctime: new Date(0),
+                    mtime: new Date(0),
+                    dev: 0,
+                    ino: 0,
+                    mode: r.mergeResult.mode,
+                    uid: 0,
+                    gid: 0,
+                    size: 0,
+                  },
+                  stage: 0,
+                })
               }
               return r.mergeResult
             })
@@ -303,11 +320,14 @@ export async function mergeTree({
         gitdir,
         trees: [TREE({ ref: results.oid })],
         map: async function (filepath, [entry]) {
-          const path = `${dir}/${filepath}`
           if ((await entry.type()) === 'blob') {
-            const mode = await entry.mode()
-            const content = await entry.content()
-            await fs.write(path, content, { mode })
+            await writeWorkingTreeEntry({
+              fs,
+              dir,
+              filepath,
+              mode: await entry.mode(),
+              content: await entry.content(),
+            })
           }
           return true
         },
