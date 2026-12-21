@@ -1,6 +1,6 @@
 import { InternalError } from '../errors/InternalError.js'
+import { readPackList } from '../storage/objectDirectories.js'
 import { readPackIndex } from '../storage/readPackIndex.js'
-import { join } from '../utils/join.js'
 import { shasumRange } from '../utils/shasumRange.js'
 
 export async function readObjectPacked({
@@ -10,11 +10,12 @@ export async function readObjectPacked({
   oid,
   format = 'content',
   getExternalRefDelta,
+  fresh = true,
+  checkPacks = false,
 }) {
   // Check to see if it's in a packfile.
   // Iterate through all the .idx files
-  let list = await fs.readdir(join(gitdir, 'objects/pack'))
-  list = list.filter(x => x.endsWith('.idx'))
+  const list = await readPackList({ fs, cache, gitdir, fresh })
   for (const filename of list) {
     const indexFile = `${gitdir}/objects/pack/${filename}`
     const p = await readPackIndex({
@@ -28,6 +29,17 @@ export async function readObjectPacked({
     if (p.offsets.has(oid)) {
       // Derive the .pack path from the .idx path
       const packFile = indexFile.replace(/idx$/, 'pack')
+      // The list of packs, and the index and pack read from them, are kept in the
+      // cache, so they outlive their files: `git gc` removes the packs that hold
+      // only unreachable objects. With `checkPacks`, when the list came from the
+      // cache, the index must still be on disk for the object to count as there.
+      // Git finds a pack by its index, and a pack whose index is gone is gone to
+      // it too, as when the pack is held open on Windows and only the index is
+      // removed. Without the index, the caller reads the list again and the
+      // object is not found.
+      if (checkPacks && !(await fs.exists(indexFile))) {
+        continue
+      }
       if (!p.pack) {
         const read = fs.read(packFile)
         p.pack = read
