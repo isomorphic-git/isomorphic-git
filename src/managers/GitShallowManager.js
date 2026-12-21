@@ -52,4 +52,31 @@ export class GitShallowManager {
       })
     }
   }
+
+  /**
+   * Reads the `shallow` file, lets `change` edit the set of object IDs (OIDs),
+   * then writes it back (or removes it if the set is empty), all while holding
+   * the file's lock, so changes made by others meanwhile are kept.
+   *
+   * @param {Object} args
+   * @param {FSClient} args.fs - A file system implementation.
+   * @param {string} [args.gitdir] - [required] The [git directory](dir-vs-gitdir.md) path
+   * @param {(oids: Set<string>) => Promise<void>} args.change - Edits the set in place.
+   * @returns {Promise<void>}
+   */
+  static async update({ fs, gitdir, change }) {
+    const filepath = join(gitdir, 'shallow')
+    await acquireLock(filepath, async function () {
+      const text = await fs.read(filepath, { encoding: 'utf8' })
+      const oids = new Set(text && text.trim() ? text.trim().split('\n') : [])
+      await change(oids)
+      if (oids.size > 0) {
+        await fs.write(filepath, [...oids].join('\n') + '\n', {
+          encoding: 'utf8',
+        })
+      } else {
+        await fs.rm(filepath)
+      }
+    })
+  }
 }

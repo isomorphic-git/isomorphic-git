@@ -5,6 +5,7 @@ import {
   fetch,
   init,
   listBranches,
+  log,
   resolveRef,
 } from 'isomorphic-git'
 import http from 'isomorphic-git/http'
@@ -496,6 +497,252 @@ describe('fetch', () => {
       })
       expect(fetchHeadDescription).not.toContain('testtoken')
       expect(fetchHeadDescription).not.toContain('testpassword')
+    }
+  })
+
+  it('a shallow fetch that fails part way leaves .git/shallow as it was', async () => {
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    await fetch({ fs, http, dir, gitdir, url, depth: 1, singleBranch: true })
+    expect(await fs.read(`${gitdirsmfullpath}/shallow`, 'utf8')).toEqual(
+      '97c024f73eaab2781bf3691597bc7c833cb0e22f\n'
+    )
+    // The server's reply is cut off in the middle of the packfile.
+    const cutShortHttp = {
+      request() {
+        return http.request.apply(null, arguments).then(async response => {
+          if (
+            response.headers['content-type'] ===
+            'application/x-git-upload-pack-result'
+          ) {
+            const chunks = []
+            for await (const chunk of response.body) chunks.push(chunk)
+            const body = Buffer.concat(chunks)
+            const cut = body.indexOf('PACK') + 20
+            response.body = [body.slice(0, cut)].values()
+          }
+          return response
+        })
+      },
+    }
+    let error
+    try {
+      await fetch({
+        fs,
+        http: cutShortHttp,
+        dir,
+        gitdir,
+        url,
+        depth: 2,
+        singleBranch: true,
+      })
+    } catch (e) {
+      error = e
+    }
+    expect(error).toBeDefined()
+    expect(await fs.read(`${gitdirsmfullpath}/shallow`, 'utf8')).toEqual(
+      '97c024f73eaab2781bf3691597bc7c833cb0e22f\n'
+    )
+    // The same deepen succeeds when the reply is complete.
+    await fetch({ fs, http, dir, gitdir, url, depth: 2, singleBranch: true })
+    expect(await fs.read(`${gitdirsmfullpath}/shallow`, 'utf8')).toEqual(
+      'c82587c97be8f9a10088590e06c9d0f767ed5c4a\n'
+    )
+  })
+
+  it('a fetch keeps .git/shallow changes another fetch made during its download', async () => {
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    await fetch({ fs, http, dir, gitdir, url, depth: 1, singleBranch: true })
+    // Fetch A's reply is held back until fetch B is done.
+    let reached = () => {}
+    let release = () => {}
+    const atGate = new Promise(resolve => {
+      reached = () => resolve(undefined)
+    })
+    const gate = new Promise(resolve => {
+      release = () => resolve(undefined)
+    })
+    const gatedHttp = {
+      request() {
+        return http.request.apply(null, arguments).then(async response => {
+          if (
+            response.headers['content-type'] ===
+            'application/x-git-upload-pack-result'
+          ) {
+            reached()
+            await gate
+          }
+          return response
+        })
+      },
+    }
+    const a = fetch({
+      fs,
+      http: gatedHttp,
+      dir,
+      gitdir,
+      url,
+      ref: 'test',
+      singleBranch: true,
+    })
+    await atGate
+    // Fetch B deepens master while A is downloading.
+    await fetch({ fs, http, dir, gitdir, url, depth: 2, singleBranch: true })
+    release()
+    await a
+    expect(await fs.read(`${gitdirsmfullpath}/shallow`, 'utf8')).toEqual(
+      'c82587c97be8f9a10088590e06c9d0f767ed5c4a\n'
+    )
+  })
+
+  it('a shallower fetch keeps the history a deeper fetch stored during its download', async () => {
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    for (const { start, deeper, shallow } of [
+      // B deepens a shallow repository further.
+      {
+        start: 1,
+        deeper: 3,
+        shallow: '5a8905a02e181fe1821068b8c0f48cb6633d5b81\n',
+      },
+      // B fetches the whole history into an empty repository, so it leaves
+      // .git/shallow as it was: absent.
+      { start: undefined, deeper: undefined, shallow: null },
+    ]) {
+      const { fs, dir, gitdir, gitdirsmfullpath } =
+        await makeFixtureAsSubmodule('test-empty')
+      if (start) {
+        await fetch({
+          fs,
+          http,
+          dir,
+          gitdir,
+          url,
+          depth: start,
+          singleBranch: true,
+        })
+      }
+      // Fetch A waits at its packfile write until fetch B is done.
+      let reached = () => {}
+      let release = () => {}
+      const atGate = new Promise(resolve => {
+        reached = () => resolve(undefined)
+      })
+      const gate = new Promise(resolve => {
+        release = () => resolve(undefined)
+      })
+      const gatedFs = Object.create(fs)
+      gatedFs.write = async function (filepath, ...rest) {
+        if (filepath.endsWith('.pack')) {
+          reached()
+          await gate
+        }
+        return fs.write(filepath, ...rest)
+      }
+      const a = fetch({
+        fs: gatedFs,
+        http,
+        dir,
+        gitdir,
+        url,
+        depth: 2,
+        singleBranch: true,
+      })
+      await atGate
+      await fetch({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        depth: deeper,
+        singleBranch: true,
+      })
+      release()
+      await a
+      expect(await fs.read(`${gitdirsmfullpath}/shallow`, 'utf8')).toEqual(
+        shallow
+      )
+      const commits = await log({
+        fs,
+        gitdir,
+        ref: 'refs/remotes/origin/master',
+      })
+      expect(commits.length).toBe(3)
+    }
+  })
+
+  it('a shallow fetch whose reply ends early without an error leaves .git/shallow as it was', async () => {
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    await fetch({ fs, http, dir, gitdir, url, depth: 1, singleBranch: true })
+    // Split the reply into pkt-lines, then end it cleanly part way.
+    const splitPktLines = body => {
+      const lines = []
+      for (let i = 0; i < body.length; ) {
+        const length = parseInt(body.slice(i, i + 4).toString('utf8'), 16) || 4
+        lines.push(body.slice(i, i + length))
+        i += length
+      }
+      return lines
+    }
+    const endsEarly = cut => ({
+      request() {
+        return http.request.apply(null, arguments).then(async response => {
+          if (
+            response.headers['content-type'] ===
+            'application/x-git-upload-pack-result'
+          ) {
+            const chunks = []
+            for await (const chunk of response.body) chunks.push(chunk)
+            const lines = splitPktLines(Buffer.concat(chunks))
+            response.body = [Buffer.concat(cut(lines))].values()
+          }
+          return response
+        })
+      },
+    })
+    const cuts = [
+      // after the shallow lines and NAK, before any pack data
+      lines =>
+        lines.slice(
+          0,
+          lines.findIndex(line => line[4] === 1)
+        ),
+      // in the middle of the pack, at a pkt-line boundary
+      lines => {
+        const i = lines.findIndex(line => line[4] === 1)
+        const half = lines[i].slice(5, 5 + (lines[i].length - 5) / 2)
+        const length = (half.length + 5).toString(16).padStart(4, '0')
+        return [
+          ...lines.slice(0, i),
+          Buffer.concat([Buffer.from(length), Buffer.from([1]), half]),
+        ]
+      },
+    ]
+    for (const cut of cuts) {
+      let error
+      try {
+        await fetch({
+          fs,
+          http: endsEarly(cut),
+          dir,
+          gitdir,
+          url,
+          depth: 2,
+          singleBranch: true,
+        })
+      } catch (e) {
+        error = e
+      }
+      expect(error).toBeDefined()
+      expect(error.code).toEqual(Errors.ParseError.code)
+      expect(await fs.read(`${gitdirsmfullpath}/shallow`, 'utf8')).toEqual(
+        '97c024f73eaab2781bf3691597bc7c833cb0e22f\n'
+      )
     }
   })
 })

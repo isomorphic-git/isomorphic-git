@@ -515,7 +515,8 @@ describe('clone', () => {
     }
     expect(error).not.toBeNull()
     expect(error.name).not.toEqual('TypeError')
-    expect(error.name).toEqual('CommitNotFetchedError')
+    // The fetch rejects the cut-off packfile before clone checks out.
+    expect(error.name).toEqual('ParseError')
     expect(error.caller).toEqual('git.clone')
   })
 
