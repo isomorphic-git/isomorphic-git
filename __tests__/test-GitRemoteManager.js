@@ -1,6 +1,10 @@
 /* eslint-env node, browser, jasmine */
 import { Errors } from 'isomorphic-git'
-import { GitRemoteManager, GitRemoteHTTP } from 'isomorphic-git/internal-apis'
+import {
+  GitRemoteManager,
+  GitRemoteHTTP,
+  GitRemoteLocal,
+} from 'isomorphic-git/internal-apis'
 
 describe('GitRemoteManager', () => {
   it('getRemoteHelperFor (http)', async () => {
@@ -115,6 +119,26 @@ describe('GitRemoteManager', () => {
       expect(error.data.suggestion).toBe(
         url.replace(/^[^/@:]+@([^/@:]+):/, 'https://$1/')
       )
+    }
+  })
+
+  it('getRemoteHelperFor (local path)', async () => {
+    for (const url of [
+      '/path/to/repo',
+      './repo',
+      '../repo',
+      'repo',
+      'file:///path/to/repo',
+    ]) {
+      let helper = null
+      let error = null
+      try {
+        helper = await GitRemoteManager.getRemoteHelperFor({ url })
+      } catch (err) {
+        error = err
+      }
+      expect(error).toBeNull()
+      expect(helper).toBe(GitRemoteLocal)
     }
   })
 

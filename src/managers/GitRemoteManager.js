@@ -1,8 +1,10 @@
 import { UnknownTransportError } from '../errors/UnknownTransportError.js'
 import { UrlParseError } from '../errors/UrlParseError.js'
+import { parseLocalPath } from '../utils/parseLocalPath.js'
 import { translateSSHtoHTTP } from '../utils/translateSSHtoHTTP.js'
 
 import { GitRemoteHTTP } from './GitRemoteHTTP.js'
+import { GitRemoteLocal } from './GitRemoteLocal.js'
 
 /**
  * A class for managing Git remotes and determining the appropriate remote helper for a given URL.
@@ -22,6 +24,12 @@ export class GitRemoteManager {
     const remoteHelpers = new Map()
     remoteHelpers.set('http', GitRemoteHTTP)
     remoteHelpers.set('https', GitRemoteHTTP)
+
+    // Local paths (`/repo`, `./repo`, `file:///repo`, ...) are read
+    // through the file system instead of the pack protocol.
+    if (parseLocalPath(url) !== null) {
+      return GitRemoteLocal
+    }
 
     const parts = parseRemoteUrl({ url })
     if (!parts) {
