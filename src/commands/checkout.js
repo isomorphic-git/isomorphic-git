@@ -10,6 +10,7 @@ import { CommitNotFetchedError } from '../errors/CommitNotFetchedError.js'
 import { InternalError } from '../errors/InternalError.js'
 import { MultipleGitError } from '../errors/MultipleGitError.js'
 import { NotFoundError } from '../errors/NotFoundError.js'
+import { UnmergedPathsError } from '../errors/UnmergedPathsError.js'
 import { GitConfigManager } from '../managers/GitConfigManager.js'
 import { GitIndexManager } from '../managers/GitIndexManager.js'
 import { GitRefManager } from '../managers/GitRefManager.js'
@@ -73,6 +74,7 @@ export async function _checkout({
 
   // Get tree oid
   let oid
+  let remoteRef
   try {
     oid = await GitRefManager.resolve({ fs, gitdir, ref })
     // TODO: Figure out what to do if both 'ref' and 'remote' are specified, ref already exists,
@@ -81,12 +83,31 @@ export async function _checkout({
     if (ref === 'HEAD' || !(err instanceof NotFoundError)) throw err
     // If `ref` doesn't exist, create a new remote tracking branch
     // Figure out the commit to checkout
-    const remoteRef = `${remote}/${ref}`
+    remoteRef = `${remote}/${ref}`
     oid = await GitRefManager.resolve({
       fs,
       gitdir,
       ref: remoteRef,
     })
+  }
+
+  // A checkout of paths that leaves HEAD alone, like `git checkout -- <path>`
+  // or `git checkout <ref> -- <path>`.
+  const pathsOnly = filepaths != null && filepaths.length > 0 && !!noUpdateHead
+  // Refuse before anything is written, the remote tracking branch included.
+  const { unmergedPaths, skipPaths } = noCheckout
+    ? { unmergedPaths: [], skipPaths: [] }
+    : await checkUnmergedPaths({
+        fs,
+        cache,
+        gitdir,
+        filepaths,
+        pathsOnly,
+        force,
+        restoreFromIndex,
+      })
+
+  if (remoteRef) {
     if (track) {
       // Set up remote tracking branch
       const config = await GitConfigManager.get({ fs, gitdir })
@@ -130,6 +151,9 @@ export async function _checkout({
         force,
         filepaths,
         restoreFromIndex,
+        pathsOnly,
+        unmergedPaths,
+        skipPaths,
       })
     } catch (err) {
       // Throw a more helpful error message for this common mistake.
@@ -231,6 +255,18 @@ export async function _checkout({
                 // fs.rmdir fails with ENOTEMPTY when nested directories
                 // remain.
                 await assertNoSymlinkInLeadingPath(fs, dir, fullpath)
+                if (index.has({ filepath: fullpath })) {
+                  // A directory in place of an unmerged file was empty when
+                  // analyzed. Unless forced, never delete a file that has
+                  // appeared in it since. Its stages stay in the index until
+                  // the blob written in its place replaces them.
+                  if (force) {
+                    await removeDirectory(fs, filepath)
+                  } else {
+                    await removeEmptyDirectory(fs, filepath, fullpath)
+                  }
+                  continue
+                }
                 await removeDirectory(fs, filepath)
               } else if (method === 'rmdir') {
                 await fs.rmdir(filepath)
@@ -374,9 +410,10 @@ export async function _checkout({
                         // is our only option.
                         await fs.rm(filepath)
                       }
-                      if (mode !== 0o120000) {
-                        await removeSymlinkAt(fs, filepath)
-                      }
+                      // Remove a symlink already there: a file must not be
+                      // written through it, and a new symlink cannot be
+                      // created over it.
+                      await removeSymlinkAt(fs, filepath)
                       if (mode === 0o100644) {
                         // regular file
                         await fs.write(filepath, object)
@@ -480,6 +517,9 @@ async function analyze({
   force,
   filepaths,
   restoreFromIndex,
+  pathsOnly,
+  unmergedPaths,
+  skipPaths,
 }) {
   let count = 0
   let filemode
@@ -489,6 +529,19 @@ async function analyze({
       filemode = Boolean(await config.get('core.filemode'))
     }
     return filemode
+  }
+  // Look up unmerged paths, and the directories that hold them, in sets so
+  // each visited path costs the same however many conflicts there are.
+  const skipSet = new Set(skipPaths)
+  const unmergedSet = new Set(unmergedPaths)
+  const unmergedDirs = new Set()
+  for (const filepath of unmergedPaths) {
+    for (let i = filepath.lastIndexOf('/'); i > 0; ) {
+      const dirpath = filepath.slice(0, i)
+      if (unmergedDirs.has(dirpath)) break
+      unmergedDirs.add(dirpath)
+      i = filepath.lastIndexOf('/', i - 1)
+    }
   }
   const ops = await _walk({
     fs,
@@ -502,6 +555,12 @@ async function analyze({
       if (filepaths && !filepaths.some(base => worthWalking(fullpath, base))) {
         return null
       }
+      // A forced restore from the index leaves unmerged paths as they are.
+      if (skipSet.has(fullpath)) return null
+      // `stage` shows only one of the stages of an unmerged path, so it must
+      // not be compared with the commit.
+      const unmerged = unmergedSet.has(fullpath)
+      const holdsUnmerged = unmergedDirs.has(fullpath)
       // Emit progress event
       if (onProgress) {
         await onProgress({ phase: 'Analyzing workdir', loaded: ++count })
@@ -630,11 +689,23 @@ async function analyze({
         // Something in stage but not in the commit OR the workdir.
         // Note: I verified this behavior against canonical git.
         case '100': {
+          // Like git, a checkout of paths from a commit, forced or not, leaves
+          // an unmerged path that the commit lacks as it is, and so does not
+          // remove a directory that holds one either.
+          if ((unmerged || holdsUnmerged) && pathsOnly) return
           return ['delete-index', fullpath]
         }
         // Deleted entries
         // TODO: How to handle if stage type and workdir type mismatch?
         case '101': {
+          if ((unmerged || holdsUnmerged) && pathsOnly) {
+            // A file where the index holds a directory is untracked: keep it
+            // visible so a parent replaced by a file still reports a conflict.
+            if (holdsUnmerged && workdir && (await workdir.type()) !== 'tree') {
+              return ['untracked', fullpath]
+            }
+            return
+          }
           switch (await stage.type()) {
             case 'tree': {
               if (workdir && (await workdir.type()) !== 'tree') {
@@ -676,6 +747,29 @@ async function analyze({
               return
             }
             case 'blob-blob': {
+              // Like git, replace a selected unmerged path with the commit's
+              // version, which resolves it. A path visited only to reach a
+              // selected path under it is left alone.
+              if (unmerged) {
+                if (!isPathWithinSelection(fullpath, filepaths)) return
+                // A directory in its place is removed like a tracked one, so
+                // untracked files inside it still make it a conflict.
+                if (workdir && (await workdir.type()) === 'tree') {
+                  return [
+                    'update-dir-to-blob',
+                    fullpath,
+                    await commit.oid(),
+                    await commit.mode(),
+                  ]
+                }
+                return [
+                  'update',
+                  fullpath,
+                  await commit.oid(),
+                  await commit.mode(),
+                  !!workdir && (await commit.mode()) !== (await workdir.mode()),
+                ]
+              }
               // If the file hasn't changed, there is no need to do anything.
               // Existing file modifications in the workdir can be be left as is.
               if (
@@ -764,8 +858,9 @@ async function analyze({
                 return ['conflict', fullpath]
               }
               // A file replaced by a directory discards workdir modifications,
-              // so protect local changes like the blob-blob case does.
-              if (workdir && !force) {
+              // so protect local changes like the blob-blob case does. Like
+              // git, a selected unmerged path takes the commit's version.
+              if (workdir && !force && !unmerged) {
                 const workdirMode = await workdir.mode()
                 const stageMode = await stage.mode()
                 if (
@@ -833,6 +928,52 @@ async function analyze({
 }
 
 /**
+ * Like git, leave unresolved merge conflicts alone: refuse a checkout that
+ * moves HEAD or covers the whole tree, and a restore of an unmerged path from
+ * the index. With `force`, git switches anyway, dropping the conflicts, but
+ * skips unmerged paths when it restores from the index.
+ *
+ * @param {object} args
+ * @param {import('../models/FileSystem.js').FileSystem} args.fs
+ * @param {any} args.cache
+ * @param {string} args.gitdir
+ * @param {string[]} [args.filepaths]
+ * @param {boolean} args.pathsOnly
+ * @param {boolean} [args.force]
+ * @param {boolean} [args.restoreFromIndex]
+ * @returns {Promise<{ unmergedPaths: string[], skipPaths: string[] }>} the
+ * unmerged paths, and those a restore from the index skips
+ */
+async function checkUnmergedPaths({
+  fs,
+  cache,
+  gitdir,
+  filepaths,
+  pathsOnly,
+  force,
+  restoreFromIndex,
+}) {
+  const unmergedPaths = await GitIndexManager.acquire(
+    { fs, gitdir, cache },
+    async index => index.unmergedPaths
+  )
+  if (unmergedPaths.length === 0) return { unmergedPaths, skipPaths: [] }
+  if (restoreFromIndex) {
+    // Asked to update HEAD as well, it is a checkout of HEAD.
+    if (!pathsOnly && !force) throw new UnmergedPathsError(unmergedPaths)
+    const skipPaths = unmergedPaths.filter(filepath =>
+      isPathWithinSelection(filepath, filepaths)
+    )
+    if (skipPaths.length > 0 && !force) {
+      throw new UnmergedPathsError(skipPaths)
+    }
+    return { unmergedPaths, skipPaths }
+  }
+  if (!pathsOnly && !force) throw new UnmergedPathsError(unmergedPaths)
+  return { unmergedPaths, skipPaths: [] }
+}
+
+/**
  * Returns true if `fullpath` is unselected-free (no `filepaths` filter) or matches/lies under
  * any requested checkout path rather than being traversed solely as an ancestor directory.
  *
@@ -879,6 +1020,30 @@ async function removeDirectory(fs, dir) {
   await fs.rmdir(dir)
 }
 
+/**
+ * Remove an empty directory, or report a checkout conflict for `fullpath` if
+ * anything is in it.
+ *
+ * @param {import('../models/FileSystem.js').FileSystem} fs
+ * @param {string} filepath - the directory on disk
+ * @param {string} fullpath - the directory's path in the repository
+ */
+async function removeEmptyDirectory(fs, filepath, fullpath) {
+  const stats = await fs.lstat(filepath)
+  if (!stats) return
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    throw new CheckoutConflictError([fullpath])
+  }
+  try {
+    await fs.rmdir(filepath)
+  } catch (err) {
+    if (err.code === 'ENOTEMPTY' || err.code === 'EEXIST') {
+      throw new CheckoutConflictError([fullpath])
+    }
+    throw err
+  }
+}
+
 async function updateIndex({ index, fullpath, stats, oid }) {
   try {
     index.insert({
@@ -901,9 +1066,9 @@ async function updateWorkingDir(
     if (chmod) {
       await fs.rm(filepath)
     }
-    if (mode !== 0o120000) {
-      await removeSymlinkAt(fs, filepath)
-    }
+    // Remove a symlink already there: a file must not be written through it,
+    // and a new symlink cannot be created over it.
+    await removeSymlinkAt(fs, filepath)
     if (mode === 0o100644) {
       // regular file
       await fs.write(filepath, object)

@@ -2,7 +2,16 @@
 
 import * as path from 'path'
 
-import { setConfig, pull, log, add, commit, Errors } from 'isomorphic-git'
+import {
+  setConfig,
+  pull,
+  log,
+  add,
+  commit,
+  merge,
+  resolveRef,
+  Errors,
+} from 'isomorphic-git'
 import http from 'isomorphic-git/http'
 
 import { makeFixtureAsSubmodule } from './__helpers__/FixtureFSSubmodule.js'
@@ -163,5 +172,94 @@ describe('pull', () => {
     expect(logs[0].commit.message).toEqual(
       `Merge branch 'master' of http://${localhost}:8888/test-pull-server.git\n`
     )
+  })
+
+  it('pull refuses unmerged paths before it fetches or moves the branch', async () => {
+    // Setup
+    const { fs, gitdir, dir } = await makeFixtureAsSubmodule('test-pull')
+    await setConfig({
+      fs,
+      gitdir,
+      path: 'remote.origin.url',
+      value: `http://${localhost}:8888/test-pull-server.git`,
+    })
+    const author = {
+      name: 'Mr. Test',
+      email: 'mrtest@example.com',
+      timestamp: 1262356920,
+      timezoneOffset: -0,
+    }
+    // Leave conflict stages in the index from a merge of two side branches,
+    // so master can still fast-forward to the server's master.
+    const master = await resolveRef({ fs, gitdir, ref: 'refs/heads/master' })
+    await fs.write(`${dir}/conflict.txt`, 'base\n')
+    await add({ fs, dir, gitdir, filepath: 'conflict.txt' })
+    const base = await commit({
+      fs,
+      dir,
+      gitdir,
+      ref: 'refs/heads/side-a',
+      parent: [master],
+      message: 'base',
+      author,
+    })
+    for (const side of ['a', 'b']) {
+      await fs.write(`${dir}/conflict.txt`, `${side}\n`)
+      await add({ fs, dir, gitdir, filepath: 'conflict.txt' })
+      await commit({
+        fs,
+        dir,
+        gitdir,
+        ref: `refs/heads/side-${side}`,
+        parent: [base],
+        message: side,
+        author,
+      })
+    }
+    let error = null
+    try {
+      await merge({
+        fs,
+        dir,
+        gitdir,
+        ours: 'side-a',
+        theirs: 'side-b',
+        abortOnConflict: false,
+        author,
+      })
+    } catch (e) {
+      error = e
+    }
+    expect(error.code).toBe(Errors.MergeConflictError.code)
+
+    // Test
+    // `git pull` fails with "Pulling is not possible because you have
+    // unmerged files" (git 2.48.1).
+    error = null
+    try {
+      await pull({
+        fs,
+        http,
+        gitdir,
+        dir,
+        remote: 'origin',
+        ref: 'refs/heads/master',
+        author,
+      })
+    } catch (e) {
+      error = e
+    }
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.UnmergedPathsError.code)
+    expect(await resolveRef({ fs, gitdir, ref: 'refs/heads/master' })).toBe(
+      master
+    )
+    error = null
+    try {
+      await resolveRef({ fs, gitdir, ref: 'refs/remotes/origin/master' })
+    } catch (e) {
+      error = e
+    }
+    expect(error.code).toBe(Errors.NotFoundError.code)
   })
 })
