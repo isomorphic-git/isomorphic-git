@@ -88,7 +88,7 @@ async function setup({ name, evilLink }) {
 }
 
 describe('abortMerge symlink safety', () => {
-  it('does not reset through a tracked directory symlink', async () => {
+  it('replaces a tracked symlink with the folder of `commit`, never writing through it', async () => {
     // `evil` turns `link` into a directory, so `link/marker` has a symlinked
     // leading path and the whole reset is refused.
     const { fs, dir, gitdir, secret } = await setup({
@@ -108,19 +108,18 @@ describe('abortMerge symlink safety', () => {
       }),
     })
 
-    let error
-    try {
-      await git.abortMerge({ fs, dir, gitdir, commit: 'evil' })
-    } catch (e) {
-      error = e
-    }
-    expect(error).toBeDefined()
-    expect(`${error.code || error.name}`).toMatch(/unsafe/i)
+    // A merge in progress, as git leaves it.
+    await fs.write(`${gitdir}/MERGE_HEAD`, `${'0'.repeat(40)}\n`)
+
+    await git.abortMerge({ fs, dir, gitdir, commit: 'evil' })
 
     await expect(
       fsp.readFile(join(`${dir}-sink`, 'marker'), 'utf8')
     ).rejects.toBeDefined()
-    expect((await fsp.lstat(join(dir, 'link'))).isSymbolicLink()).toBe(true)
+    expect((await fsp.lstat(join(dir, 'link'))).isDirectory()).toBe(true)
+    expect(await fsp.readFile(join(dir, 'link', 'marker'), 'utf8')).toBe(
+      'pwned\n'
+    )
     expect(await fsp.readFile(secret, 'utf8')).toBe(SENTINEL)
   })
 
@@ -137,6 +136,9 @@ describe('abortMerge symlink safety', () => {
         type: 'blob',
       }),
     })
+
+    // A merge in progress, as git leaves it.
+    await fs.write(`${gitdir}/MERGE_HEAD`, `${'0'.repeat(40)}\n`)
 
     await git.abortMerge({ fs, dir, gitdir })
 
@@ -209,6 +211,9 @@ describe('abortMerge symlink safety', () => {
     await fsp.chmod(join(dir, 'script.sh'), 0o755)
     await git.add({ fs, dir, gitdir, filepath: 'script.sh' })
 
+    // A merge in progress, as git leaves it.
+    await fs.write(`${gitdir}/MERGE_HEAD`, `${'0'.repeat(40)}\n`)
+
     await git.abortMerge({ fs, dir, gitdir })
 
     await GitIndexManager.acquire({ fs, gitdir, cache: {} }, async index => {
@@ -266,6 +271,9 @@ describe('abortMerge symlink safety', () => {
     })
     await git.checkout({ fs, dir, gitdir, ref: 'master', force: true })
 
+    // A merge in progress, as git leaves it.
+    await fs.write(`${gitdir}/MERGE_HEAD`, `${'0'.repeat(40)}\n`)
+
     await git.abortMerge({ fs, dir, gitdir })
 
     expect([...(await fsp.readFile(join(dir, 'blob.bin')))]).toEqual([
@@ -286,6 +294,9 @@ describe('abortMerge symlink safety', () => {
         type: 'blob',
       }),
     })
+
+    // A merge in progress, as git leaves it.
+    await fs.write(`${gitdir}/MERGE_HEAD`, `${'0'.repeat(40)}\n`)
 
     await git.abortMerge({ fs, dir, gitdir, commit: 'evil' })
 
