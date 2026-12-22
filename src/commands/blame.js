@@ -92,9 +92,14 @@ export async function _blame({ fs, cache, gitdir, filepath, ref }) {
     const parent =
       parentOid && (await _readCommit({ fs, cache, gitdir, oid: parentOid }))
     const parentEntry = parent && (await findEntry(parent.commit.tree))
-    // The path may have been a directory or a submodule before.
+    // The path may have been a directory or a submodule before. As in git, a
+    // change between file and symlink starts over too, even with the same blob.
     const parentBlobOid =
-      parentEntry && parentEntry.type === 'blob' ? parentEntry.oid : undefined
+      parentEntry &&
+      parentEntry.type === 'blob' &&
+      (parentEntry.mode === '120000') === (entry.mode === '120000')
+        ? parentEntry.oid
+        : undefined
     if (parentBlobOid === blobOid) {
       commit = parent
       continue

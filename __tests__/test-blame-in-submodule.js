@@ -103,6 +103,27 @@ describe('blame', () => {
     const lines = await blame({ fs, gitdir, filepath: 'was-module' })
     expect(lines).toEqual(await gitBlame(fs, dir, 'was-module'))
   })
+  it('a symlink that was a file before, and a file that was a symlink', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-blame')
+    // Test
+    for (const filepath of ['was-file', 'was-link']) {
+      const lines = await blame({ fs, gitdir, filepath, ref: 'types' })
+      expect(lines).toEqual(await gitBlame(fs, dir, filepath))
+    }
+  })
+  it('a file that became executable', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-blame')
+    // Test
+    const lines = await blame({
+      fs,
+      gitdir,
+      filepath: 'script.sh',
+      ref: 'types',
+    })
+    expect(lines).toEqual(await gitBlame(fs, dir, 'script.sh'))
+  })
   it('a file that does not exist', async () => {
     // Setup
     const { fs, gitdir } = await makeFixtureAsSubmodule('test-blame')
