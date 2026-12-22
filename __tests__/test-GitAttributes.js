@@ -330,12 +330,14 @@ describe('GitAttributes', () => {
     await fs.write(`${dir}/.gitattributes`, '* text\n')
     await fs.write(`${gitdir}/info/attributes`, '* eol=lf\n')
     // Report both files as 100 MB
-    const lstat = fs._lstat
-    fs._lstat = async filepath => {
-      const stat = await lstat(filepath)
-      return filepath.endsWith('attributes')
-        ? Object.assign(Object.create(stat), { size: 100 * 1024 * 1024 })
-        : stat
+    for (const command of ['_stat', '_lstat']) {
+      const original = fs[command]
+      fs[command] = async filepath => {
+        const stat = await original(filepath)
+        return filepath.endsWith('attributes')
+          ? Object.assign(Object.create(stat), { size: 100 * 1024 * 1024 })
+          : stat
+      }
     }
     const read = []
     const readFile = fs._readFile
@@ -347,6 +349,40 @@ describe('GitAttributes', () => {
     // Test
     expect([...(await attributes.get('a.txt'))]).toEqual([])
     expect(read.filter(p => p.endsWith('attributes'))).toEqual([])
+  })
+
+  it('checks the size of the file an info/attributes symbolic link points to', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    await init({ fs, dir, gitdir })
+    await fs.write(`${gitdir}/info/target`, '* text\n')
+    await fs.writelink(`${gitdir}/info/attributes`, Buffer.from('target'))
+    // Report the target, not the link, with another size
+    let size
+    const stat = fs._stat
+    fs._stat = async filepath =>
+      filepath.endsWith('/info/attributes')
+        ? Object.assign(Object.create(await stat(filepath)), { size })
+        : stat(filepath)
+    let read
+    const readFile = fs._readFile
+    fs._readFile = (filepath, options) => {
+      if (filepath.endsWith('/info/attributes')) read = true
+      return readFile(filepath, options)
+    }
+    // Test
+    // Like git, which follows this link and ignores a file of 100 MB or more
+    const limit = 100 * 1024 * 1024
+    for (const [targetSize, isRead] of [
+      [limit - 1, true],
+      [limit, false],
+    ]) {
+      size = targetSize
+      read = false
+      const attributes = new GitAttributes({ fs, dir, gitdir })
+      const text = (await attributes.get('a.txt')).get('text')
+      expect([size, read, text]).toEqual([size, isRead, isRead || undefined])
+    }
   })
 
   it('matches case-sensitively unless core.ignorecase is true', async () => {

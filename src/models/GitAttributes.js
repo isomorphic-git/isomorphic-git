@@ -146,13 +146,16 @@ export class GitAttributes {
         // Like git, read as empty a file that is missing, that cannot be read
         // (no permission, ...) or of 100 MB or more, and a .gitattributes that
         // is a symbolic link; check before reading, which could block on a
-        // link to a FIFO or take long on a big file.
+        // link to a FIFO or take long on a big file. info/attributes can be a
+        // link, so `_stat` gives the size of the file it points to.
         const tooBig = size => size >= 100 * 1024 * 1024
-        const stat = await fs.lstat(filepath).catch(() => null)
+        const stat = await (
+          noFollow ? fs.lstat(filepath) : fs._stat(filepath)
+        ).catch(() => null)
         if (!stat || tooBig(stat.size)) return ''
         if (noFollow && stat.isSymbolicLink && stat.isSymbolicLink()) return ''
         const buffer = await fs.read(filepath).catch(() => null)
-        // info/attributes can be a symbolic link to a big file
+        // BrowserFS can report a size of -1
         if (!buffer || tooBig(buffer.length)) return ''
         return buffer.toString('latin1')
       }
