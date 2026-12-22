@@ -631,4 +631,70 @@ describe('GitRefManager', () => {
       })
     ).toEqual(oid)
   })
+
+  it('writeRef replaces nested empty directories left by a deleted ref (#2572)', async () => {
+    const { fs, gitdir } = await makeFixture('test-checkout')
+    const oid = await GitRefManager.resolve({ fs, gitdir, ref: 'HEAD' })
+    await GitRefManager.writeRef({
+      fs,
+      gitdir,
+      ref: 'refs/heads/feature/x/y',
+      value: oid,
+    })
+    await GitRefManager.deleteRef({ fs, gitdir, ref: 'refs/heads/feature/x/y' })
+    await GitRefManager.writeRef({
+      fs,
+      gitdir,
+      ref: 'refs/heads/feature',
+      value: oid,
+    })
+    expect(
+      await GitRefManager.resolve({ fs, gitdir, ref: 'refs/heads/feature' })
+    ).toEqual(oid)
+  })
+
+  it('writeRef still refuses to replace a directory that holds refs (#2572)', async () => {
+    const { fs, gitdir } = await makeFixture('test-checkout')
+    const oid = await GitRefManager.resolve({ fs, gitdir, ref: 'HEAD' })
+    await GitRefManager.writeRef({
+      fs,
+      gitdir,
+      ref: 'refs/heads/feature/x/y',
+      value: oid,
+    })
+    await expect(
+      GitRefManager.writeRef({
+        fs,
+        gitdir,
+        ref: 'refs/heads/feature',
+        value: oid,
+      })
+    ).rejects.toThrow()
+    expect(
+      await GitRefManager.resolve({ fs, gitdir, ref: 'refs/heads/feature/x/y' })
+    ).toEqual(oid)
+  })
+
+  it('updateRemoteRefs does not create a tag that a packed tag nests under (#2572)', async () => {
+    const { fs, gitdir } = await makeFixture('test-checkout')
+    const oid = await GitRefManager.resolve({ fs, gitdir, ref: 'HEAD' })
+    await fs.write(
+      `${gitdir}/packed-refs`,
+      `# pack-refs with: peeled fully-peeled sorted\n${oid} refs/tags/packed/1.0\n`,
+      'utf8'
+    )
+    await GitRefManager.updateRemoteRefs({
+      fs,
+      gitdir,
+      remote: 'origin',
+      refs: new Map([['refs/tags/packed', oid]]),
+      symrefs: new Map(),
+      tags: true,
+      refspecs: ['+refs/heads/*:refs/remotes/origin/*'],
+    })
+    expect(await fs.exists(`${gitdir}/refs/tags/packed`)).toBe(false)
+    expect(
+      await GitRefManager.resolve({ fs, gitdir, ref: 'refs/tags/packed/1.0' })
+    ).toEqual(oid)
+  })
 })
