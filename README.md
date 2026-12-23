@@ -176,6 +176,7 @@ unless there is a major version bump.
 - [deleteRef](https://isomorphic-git.github.io/docs/deleteRef.html)
 - [deleteRemote](https://isomorphic-git.github.io/docs/deleteRemote.html)
 - [deleteTag](https://isomorphic-git.github.io/docs/deleteTag.html)
+- [describe](https://isomorphic-git.github.io/docs/describe.html)
 - [expandOid](https://isomorphic-git.github.io/docs/expandOid.html)
 - [expandRef](https://isomorphic-git.github.io/docs/expandRef.html)
 - [fastForward](https://isomorphic-git.github.io/docs/fastForward.html)
