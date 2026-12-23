@@ -1,4 +1,6 @@
 /* eslint-env node, browser, jasmine */
+import { createHash } from 'crypto'
+
 import {
   Errors,
   add,
@@ -161,6 +163,21 @@ describe('clean', () => {
     expect(await fs.exists(`${dir}/vendor/repo/.git/HEAD`)).toBe(true)
   })
 
+  it('keeps a directory with nothing but ignored files, one of them in a repository', async () => {
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-26')
+    await init({ fs, dir: `${dir}/logs/repo` })
+    await fs.write(`${dir}/logs/.gitignore`, '*\n')
+    const args = { fs, dir, gitdir, onlyIgnored: true, dryRun: true }
+    expect(await clean(args)).toEqual(['mixed/debug.log', 'src/debug.log'])
+    expect(await clean({ ...args, directories: true })).toEqual([
+      'logs/.gitignore',
+      'logs/debug.log',
+      'mixed/debug.log',
+      'out/',
+      'src/debug.log',
+    ])
+  })
+
   it('removes a symbolic link, not what it points to', async () => {
     const { fs, dir, gitdir } = await makeRepo('tmp-clean-7')
     await fs.writelink(`${dir}/link`, Buffer.from('src'))
@@ -318,6 +335,12 @@ describe('clean', () => {
       await fs.write(`${dir}/pointer`, 'gitdir: real.git\n')
       const args = { fs, dir: '.', gitdir: `${dir}/pointer`, dryRun: true }
       expect(await clean(args)).not.toContain('pointer')
+      // Another file with the same name is not the one that points to it.
+      await fs.write(`${dir}/src/pointer`, 'mine')
+      const inside = { ...args, dir, gitdir: 'pointer', filepaths: ['src'] }
+      expect(await clean(inside)).toContain('src/pointer')
+      const parent = `../${dir.split('/').pop()}`
+      expect(await clean({ ...args, dir: parent })).not.toContain('pointer')
     } finally {
       process.chdir(cwd)
     }
@@ -372,6 +395,66 @@ describe('clean', () => {
     // add had to wait, and then did not find the file.
     expect(await adding).toBeInstanceOf(Errors.NotFoundError)
     expect(await listFiles({ fs, dir, gitdir })).toEqual([])
+  })
+
+  it('throws, and removes nothing, when the index has tracked files elsewhere', async () => {
+    const { fs, dir } = await makeRepo('tmp-clean-22')
+    const gitdir = `${dir}/real.git`
+    await init({ fs, dir, gitdir })
+    await add({ fs, dir, gitdir, filepath: 'src/tracked.txt' })
+    // `git update-index --split-index` writes a `link` extension.
+    const buffer = await fs.read(`${gitdir}/index`)
+    const link = Buffer.concat([Buffer.from('link'), Buffer.alloc(4 + 20)])
+    link.writeUInt32BE(20, 4)
+    const content = Buffer.concat([buffer.slice(0, -20), link])
+    const sum = createHash('sha1').update(content).digest()
+    await fs.write(`${gitdir}/index`, Buffer.concat([content, sum]))
+    let error = null
+    try {
+      await clean({ fs, dir, gitdir })
+    } catch (err) {
+      error = err
+    }
+    expect(error).toBeInstanceOf(Errors.InternalError)
+    expect(error.message).toContain('link')
+    expect(await fs.exists(`${dir}/notes.txt`)).toBe(true)
+  })
+
+  it('follows core.ignorecase for the rules in .gitignore', async () => {
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-23')
+    await fs.write(`${dir}/OUT2.LOG`, 'untracked')
+    const args = { fs, dir, gitdir, onlyIgnored: true, dryRun: true }
+    const path = 'core.ignorecase'
+    await setConfig({ fs, dir, gitdir, path, value: false })
+    expect(await clean(args)).not.toContain('OUT2.LOG')
+    await setConfig({ fs, dir, gitdir, path, value: true })
+    expect(await clean(args)).toContain('OUT2.LOG')
+  })
+
+  it('reads info/exclude of the main repository in a linked worktree', async () => {
+    const { fs, dir } = await makeFixture('tmp-clean-24')
+    const gitdir = `${dir}/real.git`
+    await init({ fs, dir, gitdir })
+    await fs.write(`${gitdir}/info/exclude`, 'secret.txt\n')
+    const linked = `${gitdir}/worktrees/linked`
+    await fs.write(`${linked}/HEAD`, 'ref: refs/heads/linked\n')
+    await fs.write(`${linked}/commondir`, '../..\n')
+    await fs.write(`${dir}/secret.txt`, 'ignored')
+    await fs.write(`${dir}/notes.txt`, 'untracked')
+    expect(await clean({ fs, dir, gitdir: linked })).toEqual(['notes.txt'])
+  })
+
+  it('takes filepaths literally', async () => {
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-25')
+    const args = { fs, dir, gitdir, dryRun: true }
+    // `name/` is a directory, not a file.
+    expect(await clean({ ...args, filepaths: ['notes.txt/'] })).toEqual([])
+    expect(await clean({ ...args, filepaths: ['new/'] })).toEqual(['new/'])
+    // null is the same as not given, so it does not turn on `directories`.
+    expect(await clean({ ...args, filepaths: null })).toEqual([
+      'notes.txt',
+      'src/untracked.txt',
+    ])
   })
 
   it('waits for the other files when one cannot be removed', async () => {

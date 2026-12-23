@@ -13,9 +13,10 @@ import { join } from '../utils/join.js'
  * This deletes files that git has no copy of, so they cannot be restored. Use `dryRun` first to see what would be removed.
  *
  * - Tracked files are never removed, even when they have changes.
- * - Ignored files are kept, unless `ignored` or `onlyIgnored` is set. Only `.gitignore` files and `.git/info/exclude` are read: files that are ignored by a global `core.excludesFile` are seen as untracked, and are removed.
+ * - Ignored files are kept, unless `ignored` or `onlyIgnored` is set. Only `.gitignore` files and `.git/info/exclude` are read: files that are ignored by a global `core.excludesFile` are seen as untracked, and are removed. As with [isIgnored](isIgnored.md), patterns like `[!a]` and `[[:alpha:]]` are not understood.
  * - Other repositories inside the working directory, bare ones too, and submodules are kept.
  * - Outside Windows, a file or directory with a backslash in its name, or a name that starts like a drive (`c:`), is kept.
+ * - Throws, and removes nothing, when the index is split (`core.splitIndex`), sparse or in version 4, because not all tracked files can be read from it.
  *
  * @param {object} args
  * @param {FsClient} args.fs - a file system client
@@ -66,11 +67,11 @@ export async function clean({
     return await _clean({
       fs: fsp,
       cache,
-      dir,
+      dir: join(dir),
       gitdir: updatedGitdir,
       dotgit: gitdir,
       filepaths: filepaths ? filepaths.map(path => join(path)) : ['.'],
-      directories: directories || filepaths !== undefined,
+      directories: directories || Boolean(filepaths),
       ignored,
       onlyIgnored,
       dryRun,

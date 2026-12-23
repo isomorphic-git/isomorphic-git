@@ -32,9 +32,16 @@ export class GitIgnoreManager {
    * @param {string} args.dir - The working directory.
    * @param {string} [args.gitdir=join(dir, '.git')] - [required] The [git directory](dir-vs-gitdir.md) path
    * @param {string} args.filepath - The path of the file to check.
+   * @param {boolean} [args.ignoreCase=true] - Whether the rules match in any case.
    * @returns {Promise<{ignored: boolean, reincluded: boolean}>}
    */
-  static async check({ fs, dir, gitdir = join(dir, '.git'), filepath }) {
+  static async check({
+    fs,
+    dir,
+    gitdir = join(dir, '.git'),
+    filepath,
+    ignoreCase = true,
+  }) {
     // ALWAYS ignore ".git" folders.
     if (basename(filepath) === '.git') {
       return { ignored: true, reincluded: false }
@@ -69,7 +76,7 @@ export class GitIgnoreManager {
     let reincluded = false
     for (const [index, p] of pairs.entries()) {
       const file = await fs.read(p.gitignore, 'utf8')
-      const ign = ignore()
+      const ign = ignore({ ignorecase: ignoreCase })
       // The patterns in .git/info/exclude are relative to the working directory,
       // so only the first pair, which holds the full filepath, can use them.
       if (index === 0) ign.add(excludes)
