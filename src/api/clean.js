@@ -15,6 +15,7 @@ import { join } from '../utils/join.js'
  * - Tracked files are never removed, even when they have changes.
  * - Ignored files are kept, unless `ignored` or `onlyIgnored` is set. Only `.gitignore` files and `.git/info/exclude` are read: files that are ignored by a global `core.excludesFile` are seen as untracked, and are removed.
  * - Other repositories inside the working directory, bare ones too, and submodules are kept.
+ * - Outside Windows, a file or directory with a backslash in its name, or a name that starts like a drive (`c:`), is kept.
  *
  * @param {object} args
  * @param {FsClient} args.fs - a file system client
@@ -67,6 +68,7 @@ export async function clean({
       cache,
       dir,
       gitdir: updatedGitdir,
+      dotgit: gitdir,
       filepaths: filepaths ? filepaths.map(path => join(path)) : ['.'],
       directories: directories || filepaths !== undefined,
       ignored,

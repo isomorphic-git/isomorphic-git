@@ -14,6 +14,20 @@ import { makeFixtureAsSubmodule } from './__helpers__/FixtureFSSubmodule.js'
 // Every expected list in this file is what `git clean -n` (git 2.56.1) prints
 // for the same files, unless a test says otherwise.
 describe('clean', () => {
+  // A file system client that a test can override parts of.
+  const bound = fs => ({
+    readFile: (...args) => fs._readFile(...args),
+    writeFile: (...args) => fs._writeFile(...args),
+    mkdir: (...args) => fs._mkdir(...args),
+    rmdir: (...args) => fs._rmdir(...args),
+    unlink: (...args) => fs._unlink(...args),
+    stat: (...args) => fs._stat(...args),
+    lstat: (...args) => fs._lstat(...args),
+    readdir: (...args) => fs._readdir(...args),
+    readlink: (...args) => fs._readlink(...args),
+    symlink: (...args) => fs._symlink(...args),
+  })
+
   async function makeRepo(name) {
     const { fs, dir, gitdir } = await makeFixtureAsSubmodule(name)
     await init({ fs, dir, gitdir })
@@ -150,9 +164,10 @@ describe('clean', () => {
   it('removes a symbolic link, not what it points to', async () => {
     const { fs, dir, gitdir } = await makeRepo('tmp-clean-7')
     await fs.writelink(`${dir}/link`, Buffer.from('src'))
-    expect(await clean({ fs, dir, gitdir, filepaths: ['link'] })).toEqual([
-      'link',
-    ])
+    await fs.writelink(`${dir}/loop`, Buffer.from('loop'))
+    expect(
+      await clean({ fs, dir, gitdir, filepaths: ['link', 'loop'] })
+    ).toEqual(['link', 'loop'])
     expect(await fs.lstat(`${dir}/link`)).toBe(null)
     expect(await fs.exists(`${dir}/src/untracked.txt`)).toBe(true)
   })
@@ -218,16 +233,7 @@ describe('clean', () => {
     // file is removed.
     let replaced = false
     const client = {
-      ...fs._original_unwrapped_fs.promises,
-      readFile: (...args) => fs._readFile(...args),
-      writeFile: (...args) => fs._writeFile(...args),
-      mkdir: (...args) => fs._mkdir(...args),
-      rmdir: (...args) => fs._rmdir(...args),
-      unlink: (...args) => fs._unlink(...args),
-      stat: (...args) => fs._stat(...args),
-      readdir: (...args) => fs._readdir(...args),
-      readlink: (...args) => fs._readlink(...args),
-      symlink: (...args) => fs._symlink(...args),
+      ...bound(fs),
       lstat: async path => {
         const stats = await fs._lstat(path)
         if (path.endsWith('new/deep/file.txt') && !replaced) {
@@ -253,6 +259,68 @@ describe('clean', () => {
     }
     expect(error).toBeInstanceOf(Errors.UnsafeFilepathError)
     expect(await fs.exists(`${dir}/src/file.txt`)).toBe(true)
+  })
+
+  it('keeps a file or symbolic link that leads to the git directory', async () => {
+    const { fs, dir } = await makeRepo('tmp-clean-16')
+    await init({ fs, dir, gitdir: `${dir}/real.git` })
+    await fs.writelink(`${dir}/link.git`, Buffer.from('real.git'))
+    await fs.write(`${dir}/file.git`, 'gitdir: real.git\n')
+    for (const name of ['link.git', 'file.git']) {
+      const args = { fs, dir, gitdir: `${dir}/${name}`, directories: true }
+      const removed = await clean({ ...args, dryRun: true })
+      expect(removed).toContain('notes.txt')
+      expect(removed).not.toContain(name)
+      expect(removed).not.toContain('real.git/')
+    }
+  })
+
+  it('does not remove another file than the one it lists', async () => {
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-17')
+    // On Windows these are not names but paths.
+    if (typeof process !== 'undefined' && process.platform === 'win32') return
+    await fs._writeFile(`${dir}/src\\tracked.txt`, 'odd name')
+    await fs.mkdir(`${dir}/c:`)
+    await fs._writeFile(`${dir}/c:/file.txt`, 'odd name')
+    // git removes both. Here they are kept, because join() changes their path.
+    expect(await clean({ fs, dir, gitdir, directories: true })).toEqual([
+      'mixed/file.txt',
+      'new/',
+      'notes.txt',
+      'src/empty/',
+      'src/untracked.txt',
+    ])
+    expect(await fs.exists(`${dir}/src/tracked.txt`)).toBe(true)
+  })
+
+  it('waits for the other files when one cannot be removed', async () => {
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-18')
+    let running = 0
+    const unlink = async path => {
+      running++
+      try {
+        if (path.endsWith('new/deep/file.txt')) throw new Error('locked')
+        await new Promise(resolve => setTimeout(resolve, 50))
+        await fs._unlink(path)
+      } finally {
+        running--
+      }
+    }
+    const client = { ...bound(fs), unlink }
+    let error = null
+    try {
+      await clean({
+        fs: { promises: client },
+        dir,
+        gitdir,
+        filepaths: ['new'],
+      })
+    } catch (err) {
+      error = err
+    }
+    expect(error.message).toBe('locked')
+    expect(running).toBe(0)
+    expect(await fs.exists(`${dir}/new/file.txt`)).toBe(false)
   })
 
   it('throws, and removes nothing, when there is no repository or a filepath is empty', async () => {

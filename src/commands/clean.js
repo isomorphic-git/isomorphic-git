@@ -22,6 +22,7 @@ import { worthWalking } from '../utils/worthWalking.js'
  * @param {any} args.cache
  * @param {string} args.dir
  * @param {string} args.gitdir
+ * @param {string} args.dotgit - the `gitdir` that was passed to the command, which can be a file that points to `gitdir`
  * @param {string[]} args.filepaths
  * @param {boolean} args.directories
  * @param {boolean} args.ignored
@@ -30,22 +31,32 @@ import { worthWalking } from '../utils/worthWalking.js'
  *
  * @returns {Promise<string[]>}
  */
-export async function _clean({
-  fs,
-  cache,
-  dir,
-  gitdir,
-  filepaths,
-  directories,
-  ignored,
-  onlyIgnored,
-  dryRun,
-}) {
+export async function _clean({ cache, ...args }) {
+  const { fs, gitdir } = args
   // Without a repository there is no index, and every file looks untracked.
   if (!(await fs.exists(join(gitdir, 'HEAD')))) {
     throw new NotFoundError(`a git repository at ${gitdir}`)
   }
 
+  // Keep the lock on the index until the end, so that nothing gets staged and
+  // then removed.
+  return GitIndexManager.acquire({ fs, gitdir, cache }, async index =>
+    removeUntracked({ ...args, index })
+  )
+}
+
+async function removeUntracked({
+  fs,
+  dir,
+  gitdir,
+  dotgit,
+  filepaths,
+  directories,
+  ignored,
+  onlyIgnored,
+  dryRun,
+  index,
+}) {
   // The file system may list a tracked file in another case, or in another
   // Unicode form (macOS), than the index has it. It is still the same file.
   const config = await GitConfigManager.get({ fs, gitdir })
@@ -57,17 +68,25 @@ export async function _clean({
 
   const tracked = new Set()
   const trackedDirs = new Set()
-  await GitIndexManager.acquire({ fs, gitdir, cache }, async index => {
-    for (const entry of index.entries) {
-      const path = toKey(entry.path)
-      tracked.add(path)
-      let slash = path.lastIndexOf('/')
-      while (slash > 0 && !trackedDirs.has(path.slice(0, slash))) {
-        trackedDirs.add(path.slice(0, slash))
-        slash = path.lastIndexOf('/', slash - 1)
-      }
+  for (const entry of index.entries) {
+    const path = toKey(entry.path)
+    tracked.add(path)
+    let slash = path.lastIndexOf('/')
+    while (slash > 0 && !trackedDirs.has(path.slice(0, slash))) {
+      trackedDirs.add(path.slice(0, slash))
+      slash = path.lastIndexOf('/', slash - 1)
     }
-  })
+  }
+
+  const root = join(dir)
+  const prefix = root === '.' ? '' : root.endsWith('/') ? root : `${root}/`
+  // `join` reads a backslash as a slash and `c:` as a drive. Elsewhere than on
+  // Windows both can be in a name, and `join` returns the path of another file.
+  const isAddressable = path => join(dir, path) === `${prefix}${path}`
+  const isGitdir = path =>
+    [gitdir, dotgit].some(
+      other => toKey(join(other).replace(/\/$/, '')) === toKey(join(dir, path))
+    )
 
   const isSelected = path =>
     filepaths.some(base => worthWalking(`${path}/`, base))
@@ -111,9 +130,12 @@ export async function _clean({
     ) {
       return []
     }
+    if (!isAddressable(path) || isGitdir(path)) return []
     // Symbolic links are removed, never followed.
     const stats = await fs.lstat(join(dir, path))
     if (!stats) return []
+    // This could be the git directory of this repository, written another way.
+    if (await isGitDirectory(fs, join(dir, path))) return []
     const isDirectory = stats.isDirectory()
 
     let isIgnored = parentIgnored
@@ -134,8 +156,8 @@ export async function _clean({
         : []
     }
 
-    // Another repository, or the git directory of this one under another name.
-    if (await isRepository(fs, join(dir, path))) return []
+    // Another repository.
+    if (await fs.lstat(join(dir, path, '.git'))) return []
     if (trackedDirs.has(toKey(path))) {
       return (await planContents(path, isIgnored)).removals
     }
@@ -169,12 +191,16 @@ export async function _clean({
     for (const { files, dirs } of removals) {
       // A directory may have become a symbolic link since it was listed. What
       // is behind the link is not ours to remove.
-      await Promise.all(
+      const results = await Promise.allSettled(
         files.map(async file => {
           await assertNoSymlinkInLeadingPath(fs, dir, file)
           await fs.rm(join(dir, file))
         })
       )
+      // Only fail once nothing is being removed anymore.
+      for (const result of results) {
+        if (result.status === 'rejected') throw result.reason
+      }
       // Each directory comes after the ones inside it.
       for (const directory of dirs) {
         await assertNoSymlinkInLeadingPath(fs, dir, directory)
@@ -185,12 +211,17 @@ export async function _clean({
   return removals.map(({ path }) => path)
 }
 
-// Look at what is in the directory, because the same git directory can be written
-// as a relative or an absolute path.
-const isRepository = async (fs, path) => {
-  if (await fs.lstat(join(path, '.git'))) return true
+// Whether a path is a git directory, or a symbolic link to one. The path itself
+// is no help, because it can be a relative or an absolute one.
+const isGitDirectory = async (fs, path) => {
   for (const name of ['HEAD', 'objects', 'refs']) {
-    if (!(await fs.lstat(join(path, name)))) return false
+    try {
+      if (!(await fs.lstat(join(path, name)))) return false
+    } catch {
+      // The path is a file, or a link that cannot be followed. The git directory
+      // of this repository has been read already, so this is not it.
+      return false
+    }
   }
   return true
 }
