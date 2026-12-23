@@ -13,6 +13,7 @@ import {
   init,
   writeRef,
   updateIndex,
+  writeBlob,
 } from 'isomorphic-git'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
@@ -843,5 +844,182 @@ describe('walk', () => {
         filepath === 'e.txt' ? stage.oid() : undefined,
     })
     expect(staged).toBe(changed)
+  })
+
+  it('checks the index once per walk, plus once per changed file', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-walk')
+    const files = ['f1.txt', 'f2.txt', 'f3.txt', 'f4.txt', 'f5.txt']
+    for (const filepath of files) {
+      await fs.write(`${dir}/${filepath}`, filepath)
+      await add({ fs, dir, gitdir, filepath })
+    }
+    // A tracked, unmodified file with blank stat info in the index
+    await fs.write(`${dir}/e.txt`, 'e')
+    const { oid } = await hashBlob({ object: 'e' })
+    await updateIndex({ fs, dir, gitdir, filepath: 'e.txt', oid, add: true })
+    let indexChecks = 0
+    const lstat = fs.lstat.bind(fs)
+    fs.lstat = (filepath, ...args) => {
+      if (filepath === `${gitdir}/index`) indexChecks++
+      return lstat(filepath, ...args)
+    }
+    // Test
+    await walk({
+      fs,
+      dir,
+      gitdir,
+      // No stat refresh, so `flush` does not check the index
+      trees: [WORKDIR({ refresh: false })],
+      map: async (filepath, [workdir]) =>
+        files.includes(filepath) || filepath === 'e.txt'
+          ? workdir.oid()
+          : undefined,
+    })
+    // One for the walk, and one for e.txt, whose stats differ
+    expect(indexChecks).toBe(2)
+  })
+
+  it('returns the oid of the content it returned when the index changes during a walk with core.autocrlf', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    await init({ fs, dir, gitdir })
+    const crlf = 'one\r\ntwo\r\n'
+    await fs.write(`${dir}/b.txt`, crlf)
+    await add({ fs, dir, gitdir, filepath: 'b.txt' })
+    await setConfig({ fs, dir, gitdir, path: 'core.autocrlf', value: true })
+    const { oid: crlfOid } = await hashBlob({ object: crlf })
+    const lfOid = await writeBlob({
+      fs,
+      dir,
+      gitdir,
+      blob: Buffer.from('one\ntwo\n'),
+    })
+    // Test
+    const [result] = await walk({
+      fs,
+      dir,
+      gitdir,
+      trees: [WORKDIR()],
+      map: async (filepath, [workdir]) => {
+        // The root reads the index before b.txt is staged again
+        if (filepath === '.') return workdir.oid()
+        // Another writer, with its own cache, stages b.txt as LF
+        await updateIndex({ fs, dir, gitdir, filepath, oid: lfOid, add: true })
+        const content = Buffer.from(await workdir.content()).toString()
+        return { content, oid: await workdir.oid() }
+      },
+    })
+    // The walk reads the index once, so the CRLF blob there keeps the
+    // content as it is and its oid is the one returned
+    expect(result).toEqual({ content: crlf, oid: crlfOid })
+  })
+
+  it('returns content that matches the oid of a clean file when the index changes after the walk with core.autocrlf', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    await init({ fs, dir, gitdir })
+    const crlf = 'one\r\ntwo\r\n'
+    await fs.write(`${dir}/b.txt`, crlf)
+    await add({ fs, dir, gitdir, filepath: 'b.txt' })
+    await setConfig({ fs, dir, gitdir, path: 'core.autocrlf', value: true })
+    const { oid: crlfOid } = await hashBlob({ object: crlf })
+    const lfOid = await writeBlob({
+      fs,
+      dir,
+      gitdir,
+      blob: Buffer.from('one\ntwo\n'),
+    })
+    const [, entry] = await walk({
+      fs,
+      dir,
+      gitdir,
+      trees: [WORKDIR()],
+      map: async (filepath, [workdir]) => {
+        await workdir.oid()
+        return workdir
+      },
+    })
+    // Test
+    await updateIndex({ fs, dir, gitdir, filepath: 'b.txt', oid: lfOid })
+    const content = Buffer.from(await entry.content()).toString()
+    expect({ content, oid: await entry.oid() }).toEqual({
+      content: crlf,
+      oid: crlfOid,
+    })
+  })
+
+  it('returns the oid of the content it returned when a file with blank stats is staged again during a walk with core.autocrlf', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    await init({ fs, dir, gitdir })
+    const crlf = 'one\r\ntwo\r\n'
+    await fs.write(`${dir}/b.txt`, crlf)
+    const { oid: crlfOid } = await hashBlob({ object: crlf })
+    await writeBlob({ fs, dir, gitdir, blob: Buffer.from(crlf) })
+    const lfOid = await writeBlob({
+      fs,
+      dir,
+      gitdir,
+      blob: Buffer.from('one\ntwo\n'),
+    })
+    await updateIndex({
+      fs,
+      dir,
+      gitdir,
+      filepath: 'b.txt',
+      oid: crlfOid,
+      add: true,
+    })
+    await setConfig({ fs, dir, gitdir, path: 'core.autocrlf', value: true })
+    // Test
+    const [result] = await walk({
+      fs,
+      dir,
+      gitdir,
+      trees: [WORKDIR()],
+      map: async (filepath, [workdir]) => {
+        if (filepath === '.') return workdir.oid()
+        await updateIndex({ fs, dir, gitdir, filepath, oid: lfOid })
+        await add({ fs, dir, gitdir, filepath })
+        const content = Buffer.from(await workdir.content()).toString()
+        return { content, oid: await workdir.oid() }
+      },
+    })
+    expect(result).toEqual({ content: crlf, oid: crlfOid })
+  })
+
+  it('returns the oid of the content it returned when a writer with the same cache stages the file again with core.autocrlf', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    await init({ fs, dir, gitdir })
+    const crlf = 'one\r\ntwo\r\n'
+    await fs.write(`${dir}/b.txt`, crlf)
+    await add({ fs, dir, gitdir, filepath: 'b.txt' })
+    await setConfig({ fs, dir, gitdir, path: 'core.autocrlf', value: true })
+    const { oid: crlfOid } = await hashBlob({ object: crlf })
+    const lfOid = await writeBlob({
+      fs,
+      dir,
+      gitdir,
+      blob: Buffer.from('one\ntwo\n'),
+    })
+    const cache = {}
+    // Test
+    const [result] = await walk({
+      fs,
+      dir,
+      gitdir,
+      cache,
+      trees: [WORKDIR()],
+      map: async (filepath, [workdir]) => {
+        if (filepath === '.') return
+        const content = Buffer.from(await workdir.content()).toString()
+        await updateIndex({ fs, dir, gitdir, cache, filepath, oid: lfOid })
+        await add({ fs, dir, gitdir, cache, filepath })
+        return { content, oid: await workdir.oid() }
+      },
+    })
+    expect(result).toEqual({ content: crlf, oid: crlfOid })
   })
 })

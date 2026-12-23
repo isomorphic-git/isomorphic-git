@@ -8,6 +8,11 @@ import { shasum } from '../utils/shasum.js'
 
 import { GitObject } from './GitObject.js'
 
+// A function, not a constant: reading `process` at load time stops tree-shaking
+function trustino() {
+  return typeof process !== 'undefined' ? !(process.platform === 'win32') : true
+}
+
 export class GitWalkerFs {
   constructor({ fs, dir, gitdir, cache, refresh = true }) {
     this.fs = fs
@@ -20,13 +25,15 @@ export class GitWalkerFs {
     this.refreshQueue = []
     this.flushed = false
 
-    this.config = null
+    this.configPromise = null
+    this.indexPromise = null
     const walker = this
     this.ConstructEntry = class WorkdirEntry {
       constructor(fullpath) {
         this._fullpath = fullpath
         this._type = false
         this._mode = false
+        this._modeUnknown = false
         this._stat = false
         this._content = false
         this._oid = false
@@ -91,6 +98,9 @@ export class GitWalkerFs {
         type = 'special'
       }
       entry._type = type
+      // A file system that cannot tell a file's mode reports none (0, or
+      // BrowserFS's -1).
+      entry._modeUnknown = !(stat.mode > 0)
       stat = normalizeStats(stat)
       entry._mode = stat.mode
       // workaround for a BrowserFS edge case
@@ -131,6 +141,9 @@ export class GitWalkerFs {
   }
 
   async oid(entry) {
+    if (entry._oid === false && !this.flushed) {
+      entry._oid = await this._cleanOid(entry)
+    }
     if (entry._oid === false) {
       const self = this
       const { fs, gitdir, cache } = this
@@ -140,16 +153,14 @@ export class GitWalkerFs {
         { fs, gitdir, cache },
         async function (index) {
           const stage = index.entriesMap.get(entry._fullpath)
-          const stats = await entry.stat()
-          const config = await self._getGitConfig(fs, gitdir)
-          const filemode = await config.get('core.filemode')
-          const trustino =
-            typeof process !== 'undefined'
-              ? !(process.platform === 'win32')
-              : true
-          if (!stage || compareStats(stats, stage, filemode, trustino)) {
+          const { stats, trustMode, changed } = await self._checkStats(
+            entry,
+            stage
+          )
+          const stale = entry._stage !== undefined && entry._stage !== stage
+          if (changed || stale) {
             // `content` cannot take the index lock while it is held here
-            entry._stage = stage || null
+            if (!stale) entry._stage = stage || null
             const content = await entry.content()
             if (content === undefined) {
               oid = undefined
@@ -162,25 +173,34 @@ export class GitWalkerFs {
               // 2) and only if we need to (because other stats differ)
               // 3) and only if the caller opted in to refreshing the index
               // 4) and not for an intent-to-add entry, which inserting would stage
+              // 5) and not for a conflict entry, which inserting would resolve
               if (
                 self.refresh &&
                 stage &&
                 !stage.flags.intentToAdd &&
+                stage.flags.stage === 0 &&
                 oid === stage.oid &&
-                (!filemode || stats.mode === stage.mode) &&
-                compareStats(stats, stage, filemode, trustino)
+                (!trustMode || stats.mode === stage.mode) &&
+                compareStats(stats, stage, trustMode, trustino())
               ) {
+                // A refresh renews the cached stats of an unchanged file,
+                // never its mode.
+                const refreshedStats = { ...stats, mode: stage.mode }
                 if (self.flushed) {
                   // The walk is finished and `flush` already ran, so write
                   // it right away.
-                  index.insert({ filepath: entry._fullpath, stats, oid })
+                  index.insert({
+                    filepath: entry._fullpath,
+                    stats: refreshedStats,
+                    oid,
+                  })
                 } else {
                   // Queue the refresh so `flush` can write all of them to the
                   // index in one go when the walk is finished.
                   self.refreshQueue.push({
                     filepath: entry._fullpath,
                     stage,
-                    stats,
+                    stats: refreshedStats,
                     oid,
                   })
                 }
@@ -217,22 +237,63 @@ export class GitWalkerFs {
     })
   }
 
+  // Until `flush` the walk only reads the index, so it reads one copy
+  // without the lock.
+  async _indexSnapshot() {
+    const { fs, gitdir, cache } = this
+    if (!this.indexPromise) {
+      this.indexPromise = GitIndexManager.acquire(
+        { fs, gitdir, cache },
+        index => index
+      )
+    }
+    return this.indexPromise
+  }
+
+  // Check clean files against the snapshot. Returns false for any other file.
+  async _cleanOid(entry) {
+    const stage = (await this._indexSnapshot()).entriesMap.get(entry._fullpath)
+    if (!stage) return false
+    if (entry._stage !== undefined && entry._stage !== stage) return false
+    const { changed } = await this._checkStats(entry, stage)
+    if (changed) return false
+    // So `content` uses the same index entry as this oid
+    entry._stage = stage
+    return stage.oid
+  }
+
+  // `changed` is true if the file's stats differ from its index entry.
+  async _checkStats(entry, stage) {
+    const stats = await entry.stat()
+    const config = await this._getGitConfig(this.fs, this.gitdir)
+    const filemode = await config.get('core.filemode')
+    // With no mode from the file system there is none to compare, as with
+    // `core.filemode` false.
+    const trustMode = entry._modeUnknown ? false : filemode
+    const changed = !stage || compareStats(stats, stage, trustMode, trustino())
+    return { stats, trustMode, changed }
+  }
+
   async _hasCrlfInIndex(entry) {
     const { fs, gitdir, cache } = this
     let stage = entry._stage
-    if (stage === undefined) {
+    if (stage === undefined && !this.flushed) {
+      // Same index as `_cleanOid`, so content and oid agree
+      stage = (await this._indexSnapshot()).entriesMap.get(entry._fullpath)
+    } else if (stage === undefined) {
       stage = await GitIndexManager.acquire({ fs, gitdir, cache }, index =>
         index.entriesMap.get(entry._fullpath)
       )
     }
+    entry._stage = stage || null
     return hasCrlfInIndex({ fs, cache, gitdir, entry: stage })
   }
 
   async _getGitConfig(fs, gitdir) {
-    if (this.config) {
-      return this.config
+    // Cache the promise: `oid` calls run in parallel.
+    if (!this.configPromise) {
+      this.configPromise = GitConfigManager.get({ fs, gitdir })
     }
-    this.config = await GitConfigManager.get({ fs, gitdir })
-    return this.config
+    return this.configPromise
   }
 }

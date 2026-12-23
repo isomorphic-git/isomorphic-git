@@ -175,7 +175,23 @@ export async function mergeTree({
                   index.insert({ filepath, oid: theirOid, stage: 3 })
                 }
               } else if (!abortOnConflict) {
-                index.insert({ filepath, oid: r.mergeResult.oid, stage: 0 })
+                // Stage the merged mode too: without stats the file would
+                // be staged as 100644.
+                index.insert({
+                  filepath,
+                  oid: r.mergeResult.oid,
+                  stats: {
+                    ctime: new Date(0),
+                    mtime: new Date(0),
+                    dev: 0,
+                    ino: 0,
+                    mode: r.mergeResult.mode,
+                    uid: 0,
+                    gid: 0,
+                    size: 0,
+                  },
+                  stage: 0,
+                })
               }
               return r.mergeResult
             })

@@ -579,4 +579,56 @@ describe('GitRefManager', () => {
       oid
     )
   })
+  it('expand skips a directory and finds the branch (#2572)', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-checkout')
+    const oid = await GitRefManager.resolve({ fs, gitdir, ref: 'HEAD' })
+    await branch({ fs, dir, gitdir, ref: 'release', checkout: false })
+    await GitRefManager.writeRef({
+      fs,
+      gitdir,
+      ref: 'refs/tags/release/1.0',
+      value: oid,
+    })
+    // refs/tags/release is now a directory and comes before refs/heads/release
+    // in the lookup order. Git does not treat a directory as a ref.
+    expect(await GitRefManager.expand({ fs, gitdir, ref: 'release' })).toEqual(
+      'refs/heads/release'
+    )
+  })
+
+  it('ref writes replace an empty directory left by a deleted ref (#2572)', async () => {
+    const { fs, gitdir } = await makeFixture('test-checkout')
+    const oid = await GitRefManager.resolve({ fs, gitdir, ref: 'HEAD' })
+    const leftovers = ['refs/heads/sym', 'refs/remotes/origin/feature']
+    for (const ref of leftovers) {
+      await GitRefManager.writeRef({ fs, gitdir, ref: `${ref}/x`, value: oid })
+      await GitRefManager.deleteRef({ fs, gitdir, ref: `${ref}/x` })
+    }
+    // Test
+    await GitRefManager.writeSymbolicRef({
+      fs,
+      gitdir,
+      ref: 'refs/heads/sym',
+      value: 'refs/heads/master',
+    })
+    await GitRefManager.updateRemoteRefs({
+      fs,
+      gitdir,
+      remote: 'origin',
+      refs: new Map([['refs/heads/feature', oid]]),
+      symrefs: new Map(),
+      tags: false,
+      refspecs: ['+refs/heads/*:refs/remotes/origin/*'],
+    })
+    expect(await fs.read(`${gitdir}/refs/heads/sym`, 'utf8')).toEqual(
+      'ref: refs/heads/master\n'
+    )
+    expect(
+      await GitRefManager.resolve({
+        fs,
+        gitdir,
+        ref: 'refs/remotes/origin/feature',
+      })
+    ).toEqual(oid)
+  })
 })

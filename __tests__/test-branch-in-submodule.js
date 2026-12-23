@@ -4,6 +4,7 @@ import * as path from 'path'
 import {
   Errors,
   branch,
+  deleteBranch,
   init,
   currentBranch,
   listFiles,
@@ -317,5 +318,46 @@ describe('branch', () => {
     expect(
       await fs.exists(path.resolve(gitdirsmfullpath, 'refs/heads/HEAD'))
     ).toBeTruthy()
+  })
+  it('create a branch where a deleted nested branch left a directory (#2572)', async () => {
+    // Setup
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-branch')
+    await branch({ fs, dir, gitdir, ref: 'feature/x' })
+    await deleteBranch({ fs, dir, gitdir, ref: 'feature/x' })
+    // Test
+    // Deleting feature/x leaves the empty directory refs/heads/feature behind.
+    // An empty directory is not a ref, so it must not block the new branch.
+    await branch({ fs, dir, gitdir, ref: 'feature', checkout: true })
+    expect(await listBranches({ fs, dir, gitdir })).toContain('feature')
+    expect(await resolveRef({ fs, dir, gitdir, ref: 'feature' })).toEqual(
+      await resolveRef({ fs, dir, gitdir, ref: 'master' })
+    )
+    const file = await fs.read(path.resolve(gitdirsmfullpath, 'HEAD'), 'utf8')
+    expect(file).toBe(`ref: refs/heads/feature\n`)
+  })
+
+  it('refuse to create a branch over an existing nested branch', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-branch')
+    await branch({ fs, dir, gitdir, ref: 'feature/x' })
+    let error = null
+    // Test
+    try {
+      await branch({ fs, dir, gitdir, ref: 'feature' })
+    } catch (err) {
+      error = err
+    }
+    expect(error instanceof Errors.AlreadyExistsError).toBe(true)
+    // Even with force, writing refs/heads/feature would replace the directory
+    // that holds feature/x, so the branch is refused and feature/x is kept.
+    error = null
+    try {
+      await branch({ fs, dir, gitdir, ref: 'feature', force: true })
+    } catch (err) {
+      error = err
+    }
+    expect(error.code).toBe('ENOTEMPTY')
+    expect(await listBranches({ fs, dir, gitdir })).toContain('feature/x')
   })
 })

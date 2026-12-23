@@ -1091,6 +1091,25 @@
         "review",
         "maintenance"
       ]
+    },
+    {
+      "login": "w0244079",
+      "name": "Michael Caines",
+      "avatar_url": "https://avatars.githubusercontent.com/u/6243082?v=4",
+      "profile": "https://www.nscc.ca/",
+      "contributions": [
+        "code",
+        "test"
+      ]
+    },
+    {
+      "login": "ZainnQureshii",
+      "name": "Zain Qureshi",
+      "avatar_url": "https://avatars.githubusercontent.com/u/43629888?v=4",
+      "profile": "https://github.com/ZainnQureshii",
+      "contributions": [
+        "code"
+      ]
     }
   ],
   "commitConvention": "angular"
