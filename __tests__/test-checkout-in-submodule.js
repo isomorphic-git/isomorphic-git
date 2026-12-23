@@ -23,12 +23,11 @@ import {
   init,
 } from 'isomorphic-git'
 import http from 'isomorphic-git/http'
+import { GitConfigManager } from 'isomorphic-git/internal-apis'
 
 /* eslint-env node, browser, jasmine */
 
 /* eslint-env node, browser, jasmine */
-
-import { GitConfigManager } from '../src/managers/GitConfigManager.js'
 
 import { makeFixtureAsSubmodule } from './__helpers__/FixtureFSSubmodule.js'
 
@@ -1874,8 +1873,10 @@ describe('checkout', () => {
 
     const previousGlobal = process.env.GIT_CONFIG_GLOBAL
     const previousSystem = process.env.GIT_CONFIG_SYSTEM
+    const previousNoSystem = process.env.GIT_CONFIG_NOSYSTEM
     process.env.GIT_CONFIG_GLOBAL = globalConfig
     process.env.GIT_CONFIG_SYSTEM = systemConfig
+    delete process.env.GIT_CONFIG_NOSYSTEM
 
     try {
       const local = await GitConfigManager.get({ fs, gitdir: gitdirsmfullpath })
@@ -1907,11 +1908,27 @@ describe('checkout', () => {
       delete process.env.GIT_CONFIG_GLOBAL
       const fromSystem = await GitConfigManager.getExternal({ fs })
       expect(await fromSystem?.get('core.autocrlf')).toBe('input')
+
+      // GIT_CONFIG_NOSYSTEM=1 skips the system config while keeping global.
+      process.env.GIT_CONFIG_NOSYSTEM = '1'
+      expect(await GitConfigManager.getExternal({ fs })).toBeNull()
+
+      process.env.GIT_CONFIG_GLOBAL = globalConfig
+      const globalOnly = await GitConfigManager.getExternal({ fs })
+      expect(await globalOnly?.get('core.autocrlf')).toBeUndefined()
+      expect(await globalOnly?.get('user.name')).toBe('Global User')
+
+      // GIT_CONFIG_NOSYSTEM=0 still reads the system config.
+      process.env.GIT_CONFIG_NOSYSTEM = '0'
+      const withSystem = await GitConfigManager.getExternal({ fs })
+      expect(await withSystem?.get('core.autocrlf')).toBe('input')
     } finally {
       if (previousGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL
       else process.env.GIT_CONFIG_GLOBAL = previousGlobal
       if (previousSystem === undefined) delete process.env.GIT_CONFIG_SYSTEM
       else process.env.GIT_CONFIG_SYSTEM = previousSystem
+      if (previousNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM
+      else process.env.GIT_CONFIG_NOSYSTEM = previousNoSystem
     }
   })
 })

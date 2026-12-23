@@ -1,6 +1,6 @@
 import '../typedefs.js'
 
-import { GitConfig } from '../models/GitConfig.js'
+import { GitConfig, bool } from '../models/GitConfig.js'
 
 /**
  * Manages access to the Git configuration file, providing methods to read and save configurations.
@@ -39,10 +39,11 @@ export class GitConfigManager {
   }
 
   /**
-   * Reads the config file named by `GIT_CONFIG_GLOBAL`, or `GIT_CONFIG_SYSTEM`
-   * when no global file is named. Read only: the result is never saved, so a
-   * later `save()` of the local config cannot copy these entries into the
-   * repository. A missing or unreadable file is the same as no config.
+   * Reads `GIT_CONFIG_SYSTEM` (unless `GIT_CONFIG_NOSYSTEM` is truthy) then
+   * `GIT_CONFIG_GLOBAL`, so global overrides system. Read only: the result is
+   * never saved, so a later `save()` of the local config cannot copy these
+   * entries into the repository. A missing or unreadable file is the same as
+   * no config.
    *
    * `process` is read here, not at load time, so the browser build can drop it.
    *
@@ -53,9 +54,20 @@ export class GitConfigManager {
   static async getExternal({ fs }) {
     const env = typeof process !== 'undefined' && process.env
     if (!env) return null
+    let noSystem = false
+    if (env.GIT_CONFIG_NOSYSTEM) {
+      try {
+        noSystem = bool(env.GIT_CONFIG_NOSYSTEM)
+      } catch (err) {
+        // Invalid value behaves like unset, so system config is still read.
+      }
+    }
+    const paths = noSystem
+      ? [env.GIT_CONFIG_GLOBAL]
+      : [env.GIT_CONFIG_SYSTEM, env.GIT_CONFIG_GLOBAL]
     const parsedConfig = []
     // System first, then global so global overrides system (matches git precedence).
-    for (const path of [env.GIT_CONFIG_SYSTEM, env.GIT_CONFIG_GLOBAL]) {
+    for (const path of paths) {
       if (!path) continue
       try {
         const text = await fs.read(path, { encoding: 'utf8' })
