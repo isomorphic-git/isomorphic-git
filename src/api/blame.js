@@ -16,6 +16,7 @@ import { join } from '../utils/join.js'
  * Renames are not followed: lines that are older than the file's current path are attributed to the commit that gave the file that path.
  * In a shallow clone, lines older than the fetched history are attributed to the oldest commit there is.
  * Where a line could be paired with more than one equal line, such as a blank line, the result can differ from git's.
+ * It can also differ where a commit moved a large block of lines, even if every line is unique.
  * The author and committer are those recorded in the commit; `.mailmap` is not applied.
  *
  * @param {object} args
