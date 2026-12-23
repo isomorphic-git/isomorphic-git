@@ -163,6 +163,7 @@ async function addToIndex({
           })
       if (object === null) throw new NotFoundError(currentFilepath)
       const oid = await _writeObject({ fs, gitdir, type: 'blob', object })
+      index.removeConflictingPaths(currentFilepath)
       index.insert({ filepath: currentFilepath, stats, oid })
     }
   })
