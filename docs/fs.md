@@ -206,6 +206,7 @@ A "callback" `fs` object must implement the following subset of node's `fs` modu
   - [fs.symlink(target, path[, type], callback)](https://nodejs.org/api/fs.html#fs_fs_symlink_target_path_type_callback) (optional [¹](#footnote-1))
   - [fs.chmod(path, mode, callback)](https://nodejs.org/api/fs.html#fs_fs_chmod_path_mode_callback) (optional [²](#footnote-2))
   - [fs.rm(path[, options], callback)](https://nodejs.org/api/fs.html#fs_fs_rm_path_options_callback) (optional [³](#footnote-3))
+  - [fs.rename(oldPath, newPath, callback)](https://nodejs.org/api/fs.html#fs_fs_rename_oldpath_newpath_callback) (optional [⁴](#footnote-4))
 
 Internally, `isomorphic-git` wraps the provided "callback" API functions using [`pify`](https://www.npmjs.com/package/pify).
 
@@ -230,6 +231,7 @@ A "promise" `fs` object must implement the same set functions as a "callback" im
   - [fs.promises.symlink(target, path[, type])](https://nodejs.org/api/fs.html#fs_fspromises_symlink_target_path_type) (optional [¹](#footnote-1))
   - [fs.promises.chmod(path, mode)](https://nodejs.org/api/fs.html#fs_fspromises_chmod_path_mode) (optional [²](#footnote-2))
   - [fs.promises.rm(path[, options])](https://nodejs.org/api/fs.html#fs_fspromises_rm_path_options) (optional [³](#footnote-3))
+  - [fs.promises.rename(oldPath, newPath)](https://nodejs.org/api/fs.html#fs_fspromises_rename_oldpath_newpath) (optional [⁴](#footnote-4))
 
 ---
 
@@ -238,3 +240,5 @@ A "promise" `fs` object must implement the same set functions as a "callback" im
 <a id="footnote-2">²</a> Right now, isomorphic-git rewrites the file if it needs to change its mode. In the future, if `chmod` is available it will use that.
 
 <a id="footnote-3">³</a> Only called with `recursive: true` option. A fallback implementation is provided if not implemented.
+
+<a id="footnote-4">⁴</a> Used by `checkout` to keep the old file until the new one is written. Without it, `checkout` reads the old file into memory instead.

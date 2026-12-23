@@ -180,6 +180,30 @@ describe('clone', () => {
     expect(await fs.exists(`${dir}/a.txt`)).toBe(true)
   })
 
+  it('clone keeps an ignored file that is already in the directory', async () => {
+    for (const ref of ['master', 'test']) {
+      const { fs, dir, gitdir } = await makeFixture('test-clone-karma')
+      await fs.write(`${dir}/.gitignore`, 'a.txt\n')
+      await fs.write(`${dir}/a.txt`, 'mine\n')
+      let error = null
+      try {
+        await clone({
+          fs,
+          http,
+          dir,
+          gitdir,
+          ref,
+          url: `http://${localhost}:8888/test-clone.git`,
+        })
+      } catch (err) {
+        error = err
+      }
+      expect(error && error.code).toBe(Errors.CheckoutConflictError.code)
+      expect(error.data.filepaths).toEqual(['a.txt'])
+      expect(await fs.read(`${dir}/a.txt`, 'utf8')).toBe('mine\n')
+    }
+  })
+
   it('clone with noHooks when the browser refuses to create .git/hooks', async () => {
     // Setup
     const { _fs, fs, dir } = await makeFixture('test-clone-karma')
