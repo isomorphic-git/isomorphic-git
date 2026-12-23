@@ -6,6 +6,7 @@ import { GitConfigManager } from '../managers/GitConfigManager.js'
 import { GitIgnoreManager } from '../managers/GitIgnoreManager.js'
 import { GitIndexManager } from '../managers/GitIndexManager.js'
 import { assertNoSymlinkInLeadingPath } from '../utils/assertNoSymlinkInLeadingPath.js'
+import { basename } from '../utils/basename.js'
 import { dirname } from '../utils/dirname.js'
 import { join } from '../utils/join.js'
 import { worthWalking } from '../utils/worthWalking.js'
@@ -35,14 +36,15 @@ import { worthWalking } from '../utils/worthWalking.js'
  * @returns {Promise<string[]>}
  */
 export async function _clean({ cache, dir, filepaths, ...args }) {
-  const { fs, gitdir } = args
-  // `join` reads a backslash as a slash. Outside Windows that can make it another
-  // directory, with files that this repository does not track.
-  for (const path of [dir, gitdir]) {
-    const stats = await statOrNull(fs, path)
-    if (stats && !isSameFile(stats, await statOrNull(fs, join(path)))) {
-      throw new UnsafeFilepathError(path)
-    }
+  const { fs, gitdir, dotgit } = args
+  await assertUnchangedByJoin(fs, dir)
+  await assertUnchangedByJoin(fs, gitdir)
+  // A linked worktree shares its config and info/exclude with the main one.
+  const commondir = await fs.read(join(gitdir, 'commondir'), 'utf8')
+  const commonGitdir = await follow(fs, gitdir, commondir)
+  if (dotgit !== gitdir) {
+    const pointer = await fs.read(dotgit, 'utf8')
+    await follow(fs, dirname(dotgit), pointer && pointer.slice(8))
   }
   // Without a repository there is no index, and every file looks untracked.
   if (!(await fs.exists(join(gitdir, 'HEAD')))) {
@@ -60,6 +62,7 @@ export async function _clean({ cache, dir, filepaths, ...args }) {
     }
     return removeUntracked({
       ...args,
+      commonGitdir,
       dir: join(dir),
       filepaths: await normalizeFilepaths(fs, dir, filepaths),
       index,
@@ -71,6 +74,7 @@ async function removeUntracked({
   fs,
   dir,
   gitdir,
+  commonGitdir,
   dotgit,
   filepaths,
   directories,
@@ -79,10 +83,6 @@ async function removeUntracked({
   dryRun,
   index,
 }) {
-  // A linked worktree shares its config and info/exclude with the main one.
-  const commondir = await fs.read(join(gitdir, 'commondir'), 'utf8')
-  const commonGitdir = commondir ? resolve(gitdir, commondir.trim()) : gitdir
-
   // The file system may list a tracked file in another case, or in another
   // Unicode form (macOS), than the index has it. It is still the same file.
   const config = await GitConfigManager.get({ fs, gitdir: commonGitdir })
@@ -123,7 +123,12 @@ async function removeUntracked({
     return active.some(
       other =>
         other.path === path ||
-        (stats && other.stats && stats.ino && isSameFile(stats, other.stats))
+        (stats &&
+          other.stats &&
+          // Without inode numbers, keep everything with the same name.
+          (stats.ino
+            ? isSameFile(stats, other.stats)
+            : basename(other.path) === basename(path)))
     )
   }
 
@@ -201,6 +206,7 @@ async function removeUntracked({
         gitdir: commonGitdir,
         filepath,
         ignoreCase,
+        followLinks: false,
         rules,
       })
       // When a nested .gitignore re-includes a directory, GitIgnoreManager still
@@ -328,6 +334,27 @@ const unlessUnreachable = async promise => {
     if (err instanceof RangeError) return null
     throw err
   }
+}
+
+// `join` reads a backslash as a slash. Outside Windows that can make it another
+// directory, with other tracked files or other rules.
+const assertUnchangedByJoin = async (fs, path) => {
+  if (path === '') return
+  const stats = await statOrNull(fs, path)
+  const joined = await statOrNull(fs, join(path))
+  if (stats ? !isSameFile(stats, joined) : joined) {
+    throw new UnsafeFilepathError(path)
+  }
+}
+
+// Get the path in a file like `commondir`, or the directory it is in if there is
+// no such file.
+const follow = async (fs, base, content) => {
+  if (!content) return base
+  const path = content.trim()
+  const absolute = path.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(path)
+  await assertUnchangedByJoin(fs, absolute ? path : `${base}/${path}`)
+  return resolve(base, path)
 }
 
 const resolve = (base, path) =>

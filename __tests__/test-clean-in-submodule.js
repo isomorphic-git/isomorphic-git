@@ -656,6 +656,58 @@ describe('clean', () => {
     ])
   })
 
+  it('does not read a .gitignore that is a symbolic link', async () => {
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-36')
+    await fs.write(`${dir}/src/rules`, 'untracked.txt\n')
+    await fs.writelink(`${dir}/src/.gitignore`, Buffer.from('rules'))
+    const args = { fs, dir, gitdir, onlyIgnored: true, dryRun: true }
+    expect(await clean(args)).toEqual(['mixed/debug.log', 'src/debug.log'])
+  })
+
+  it('keeps the file that points to the git directory without inode numbers', async () => {
+    const { fs, dir } = await makeRepo('tmp-clean-37')
+    await init({ fs, dir, gitdir: `${dir}/real.git` })
+    await fs.write(`${dir}/pointer`, 'gitdir: real.git\n')
+    await fs.writelink(`${dir}/link`, Buffer.from('.'))
+    const without = method => async path =>
+      Object.assign(Object.create(await method(path)), { ino: 0 })
+    const { stat, lstat, ...rest } = bound(fs)
+    const promises = { ...rest, stat: without(stat), lstat: without(lstat) }
+    const removed = await clean({
+      fs: { promises },
+      dir,
+      // Another path to the same file.
+      gitdir: `${dir}/link/pointer`,
+      dryRun: true,
+    })
+    expect(removed).toContain('notes.txt')
+    expect(removed).not.toContain('pointer')
+  })
+
+  it('throws when a backslash leads to another directory', async () => {
+    // On Windows it is a slash.
+    if (typeof process !== 'undefined' && process.platform === 'win32') return
+    const { fs, dir } = await makeRepo('tmp-clean-38')
+    await init({ fs, dir, gitdir: `${dir}/a/b` })
+    await fs.write(`${dir}/pointer`, 'gitdir: a\\b\n')
+    await fs.write(`${dir}/linked/HEAD`, 'ref: refs/heads/linked\n')
+    await fs.write(`${dir}/linked/commondir`, '../a\\b\n')
+    for (const args of [
+      { dir, gitdir: `${dir}/a\\b` },
+      { dir, gitdir: `${dir}/pointer` },
+      { dir, gitdir: `${dir}/linked` },
+      { dir: `${dir}\\src`, gitdir: `${dir}/a/b` },
+    ]) {
+      let error = null
+      try {
+        await clean({ fs, ...args, dryRun: true })
+      } catch (err) {
+        error = err
+      }
+      expect(error).toBeInstanceOf(Errors.UnsafeFilepathError)
+    }
+  })
+
   it('removes one file at a time, and stops when that fails', async () => {
     const { fs, dir, gitdir } = await makeRepo('tmp-clean-18')
     let running = 0

@@ -116,4 +116,12 @@ describe('isIgnored', () => {
       true
     )
   })
+
+  it('should not take a backslash in a name for a slash', async () => {
+    const { fs, gitdir, dir } = await makeFixture('test-isIgnored')
+    await writeGitIgnore(fs, dir, ['build/'])
+    expect(await isIgnored({ fs, gitdir, dir, filepath: 'build\\x' })).toBe(
+      false
+    )
+  })
 })
