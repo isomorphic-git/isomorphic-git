@@ -556,11 +556,12 @@ export class GitRefManager {
       files = []
     }
 
+    // Match a directory boundary. `refs/remotes/origin` must not also match
+    // the packed ref `refs/remotes/origin2/main` (#2587).
+    const prefix = filepath.endsWith('/') ? filepath : `${filepath}/`
     for (let key of packedMap.keys()) {
-      // filter by prefix
-      if (key.startsWith(filepath)) {
-        // remove prefix
-        key = key.replace(filepath + '/', '')
+      if (key.startsWith(prefix)) {
+        key = key.replace(prefix, '')
         // Don't include duplicates; the loose files have precedence anyway
         if (!files.includes(key)) {
           files.push(key)
