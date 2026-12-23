@@ -44,7 +44,8 @@
       "version-1.x-tag",
       "version-1.x-annotatedTag",
       "version-1.x-deleteTag",
-      "version-1.x-listTags"
+      "version-1.x-listTags",
+      "version-1.x-describe"
     ],
     "Files": [
       "version-1.x-add",

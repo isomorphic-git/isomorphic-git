@@ -176,6 +176,7 @@ unless there is a major version bump.
 - [deleteRef](https://isomorphic-git.github.io/docs/deleteRef.html)
 - [deleteRemote](https://isomorphic-git.github.io/docs/deleteRemote.html)
 - [deleteTag](https://isomorphic-git.github.io/docs/deleteTag.html)
+- [describe](https://isomorphic-git.github.io/docs/describe.html)
 - [expandOid](https://isomorphic-git.github.io/docs/expandOid.html)
 - [expandRef](https://isomorphic-git.github.io/docs/expandRef.html)
 - [fastForward](https://isomorphic-git.github.io/docs/fastForward.html)
@@ -474,6 +475,7 @@ Thanks goes to these wonderful people ([emoji key](https://github.com/kentcdodds
     <td align="center"><a href="https://github.com/luantaraschi"><img src="https://avatars.githubusercontent.com/u/130802253?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Luan Taraschi</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=luantaraschi" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/pulls?q=is%3Apr+reviewed-by%3Aluantaraschi" title="Reviewed Pull Requests">👀</a> <a href="#maintenance-luantaraschi" title="Maintenance">🚧</a></td>
     <td align="center"><a href="https://www.nscc.ca/"><img src="https://avatars.githubusercontent.com/u/6243082?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Michael Caines</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=w0244079" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=w0244079" title="Tests">⚠️</a></td>
     <td align="center"><a href="https://github.com/ZainnQureshii"><img src="https://avatars.githubusercontent.com/u/43629888?v=4?s=60" width="60px;" alt=""/><br /><sub><b>Zain Qureshi</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=ZainnQureshii" title="Code">💻</a></td>
+    <td align="center"><a href="https://github.com/ore-codes"><img src="https://avatars.githubusercontent.com/u/55947046?v=4&s=60" width="60px;" alt=""/><br /><sub><b>Ore Adeleye</b></sub></a><br /><a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=ore-codes" title="Code">💻</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=ore-codes" title="Tests">⚠️</a> <a href="https://github.com/isomorphic-git/isomorphic-git/commits?author=ore-codes" title="Documentation">📖</a></td>
   </tr>
 </table>
 

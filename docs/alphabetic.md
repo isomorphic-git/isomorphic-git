@@ -19,6 +19,7 @@ sidebar_label: Alphabetical Index
 - [deleteRef](deleteRef)
 - [deleteRemote](deleteRemote)
 - [deleteTag](deleteTag)
+- [describe](describe)
 - [expandOid](expandOid)
 - [expandRef](expandRef)
 - [fastForward](fastForward)
