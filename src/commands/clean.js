@@ -78,15 +78,22 @@ async function removeUntracked({
     }
   }
 
-  const root = join(dir)
-  const prefix = root === '.' ? '' : root.endsWith('/') ? root : `${root}/`
+  // What `join` puts before the path of a file in the working directory.
+  const prefix = join(dir, 'x').slice(0, -1)
   // `join` reads a backslash as a slash and `c:` as a drive. Elsewhere than on
   // Windows both can be in a name, and `join` returns the path of another file.
   const isAddressable = path => join(dir, path) === `${prefix}${path}`
-  const isGitdir = path =>
-    [gitdir, dotgit].some(
-      other => toKey(join(other).replace(/\/$/, '')) === toKey(join(dir, path))
-    )
+  // One of the paths can be relative while the other is absolute. Then they are
+  // taken for the same when one ends with the other, to be on the safe side.
+  const isGitdir = path => {
+    const own = toKey(join(dir, path))
+    return [gitdir, dotgit].some(gitPath => {
+      const other = toKey(join(gitPath).replace(/\/$/, ''))
+      return (
+        own === other || own.endsWith(`/${other}`) || other.endsWith(`/${own}`)
+      )
+    })
+  }
 
   const isSelected = path =>
     filepaths.some(base => worthWalking(`${path}/`, base))
@@ -190,7 +197,9 @@ async function removeUntracked({
   if (!dryRun) {
     for (const { files, dirs } of removals) {
       // A directory may have become a symbolic link since it was listed. What
-      // is behind the link is not ours to remove.
+      // is behind the link is not ours to remove. `fs` cannot check and remove in
+      // one step, so this does not stop someone who replaces a directory in
+      // between.
       const results = await Promise.allSettled(
         files.map(async file => {
           await assertNoSymlinkInLeadingPath(fs, dir, file)
@@ -217,10 +226,12 @@ const isGitDirectory = async (fs, path) => {
   for (const name of ['HEAD', 'objects', 'refs']) {
     try {
       if (!(await fs.lstat(join(path, name)))) return false
-    } catch {
+    } catch (err) {
       // The path is a file, or a link that cannot be followed. The git directory
       // of this repository has been read already, so this is not it.
-      return false
+      if (['ENOTDIR', 'ELOOP', 'EACCES'].includes(err.code)) return false
+      // Do not take a repository for an ordinary directory after an I/O error.
+      throw err
     }
   }
   return true

@@ -3,6 +3,7 @@ import '../typedefs.js'
 import { UnmergedPathsError } from '../errors/UnmergedPathsError.js'
 import { GitIndex } from '../models/GitIndex.js'
 import { compareStats } from '../utils/compareStats.js'
+import { join } from '../utils/join.js'
 import { acquireLock } from '../utils/lock.js'
 import { normalizeStats } from '../utils/normalizeStats.js'
 
@@ -84,7 +85,9 @@ export class GitIndexManager {
       cache[IndexCache] = createCache()
     }
 
-    const filepath = `${gitdir}/index`
+    // The lock and the cache go by this path, so `.git` and `.git/` must give the
+    // same one.
+    const filepath = join(gitdir, 'index')
     let result
     let unmergedPaths = []
     await acquireLock(filepath, async () => {

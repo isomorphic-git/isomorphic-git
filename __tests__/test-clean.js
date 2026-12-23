@@ -293,6 +293,87 @@ describe('clean', () => {
     expect(await fs.exists(`${dir}/src/tracked.txt`)).toBe(true)
   })
 
+  it('works with any spelling of the working directory', async () => {
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-19')
+    const removed = ['notes.txt', 'src/untracked.txt']
+    for (const spelling of [`${dir}/`, `${dir}/./`, `${dir}/src/..`]) {
+      const args = { fs, dir: spelling, gitdir, dryRun: true }
+      expect(await clean(args)).toEqual(removed)
+    }
+    // Relative paths need a file system with a current directory.
+    if (typeof process === 'undefined' || !process.chdir) return
+    const cwd = process.cwd()
+    try {
+      process.chdir(dir)
+    } catch {
+      return // not a directory of the real file system
+    }
+    try {
+      for (const spelling of ['.', './', 'src/../']) {
+        const args = { fs, dir: spelling, gitdir, dryRun: true }
+        expect(await clean(args)).toEqual(removed)
+      }
+      // The git directory is absolute here, and the file that points to it too.
+      await init({ fs, dir, gitdir: `${dir}/real.git` })
+      await fs.write(`${dir}/pointer`, 'gitdir: real.git\n')
+      const args = { fs, dir: '.', gitdir: `${dir}/pointer`, dryRun: true }
+      expect(await clean(args)).not.toContain('pointer')
+    } finally {
+      process.chdir(cwd)
+    }
+  })
+
+  it('keeps a bare repository when it cannot be read', async () => {
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-20')
+    await init({ fs, bare: true, gitdir: `${dir}/backup.git` })
+    let failed = false
+    const lstat = async path => {
+      if (path.endsWith('backup.git/HEAD') && !failed) {
+        failed = true
+        throw Object.assign(new Error('i/o error'), { code: 'EIO' })
+      }
+      return fs._lstat(path)
+    }
+    let error = null
+    try {
+      await clean({
+        fs: { promises: { ...bound(fs), lstat } },
+        dir,
+        gitdir,
+        directories: true,
+      })
+    } catch (err) {
+      error = err
+    }
+    expect(error.code).toBe('EIO')
+    expect(await fs.exists(`${dir}/backup.git/HEAD`)).toBe(true)
+    expect(await fs.exists(`${dir}/notes.txt`)).toBe(true)
+  })
+
+  it('does not remove a file that is staged meanwhile, whatever the spelling of gitdir', async () => {
+    const { fs, dir } = await makeFixture('tmp-clean-21')
+    const gitdir = `${dir}/real.git`
+    await init({ fs, dir, gitdir })
+    await fs.write(`${dir}/a.txt`, 'a')
+    await fs.write(`${dir}/b.txt`, 'b')
+    let adding = null
+    const unlink = async path => {
+      if (!adding) {
+        adding = add({ fs, dir, gitdir, filepath: 'b.txt' }).catch(e => e)
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+      await fs._unlink(path)
+    }
+    await clean({
+      fs: { promises: { ...bound(fs), unlink } },
+      dir,
+      gitdir: `${gitdir}/`,
+    })
+    // add had to wait, and then did not find the file.
+    expect(await adding).toBeInstanceOf(Errors.NotFoundError)
+    expect(await listFiles({ fs, dir, gitdir })).toEqual([])
+  })
+
   it('waits for the other files when one cannot be removed', async () => {
     const { fs, dir, gitdir } = await makeRepo('tmp-clean-18')
     let running = 0
