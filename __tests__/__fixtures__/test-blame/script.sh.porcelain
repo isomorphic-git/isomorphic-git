@@ -1,0 +1,14 @@
+8bf168b28b5bf8be693c6ba64e724bfa01ac1efc 1 1 2
+author Alice
+author-mail <alice@example.com>
+author-time 1700864000
+author-tz +0200
+committer Alice
+committer-mail <alice@example.com>
+committer-time 1700867600
+committer-tz +0200
+summary Add a file, a symlink and a script
+filename script.sh
+	echo one
+8bf168b28b5bf8be693c6ba64e724bfa01ac1efc 2 2
+	echo two

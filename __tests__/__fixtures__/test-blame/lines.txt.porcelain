@@ -1,0 +1,86 @@
+3823845ac320354d299ca80c7f9f1f2f5a037abc 1 1 2
+author Bob
+author-mail <bob@example.com>
+author-time 1700432000
+author-tz -0500
+committer Bob
+committer-mail <bob@example.com>
+committer-time 1700435600
+committer-tz -0500
+summary Move lines
+previous b5ebd2cd298b0d8c2a69566b7dd07998213ec555 lines.txt
+filename lines.txt
+	golf
+3823845ac320354d299ca80c7f9f1f2f5a037abc 2 2
+	hotel
+f4045d6e2ee53df191e4578e40533105785a153e 1 3 2
+author Alice
+author-mail <alice@example.com>
+author-time 1700086400
+author-tz +0200
+committer Alice
+committer-mail <alice@example.com>
+committer-time 1700090000
+committer-tz +0200
+summary Add files
+boundary
+filename lines.txt
+	alpha
+f4045d6e2ee53df191e4578e40533105785a153e 2 4
+	bravo
+0c7c744d93c00e1c317c06b30766b3002e34b49c 3 5 1
+author Bob
+author-mail <bob@example.com>
+author-time 1700172800
+author-tz -0500
+committer Alice
+committer-mail <alice@example.com>
+committer-time 1700176400
+committer-tz +0200
+summary Add lines
+previous f4045d6e2ee53df191e4578e40533105785a153e lines.txt
+filename lines.txt
+	india
+50f68079d26c621af95a1112e38a9969dd94a913 6 6 1
+author Alice
+author-mail <alice@example.com>
+author-time 1700518400
+author-tz +0200
+committer Alice
+committer-mail <alice@example.com>
+committer-time 1700518400
+committer-tz +0200
+summary Merge branch 'side'
+previous 3823845ac320354d299ca80c7f9f1f2f5a037abc lines.txt
+filename lines.txt
+	CHARLIE
+b5ebd2cd298b0d8c2a69566b7dd07998213ec555 5 7 1
+author Carol
+author-mail <carol@example.com>
+author-time 1700259200
+author-tz +0530
+committer Carol
+committer-mail <carol@example.com>
+committer-time 1700262800
+committer-tz +0530
+summary Change and delete lines
+previous 0c7c744d93c00e1c317c06b30766b3002e34b49c lines.txt
+filename lines.txt
+	DELTA
+f4045d6e2ee53df191e4578e40533105785a153e 5 8 1
+	echo
+0c7c744d93c00e1c317c06b30766b3002e34b49c 10 9 1
+	juliet
+4801a51987918e75112699df4313c291f36b9d1f 10 10 1
+author Carol
+author-mail <carol@example.com>
+author-time 1700604800
+author-tz +0530
+committer Carol
+committer-mail <carol@example.com>
+committer-time 1700608400
+committer-tz +0530
+summary Add a line after the merge
+previous 50f68079d26c621af95a1112e38a9969dd94a913 lines.txt
+filename lines.txt
+	kilo

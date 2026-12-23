@@ -6,6 +6,7 @@
       "version-1.x-clone",
       "version-1.x-commit",
       "version-1.x-log",
+      "version-1.x-blame",
       "version-1.x-fetch",
       "version-1.x-checkout",
       "version-1.x-push",

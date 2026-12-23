@@ -1,0 +1,12 @@
+017cb50d703939087c784901781317cf17d0ccab 1 1 1
+author Carol
+author-mail <carol@example.com>
+author-time 1700950400
+author-tz +0530
+committer Carol
+committer-mail <carol@example.com>
+committer-time 1700954000
+committer-tz +0530
+summary Swap the file and the symlink, make the script executable
+filename was-file
+	target
