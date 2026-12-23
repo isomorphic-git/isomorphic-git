@@ -38,9 +38,11 @@ export class GitIgnoreManager {
       },
     ]
     const pieces = filepath.split('/').filter(Boolean)
+    // A trailing slash marks a directory, for rules like `build/`.
+    const trailingSlash = filepath.endsWith('/') ? '/' : ''
     for (let i = 1; i < pieces.length; i++) {
       const folder = pieces.slice(0, i).join('/')
-      const file = pieces.slice(i).join('/')
+      const file = pieces.slice(i).join('/') + trailingSlash
       pairs.push({
         gitignore: join(dir, folder, '.gitignore'),
         filepath: file,
@@ -57,7 +59,7 @@ export class GitIgnoreManager {
       // If the parent directory is excluded, we are done.
       // "It is not possible to re-include a file if a parent directory of that file is excluded. Git doesn’t list excluded directories for performance reasons, so any patterns on contained files have no effect, no matter where they are defined."
       // source: https://git-scm.com/docs/gitignore
-      const parentdir = dirname(p.filepath)
+      const parentdir = dirname(p.filepath.replace(/\/$/, ''))
       if (parentdir !== '.' && ign.ignores(parentdir)) return true
       // If the file is currently ignored, test for UNignoring.
       if (ignoredStatus) {

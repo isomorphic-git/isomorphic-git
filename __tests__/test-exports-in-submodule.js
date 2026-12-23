@@ -18,6 +18,7 @@ describe('exports', () => {
         "branch",
         "checkout",
         "cherryPick",
+        "clean",
         "clone",
         "commit",
         "currentBranch",

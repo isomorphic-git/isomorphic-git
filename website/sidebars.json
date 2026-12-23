@@ -37,7 +37,7 @@
       "listBranches"
     ],
     "Tags": ["tag", "annotatedTag", "deleteTag", "listTags"],
-    "Files": ["add", "remove", "listFiles", "status", "isIgnored"],
+    "Files": ["add", "remove", "listFiles", "status", "isIgnored", "clean"],
     "Notes": ["addNote", "readNote", "removeNote", "listNotes"],
     "Remotes": [
       "getRemoteInfo",
