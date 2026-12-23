@@ -2,6 +2,19 @@ import '../typedefs.js'
 
 import { GitConfig, bool } from '../models/GitConfig.js'
 
+const parseEnvBool = raw => {
+  const val = raw.trim().toLowerCase()
+  // Match Git's numeric boolean parsing, including k/m/g unit suffixes.
+  if (/^[-+]?\d+[kmg]?$/.test(val)) return parseInt(val, 10) !== 0
+  if (/^[-+]?0x[0-9a-f]+[kmg]?$/.test(val)) return parseInt(val, 16) !== 0
+  try {
+    return bool(val)
+  } catch (err) {
+    // Invalid value behaves like unset, so system config is still read.
+    return false
+  }
+}
+
 /**
  * Manages access to the Git configuration file, providing methods to read and save configurations.
  */
@@ -54,14 +67,9 @@ export class GitConfigManager {
   static async getExternal({ fs }) {
     const env = typeof process !== 'undefined' && process.env
     if (!env) return null
-    let noSystem = false
-    if (env.GIT_CONFIG_NOSYSTEM) {
-      try {
-        noSystem = bool(env.GIT_CONFIG_NOSYSTEM)
-      } catch (err) {
-        // Invalid value behaves like unset, so system config is still read.
-      }
-    }
+    const noSystem = env.GIT_CONFIG_NOSYSTEM
+      ? parseEnvBool(env.GIT_CONFIG_NOSYSTEM)
+      : false
     const paths = noSystem
       ? [env.GIT_CONFIG_GLOBAL]
       : [env.GIT_CONFIG_SYSTEM, env.GIT_CONFIG_GLOBAL]

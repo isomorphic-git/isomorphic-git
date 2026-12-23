@@ -1802,7 +1802,7 @@ describe('checkout', () => {
   // system config) must count, or an untouched CRLF checkout looks dirty.
   it('checks out an untouched CRLF file when core.autocrlf is only in the global config', async () => {
     const { fs, dir, gitdir } = await makeFixture('test-init')
-    const globalConfig = `${dir}/../gitconfig`
+    const globalConfig = `${gitdir}/gitconfig`
     await fs.write(globalConfig, '[core]\n\tautocrlf = true\n')
     const previous = process.env.GIT_CONFIG_GLOBAL
     process.env.GIT_CONFIG_GLOBAL = globalConfig
@@ -1866,8 +1866,8 @@ describe('checkout', () => {
   it('does not write the global config into the repo when saving', async () => {
     const { fs, dir, gitdir } = await makeFixture('test-init')
     await init({ fs, dir, gitdir, defaultBranch: 'main' })
-    const globalConfig = `${dir}/../gitconfig`
-    const systemConfig = `${dir}/../systemconfig`
+    const globalConfig = `${gitdir}/gitconfig`
+    const systemConfig = `${gitdir}/systemconfig`
     await fs.write(
       globalConfig,
       '[core]\n\tautocrlf = true\n[user]\n\tname = Global User\n'
@@ -1919,6 +1919,21 @@ describe('checkout', () => {
       process.env.GIT_CONFIG_NOSYSTEM = '0'
       const withSystem = await GitConfigManager.getExternal({ fs })
       expect(await withSystem?.get('core.autocrlf')).toBe('input')
+
+      // Git numeric boolean suffixes work (1k is true, 0k is false).
+      process.env.GIT_CONFIG_NOSYSTEM = '1k'
+      const withSuffixTrue = await GitConfigManager.getExternal({ fs })
+      expect(await withSuffixTrue?.get('core.autocrlf')).toBeUndefined()
+      expect(await withSuffixTrue?.get('user.name')).toBe('Global User')
+
+      process.env.GIT_CONFIG_NOSYSTEM = '0k'
+      const withSuffixFalse = await GitConfigManager.getExternal({ fs })
+      expect(await withSuffixFalse?.get('core.autocrlf')).toBe('input')
+
+      // Invalid values do not throw and leave system config enabled.
+      process.env.GIT_CONFIG_NOSYSTEM = '1kb'
+      const withInvalid = await GitConfigManager.getExternal({ fs })
+      expect(await withInvalid?.get('core.autocrlf')).toBe('input')
     } finally {
       if (previousGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL
       else process.env.GIT_CONFIG_GLOBAL = previousGlobal
