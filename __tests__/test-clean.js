@@ -529,6 +529,133 @@ describe('clean', () => {
     expect(await fs.exists(`${dir}/a/b/file.txt`)).toBe(true)
   })
 
+  it('finds a tracked file that has another Unicode form on disk', async () => {
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-30')
+    const name = 'caf\u00e9.txt'
+    await fs.write(`${dir}/${name}`, 'tracked')
+    await add({ fs, dir, gitdir, filepath: name })
+    // macOS can list a file in a decomposed form.
+    const readdir = async path =>
+      (await fs._readdir(path)).map(item => item.normalize('NFD'))
+    const lstat = path => fs._lstat(path.normalize('NFC'))
+    const removed = await clean({
+      fs: { promises: { ...bound(fs), readdir, lstat } },
+      dir,
+      gitdir,
+      dryRun: true,
+    })
+    expect(removed).toEqual(['notes.txt', 'src/untracked.txt'])
+  })
+
+  // Make a file named pipe look like one.
+  const withPipe = fs => ({
+    ...bound(fs),
+    lstat: async path => {
+      const stats = await fs._lstat(path)
+      if (!path.endsWith('/pipe')) return stats
+      return Object.assign(Object.create(stats), { isFile: () => false })
+    },
+  })
+
+  it('does not touch .GIT, sockets and pipes', async () => {
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-31')
+    // On Windows and macOS this is the same as .git.
+    await fs.write(`${dir}/new/.GIT/file.txt`, 'theirs')
+    await fs.write(`${dir}/pipe`, '')
+    const removed = await clean({
+      fs: { promises: withPipe(fs) },
+      dir,
+      gitdir,
+      directories: true,
+      dryRun: true,
+    })
+    expect(removed).toContain('notes.txt')
+    expect(removed).not.toContain('new/')
+    expect(removed.filter(path => /GIT|pipe/.test(path))).toEqual([])
+  })
+
+  it('keeps an ignored directory as a whole without directories: true', async () => {
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-32')
+    // The directory cannot be removed, but that is no reason to empty it.
+    await fs.write(`${dir}/out/pipe`, '')
+    const args = { dir, gitdir, onlyIgnored: true, dryRun: true }
+    const client = { promises: withPipe(fs) }
+    expect(await clean({ ...args, fs: client })).toEqual([
+      'mixed/debug.log',
+      'src/debug.log',
+    ])
+    expect(await clean({ ...args, fs: client, directories: true })).toContain(
+      'out/bundle.js'
+    )
+  })
+
+  it('does not follow a symbolic link that leads back to itself', async () => {
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-33')
+    await fs.writelink(`${dir}/loop`, Buffer.from('loop'))
+    // ZenFS never stops following it.
+    const followed = []
+    const watch = method => path => {
+      if (/loop(\/|$)/.test(path)) followed.push(path)
+      return method(path)
+    }
+    const { stat, lstat, ...rest } = bound(fs)
+    const inside = path => {
+      if (/loop\//.test(path)) followed.push(path)
+      return lstat(path)
+    }
+    const removed = await clean({
+      fs: { promises: { ...rest, stat: watch(stat), lstat: inside } },
+      dir,
+      gitdir,
+    })
+    expect(removed).toContain('loop')
+    expect(followed).toEqual([])
+  })
+
+  it('does not remove a directory through a symbolic link that replaces one', async () => {
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-34')
+    await fs.mkdir(`${dir}/a/b/c`)
+    await fs.mkdir(`${dir}/theirs/c`)
+    let error = null
+    const rmdir = async path => {
+      await fs._rmdir(path)
+      if (!path.endsWith('a/b/c/d')) return
+      await fs._rmdir(`${dir}/a/b/c`)
+      await fs._rmdir(`${dir}/a/b`)
+      await fs.writelink(`${dir}/a/b`, Buffer.from('../theirs'))
+    }
+    await fs.mkdir(`${dir}/a/b/c/d`)
+    try {
+      await clean({
+        fs: { promises: { ...bound(fs), rmdir } },
+        dir,
+        gitdir,
+        filepaths: ['a'],
+      })
+    } catch (err) {
+      error = err
+    }
+    expect(error).toBeInstanceOf(Errors.UnsafeFilepathError)
+    expect(await fs.exists(`${dir}/theirs/c`)).toBe(true)
+  })
+
+  it('leaves the path of the index as it is', async () => {
+    // On Windows a backslash in it is a slash.
+    if (typeof process !== 'undefined' && process.platform === 'win32') return
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-35')
+    const odd = `${dir}/odd\\name.git`
+    await fs._mkdir(odd)
+    // The fixture for submodules has a file that points to the git directory.
+    const buffer =
+      (await fs.read(`${gitdir}/index`)) ||
+      (await fs.read(`${dir}/../.git/modules/mysubmodule/index`))
+    await fs._writeFile(`${odd}/index`, buffer)
+    expect(await listFiles({ fs, dir, gitdir: odd })).toEqual([
+      '.gitignore',
+      'src/tracked.txt',
+    ])
+  })
+
   it('removes one file at a time, and stops when that fails', async () => {
     const { fs, dir, gitdir } = await makeRepo('tmp-clean-18')
     let running = 0
