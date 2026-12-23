@@ -339,7 +339,7 @@ describe('clean', () => {
       await fs.write(`${dir}/src/pointer`, 'mine')
       const inside = { ...args, dir, gitdir: 'pointer', filepaths: ['src'] }
       expect(await clean(inside)).toContain('src/pointer')
-      const parent = `../${dir.split('/').pop()}`
+      const parent = `../${dir.split(/[\\/]/).pop()}`
       expect(await clean({ ...args, dir: parent })).not.toContain('pointer')
     } finally {
       process.chdir(cwd)
@@ -451,6 +451,7 @@ describe('clean', () => {
     expect(await clean({ ...args, filepaths: ['notes.txt/'] })).toEqual([])
     expect(await clean({ ...args, filepaths: ['new/'] })).toEqual(['new/'])
     // null is the same as not given, so it does not turn on `directories`.
+    // @ts-ignore
     expect(await clean({ ...args, filepaths: null })).toEqual([
       'notes.txt',
       'src/untracked.txt',

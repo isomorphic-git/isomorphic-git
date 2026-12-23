@@ -91,6 +91,8 @@ async function removeUntracked({
     return ignoreCase ? key.toLowerCase() : key
   }
 
+  // The rules from the .gitignore files, to read each file only once.
+  const rules = new Map()
   const tracked = new Set()
   const trackedDirs = new Set()
   for (const entry of index.entries) {
@@ -115,8 +117,8 @@ async function removeUntracked({
   for (const path of [gitdir, dotgit]) {
     active.push({ path: join(path), stats: await statOrNull(fs, path) })
   }
-  const isActive = async path => {
-    const stats = await statOrNull(fs, path)
+  const isActive = async (path, lstats) => {
+    const stats = lstats.isSymbolicLink() ? await statOrNull(fs, path) : lstats
     return active.some(
       other =>
         other.path === path ||
@@ -183,7 +185,7 @@ async function removeUntracked({
     const isRepository =
       (isDirectory && (await fs.lstat(join(dir, path, '.git')))) ||
       (!stats.isFile() && (await isGitDirectory(fs, join(dir, path))))
-    if (await isActive(join(dir, path))) return []
+    if (await isActive(join(dir, path), stats)) return []
 
     let isIgnored = parentIgnored
     // With `ignored` it makes no difference what the rules say.
@@ -195,6 +197,7 @@ async function removeUntracked({
         gitdir: commonGitdir,
         filepath,
         ignoreCase,
+        rules,
       })
       // When a nested .gitignore re-includes a directory, GitIgnoreManager still
       // takes the files in it for ignored ones. Do not remove them for that.

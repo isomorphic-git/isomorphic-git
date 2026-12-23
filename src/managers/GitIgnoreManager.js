@@ -33,6 +33,7 @@ export class GitIgnoreManager {
    * @param {string} [args.gitdir=join(dir, '.git')] - [required] The [git directory](dir-vs-gitdir.md) path
    * @param {string} args.filepath - The path of the file to check.
    * @param {boolean} [args.ignoreCase=true] - Whether the rules match in any case.
+   * @param {Map<string, object>} [args.rules] - Keeps the rules that were read. Pass the same one to check many files without reading them again.
    * @returns {Promise<{ignored: boolean, reincluded: boolean}>}
    */
   static async check({
@@ -41,6 +42,7 @@ export class GitIgnoreManager {
     gitdir = join(dir, '.git'),
     filepath,
     ignoreCase = true,
+    rules = new Map(),
   }) {
     // ALWAYS ignore ".git" folders.
     if (basename(filepath) === '.git') {
@@ -49,10 +51,10 @@ export class GitIgnoreManager {
     // '.' is not a valid gitignore entry, so '.' is never ignored
     if (filepath === '.') return { ignored: false, reincluded: false }
     // Check and load exclusion rules from project exclude file (.git/info/exclude)
-    let excludes = ''
-    const excludesFile = join(gitdir, 'info', 'exclude')
-    if (await fs.exists(excludesFile)) {
-      excludes = await fs.read(excludesFile, 'utf8')
+    const readExcludes = async () => {
+      const excludesFile = join(gitdir, 'info', 'exclude')
+      if (!(await fs.exists(excludesFile))) return ''
+      return fs.read(excludesFile, 'utf8')
     }
     // Find all the .gitignore files that could affect this file
     const pairs = [
@@ -75,12 +77,15 @@ export class GitIgnoreManager {
     let ignoredStatus = false
     let reincluded = false
     for (const [index, p] of pairs.entries()) {
-      const file = await fs.read(p.gitignore, 'utf8')
-      const ign = ignore({ ignorecase: ignoreCase })
-      // The patterns in .git/info/exclude are relative to the working directory,
-      // so only the first pair, which holds the full filepath, can use them.
-      if (index === 0) ign.add(excludes)
-      ign.add(file)
+      let ign = rules.get(p.gitignore)
+      if (!ign) {
+        ign = ignore({ ignorecase: ignoreCase })
+        // The patterns in .git/info/exclude are relative to the working directory,
+        // so only the first pair, which holds the full filepath, can use them.
+        if (index === 0) ign.add(await readExcludes())
+        ign.add(await fs.read(p.gitignore, 'utf8'))
+        rules.set(p.gitignore, ign)
+      }
       // If the parent directory is excluded, we are done.
       // "It is not possible to re-include a file if a parent directory of that file is excluded. Git doesn’t list excluded directories for performance reasons, so any patterns on contained files have no effect, no matter where they are defined."
       // source: https://git-scm.com/docs/gitignore

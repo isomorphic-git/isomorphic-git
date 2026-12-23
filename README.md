@@ -169,6 +169,7 @@ unless there is a major version bump.
 - [branch](https://isomorphic-git.github.io/docs/branch.html)
 - [checkout](https://isomorphic-git.github.io/docs/checkout.html)
 - [cherryPick](https://isomorphic-git.github.io/docs/cherryPick.html)
+- [clean](https://isomorphic-git.github.io/docs/clean.html)
 - [clone](https://isomorphic-git.github.io/docs/clone.html)
 - [commit](https://isomorphic-git.github.io/docs/commit.html)
 - [currentBranch](https://isomorphic-git.github.io/docs/currentBranch.html)
