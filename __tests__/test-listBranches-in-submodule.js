@@ -37,7 +37,8 @@ describe('listBranches', () => {
 
   // #2587: a packed refs/remotes/origin2 must not match a request for origin.
   it('does not return origin2 branches when listing a packed origin', async () => {
-    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-init')
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-init')
     await init({ fs, dir, gitdir, defaultBranch: 'main' })
     const value = await commit({
       fs,
@@ -52,19 +53,27 @@ describe('listBranches', () => {
     const loose = await listBranches({ fs, dir, gitdir, remote: 'origin' })
     expect(loose).toEqual(['main'])
 
-    const packed = await fs.read(`${gitdir}/packed-refs`, { encoding: 'utf8' })
-    const looseRefs = await fs.read(`${gitdir}/refs/remotes/origin/main`, {
+    const packed = await fs.read(`${gitdirsmfullpath}/packed-refs`, {
       encoding: 'utf8',
     })
-    const looseRefs2 = await fs.read(`${gitdir}/refs/remotes/origin2/main`, {
-      encoding: 'utf8',
-    })
+    const looseRefs = await fs.read(
+      `${gitdirsmfullpath}/refs/remotes/origin/main`,
+      {
+        encoding: 'utf8',
+      }
+    )
+    const looseRefs2 = await fs.read(
+      `${gitdirsmfullpath}/refs/remotes/origin2/main`,
+      {
+        encoding: 'utf8',
+      }
+    )
     await fs.write(
-      `${gitdir}/packed-refs`,
+      `${gitdirsmfullpath}/packed-refs`,
       `${packed || ''}# pack-refs with: peeled fully-peeled sorted\n${looseRefs.trim()} refs/remotes/origin/main\n${looseRefs2.trim()} refs/remotes/origin2/main\n`
     )
-    await fs.rm(`${gitdir}/refs/remotes/origin/main`)
-    await fs.rm(`${gitdir}/refs/remotes/origin2/main`)
+    await fs.rm(`${gitdirsmfullpath}/refs/remotes/origin/main`)
+    await fs.rm(`${gitdirsmfullpath}/refs/remotes/origin2/main`)
 
     expect(await listBranches({ fs, dir, gitdir, remote: 'origin' })).toEqual([
       'main',

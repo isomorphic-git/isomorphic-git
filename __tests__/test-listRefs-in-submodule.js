@@ -84,7 +84,8 @@ describe('listRefs', () => {
 
   // #2587: a prefix must end at a slash, so `feat` does not match `feature`.
   it('does not return a packed ref that only shares a prefix', async () => {
-    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-init')
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-init')
     await init({ fs, dir, gitdir, defaultBranch: 'main' })
     const value = await commit({
       fs,
@@ -104,14 +105,18 @@ describe('listRefs', () => {
     expect(loose).toEqual([])
 
     const oid = (
-      await fs.read(`${gitdir}/refs/heads/feature/x`, { encoding: 'utf8' })
+      await fs.read(`${gitdirsmfullpath}/refs/heads/feature/x`, {
+        encoding: 'utf8',
+      })
     ).trim()
-    const packed = await fs.read(`${gitdir}/packed-refs`, { encoding: 'utf8' })
+    const packed = await fs.read(`${gitdirsmfullpath}/packed-refs`, {
+      encoding: 'utf8',
+    })
     await fs.write(
-      `${gitdir}/packed-refs`,
+      `${gitdirsmfullpath}/packed-refs`,
       `${packed || ''}# pack-refs with: peeled fully-peeled sorted\n${oid} refs/heads/feature/x\n`
     )
-    await fs.rm(`${gitdir}/refs/heads/feature/x`)
+    await fs.rm(`${gitdirsmfullpath}/refs/heads/feature/x`)
 
     expect(
       await listRefs({ fs, dir, gitdir, filepath: 'refs/heads/feat' })
