@@ -1,5 +1,13 @@
 /* eslint-env node, browser, jasmine */
-import { Errors, add, clean, init, isIgnored, listFiles } from 'isomorphic-git'
+import {
+  Errors,
+  add,
+  clean,
+  init,
+  isIgnored,
+  listFiles,
+  setConfig,
+} from 'isomorphic-git'
 
 import { makeFixtureAsSubmodule } from './__helpers__/FixtureFSSubmodule.js'
 
@@ -153,9 +161,98 @@ describe('clean', () => {
     const { fs, dir } = await makeRepo('tmp-clean-8')
     const gitdir = `${dir}/.mygit`
     await init({ fs, dir, gitdir })
-    await clean({ fs, dir, gitdir, ignored: true, directories: true })
-    expect(await fs.exists(`${gitdir}/HEAD`)).toBe(true)
+    for (const spelling of [`${gitdir}/`, `${dir}/./.mygit`, gitdir]) {
+      const args = { fs, dir, gitdir: spelling, ignored: true }
+      await clean({ ...args, directories: true })
+      expect(await fs.exists(`${gitdir}/HEAD`)).toBe(true)
+    }
     expect(await fs.exists(`${dir}/notes.txt`)).toBe(false)
+  })
+
+  it('keeps a repository in a directory that has tracked files', async () => {
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-11')
+    // git removes src/untracked.txt here.
+    await init({ fs, dir: `${dir}/src` })
+    expect(await clean({ fs, dir, gitdir, filepaths: ['src'] })).toEqual([])
+  })
+
+  it('finds a tracked file that has another case on disk with core.ignorecase', async () => {
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-12')
+    await add({ fs, dir, gitdir, filepath: 'notes.txt' })
+    await fs.rm(`${dir}/notes.txt`)
+    await fs.write(`${dir}/Notes.txt`, 'changed')
+    const args = { fs, dir, gitdir, filepaths: ['Notes.txt'], dryRun: true }
+    await setConfig({
+      fs,
+      dir,
+      gitdir,
+      path: 'core.ignorecase',
+      value: true,
+    })
+    expect(await clean(args)).toEqual([])
+    await setConfig({
+      fs,
+      dir,
+      gitdir,
+      path: 'core.ignorecase',
+      value: false,
+    })
+    expect(await clean(args)).toEqual(['Notes.txt'])
+  })
+
+  it('sees an index that was made after the cache', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('tmp-clean-13')
+    await init({ fs, dir, gitdir })
+    await fs.write(`${dir}/notes.txt`, 'untracked')
+    const args = { fs, dir, gitdir, cache: {}, dryRun: true }
+    // There is no index yet.
+    expect(await clean(args)).toEqual(['notes.txt'])
+    // This does not share the cache, like another process.
+    await add({ fs, dir, gitdir, filepath: 'notes.txt' })
+    expect(await clean(args)).toEqual([])
+  })
+
+  it('does not remove anything through a symbolic link that replaces a directory', async () => {
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-14')
+    // Replace new/deep once everything has been listed, just before the first
+    // file is removed.
+    let replaced = false
+    const client = {
+      ...fs._original_unwrapped_fs.promises,
+      readFile: (...args) => fs._readFile(...args),
+      writeFile: (...args) => fs._writeFile(...args),
+      mkdir: (...args) => fs._mkdir(...args),
+      rmdir: (...args) => fs._rmdir(...args),
+      unlink: (...args) => fs._unlink(...args),
+      stat: (...args) => fs._stat(...args),
+      readdir: (...args) => fs._readdir(...args),
+      readlink: (...args) => fs._readlink(...args),
+      symlink: (...args) => fs._symlink(...args),
+      lstat: async path => {
+        const stats = await fs._lstat(path)
+        if (path.endsWith('new/deep/file.txt') && !replaced) {
+          replaced = true
+          await fs.rm(`${dir}/new/deep/file.txt`)
+          await fs.rmdir(`${dir}/new/deep`)
+          await fs.writelink(`${dir}/new/deep`, Buffer.from('../src'))
+          await fs.write(`${dir}/src/file.txt`, 'precious')
+        }
+        return stats
+      },
+    }
+    let error = null
+    try {
+      await clean({
+        fs: { promises: client },
+        dir,
+        gitdir,
+        filepaths: ['new/deep'],
+      })
+    } catch (err) {
+      error = err
+    }
+    expect(error).toBeInstanceOf(Errors.UnsafeFilepathError)
+    expect(await fs.exists(`${dir}/src/file.txt`)).toBe(true)
   })
 
   it('throws, and removes nothing, when there is no repository or a filepath is empty', async () => {
@@ -175,6 +272,20 @@ describe('clean', () => {
       expect(error).toBeInstanceOf(Errors.MissingParameterError)
     }
     expect(await fs.exists(`${dir}/notes.txt`)).toBe(true)
+  })
+
+  it('keeps the files in a directory that a nested .gitignore re-includes', async () => {
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-15')
+    await fs.write(`${dir}/src/.gitignore`, '!out/\n')
+    await fs.write(`${dir}/src/out/file.txt`, 'not ignored')
+    const args = { fs, dir, gitdir, directories: true, onlyIgnored: true }
+    expect(await clean(args)).toEqual([
+      'logs/',
+      'mixed/debug.log',
+      'out/',
+      'src/debug.log',
+    ])
+    expect(await fs.exists(`${dir}/src/out/file.txt`)).toBe(true)
   })
 
   it('applies a rule for directories from a nested .gitignore', async () => {

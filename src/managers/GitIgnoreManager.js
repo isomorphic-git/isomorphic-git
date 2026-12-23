@@ -19,11 +19,28 @@ export class GitIgnoreManager {
    * @param {string} args.filepath - The path of the file to check.
    * @returns {Promise<boolean>} - `true` if the file is ignored, `false` otherwise.
    */
-  static async isIgnored({ fs, dir, gitdir = join(dir, '.git'), filepath }) {
+  static async isIgnored(args) {
+    return (await GitIgnoreManager.check(args)).ignored
+  }
+
+  /**
+   * Like `isIgnored`, but also tells whether a deeper `.gitignore` re-included
+   * the file that a `.gitignore` above it ignores.
+   *
+   * @param {Object} args
+   * @param {FSClient} args.fs - A file system implementation.
+   * @param {string} args.dir - The working directory.
+   * @param {string} [args.gitdir=join(dir, '.git')] - [required] The [git directory](dir-vs-gitdir.md) path
+   * @param {string} args.filepath - The path of the file to check.
+   * @returns {Promise<{ignored: boolean, reincluded: boolean}>}
+   */
+  static async check({ fs, dir, gitdir = join(dir, '.git'), filepath }) {
     // ALWAYS ignore ".git" folders.
-    if (basename(filepath) === '.git') return true
+    if (basename(filepath) === '.git') {
+      return { ignored: true, reincluded: false }
+    }
     // '.' is not a valid gitignore entry, so '.' is never ignored
-    if (filepath === '.') return false
+    if (filepath === '.') return { ignored: false, reincluded: false }
     // Check and load exclusion rules from project exclude file (.git/info/exclude)
     let excludes = ''
     const excludesFile = join(gitdir, 'info', 'exclude')
@@ -49,6 +66,7 @@ export class GitIgnoreManager {
       })
     }
     let ignoredStatus = false
+    let reincluded = false
     for (const [index, p] of pairs.entries()) {
       const file = await fs.read(p.gitignore, 'utf8')
       const ign = ignore()
@@ -60,14 +78,17 @@ export class GitIgnoreManager {
       // "It is not possible to re-include a file if a parent directory of that file is excluded. Git doesn’t list excluded directories for performance reasons, so any patterns on contained files have no effect, no matter where they are defined."
       // source: https://git-scm.com/docs/gitignore
       const parentdir = dirname(p.filepath.replace(/\/$/, ''))
-      if (parentdir !== '.' && ign.ignores(parentdir)) return true
+      if (parentdir !== '.' && ign.ignores(`${parentdir}/`)) {
+        return { ignored: true, reincluded: false }
+      }
       // If the file is currently ignored, test for UNignoring.
       if (ignoredStatus) {
         ignoredStatus = !ign.test(p.filepath).unignored
+        reincluded = !ignoredStatus
       } else {
         ignoredStatus = ign.test(p.filepath).ignored
       }
     }
-    return ignoredStatus
+    return { ignored: ignoredStatus, reincluded: reincluded && !ignoredStatus }
   }
 }

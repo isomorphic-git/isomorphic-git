@@ -103,4 +103,17 @@ describe('isIgnored', () => {
       false
     )
   })
+  it('should apply rules for directories to a filepath with a trailing slash', async () => {
+    const { fs, gitdir, dir } = await makeFixture('test-isIgnored')
+    await writeGitIgnore(fs, dir, ['c/'])
+    await writeGitIgnore(fs, dir + '/b', ['build/'])
+    await writeGitIgnore(fs, dir + '/c', ['!build/'])
+    expect(await isIgnored({ fs, gitdir, dir, filepath: 'b/build/' })).toBe(
+      true
+    )
+    // A directory in an ignored directory cannot be re-included.
+    expect(await isIgnored({ fs, gitdir, dir, filepath: 'c/build/' })).toBe(
+      true
+    )
+  })
 })

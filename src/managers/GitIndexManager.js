@@ -49,9 +49,10 @@ async function updateCachedIndexFile(fs, filepath, cache) {
 async function isIndexStale(fs, filepath, cache) {
   const savedStats = cache.stats.get(filepath)
   if (savedStats === undefined) return true
-  if (savedStats === null) return false
 
   const currStats = await fs.lstat(filepath)
+  // There was no index file when it was cached. It is stale once there is one.
+  if (savedStats === null) return currStats !== null
   if (currStats === null) return false
   if (compareStats(savedStats, currStats)) return true
   // compareStats only looks at whole seconds, but the index is often rewritten

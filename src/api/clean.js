@@ -14,7 +14,7 @@ import { join } from '../utils/join.js'
  *
  * - Tracked files are never removed, even when they have changes.
  * - Ignored files are kept, unless `ignored` or `onlyIgnored` is set. Only `.gitignore` files and `.git/info/exclude` are read: files that are ignored by a global `core.excludesFile` are seen as untracked, and are removed.
- * - Other repositories inside the working directory (a directory with a `.git` in it) and submodules are kept, like `git clean` does without a second `--force`.
+ * - Other repositories inside the working directory, bare ones too, and submodules are kept.
  *
  * @param {object} args
  * @param {FsClient} args.fs - a file system client
