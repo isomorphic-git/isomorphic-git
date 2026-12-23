@@ -6,6 +6,7 @@ import { GitConfigManager } from '../managers/GitConfigManager.js'
 import { GitIgnoreManager } from '../managers/GitIgnoreManager.js'
 import { GitIndexManager } from '../managers/GitIndexManager.js'
 import { assertNoSymlinkInLeadingPath } from '../utils/assertNoSymlinkInLeadingPath.js'
+import { dirname } from '../utils/dirname.js'
 import { join } from '../utils/join.js'
 import { worthWalking } from '../utils/worthWalking.js'
 
@@ -182,10 +183,13 @@ async function removeUntracked({
     if (!isDirectory && !stats.isFile() && !stats.isSymbolicLink()) return []
     // Other repositories, bare ones too, and the git directory of this one under
     // another name.
+    const leadsSomewhere =
+      !stats.isSymbolicLink() || !(await isLinkLoop(fs, join(dir, path)))
     const isRepository =
-      (isDirectory && (await fs.lstat(join(dir, path, '.git')))) ||
-      (!stats.isFile() && (await isGitDirectory(fs, join(dir, path))))
-    if (await isActive(join(dir, path), stats)) return []
+      leadsSomewhere &&
+      ((isDirectory && (await fs.lstat(join(dir, path, '.git')))) ||
+        (!stats.isFile() && (await isGitDirectory(fs, join(dir, path)))))
+    if (leadsSomewhere && (await isActive(join(dir, path), stats))) return []
 
     let isIgnored = parentIgnored
     // With `ignored` it makes no difference what the rules say.
@@ -250,15 +254,10 @@ async function removeUntracked({
       // is behind the link is not ours to remove. `fs` cannot check and remove in
       // one step, so this does not stop someone who replaces a directory in
       // between.
-      const results = await Promise.allSettled(
-        files.map(async file => {
-          await assertNoSymlinkInLeadingPath(fs, dir, file)
-          await fs.rm(join(dir, file))
-        })
-      )
-      // Only fail once nothing is being removed anymore.
-      for (const result of results) {
-        if (result.status === 'rejected') throw result.reason
+      // One at a time: ZenFS loses changes to a directory that are made at once.
+      for (const file of files) {
+        await assertNoSymlinkInLeadingPath(fs, dir, file)
+        await fs.rm(join(dir, file))
       }
       // Each directory comes after the ones inside it.
       for (const directory of dirs) {
@@ -277,6 +276,22 @@ const isGitDirectory = async (fs, path) => {
     Boolean(await unlessUnreachable(fs.lstat(join(path, name))))
   if (!(await has('HEAD'))) return false
   return (await has('commondir')) || ((await has('objects')) && has('refs'))
+}
+
+// Whether a symbolic link leads back to itself. ZenFS never stops following one.
+const isLinkLoop = async (fs, path) => {
+  const seen = new Set()
+  while (!seen.has(path)) {
+    seen.add(path)
+    const stats = await unlessUnreachable(fs.lstat(path))
+    // Linux also gives up after 40 links.
+    if (!stats || !stats.isSymbolicLink()) return false
+    if (seen.size > 40) return true
+    const target = await fs.readlink(path, { encoding: 'utf8' })
+    if (!target) return false
+    path = resolve(dirname(path), target.toString('utf8'))
+  }
+  return true
 }
 
 // Follows symbolic links. Never open the file: it can be a pipe.
@@ -315,7 +330,8 @@ const unlessUnreachable = async promise => {
   }
 }
 
-const resolve = (base, path) => (path.startsWith('/') ? path : join(base, path))
+const resolve = (base, path) =>
+  path.startsWith('/') ? join(path) : join(base, path)
 
 const isWhole = (removal, path) =>
   removal.path === path || removal.path === `${path}/`

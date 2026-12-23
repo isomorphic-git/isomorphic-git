@@ -182,9 +182,10 @@ describe('clean', () => {
     const { fs, dir, gitdir } = await makeRepo('tmp-clean-7')
     await fs.writelink(`${dir}/link`, Buffer.from('src'))
     await fs.writelink(`${dir}/loop`, Buffer.from('loop'))
-    expect(
-      await clean({ fs, dir, gitdir, filepaths: ['link', 'loop'] })
-    ).toEqual(['link', 'loop'])
+    await fs.writelink(`${dir}/ping`, Buffer.from('pong'))
+    await fs.writelink(`${dir}/pong`, Buffer.from('./ping'))
+    const links = ['link', 'loop', 'ping', 'pong']
+    expect(await clean({ fs, dir, gitdir, filepaths: links })).toEqual(links)
     expect(await fs.lstat(`${dir}/link`)).toBe(null)
     expect(await fs.exists(`${dir}/src/untracked.txt`)).toBe(true)
   })
@@ -528,34 +529,36 @@ describe('clean', () => {
     expect(await fs.exists(`${dir}/a/b/file.txt`)).toBe(true)
   })
 
-  it('waits for the other files when one cannot be removed', async () => {
+  it('removes one file at a time, and stops when that fails', async () => {
     const { fs, dir, gitdir } = await makeRepo('tmp-clean-18')
     let running = 0
+    let most = 0
     const unlink = async path => {
-      running++
+      most = Math.max(most, ++running)
       try {
-        if (path.endsWith('new/deep/file.txt')) throw new Error('locked')
-        await new Promise(resolve => setTimeout(resolve, 50))
+        await new Promise(resolve => setTimeout(resolve, 10))
+        if (path.endsWith('new/file.txt')) throw new Error('locked')
         await fs._unlink(path)
       } finally {
         running--
       }
     }
-    const client = { ...bound(fs), unlink }
     let error = null
     try {
       await clean({
-        fs: { promises: client },
+        fs: { promises: { ...bound(fs), unlink } },
         dir,
         gitdir,
-        filepaths: ['new'],
+        filepaths: ['new', 'notes.txt'],
       })
     } catch (err) {
       error = err
     }
     expect(error.message).toBe('locked')
     expect(running).toBe(0)
-    expect(await fs.exists(`${dir}/new/file.txt`)).toBe(false)
+    expect(most).toBe(1)
+    expect(await fs.exists(`${dir}/new/deep/file.txt`)).toBe(false)
+    expect(await fs.exists(`${dir}/notes.txt`)).toBe(true)
   })
 
   it('throws, and removes nothing, when there is no repository or a filepath is empty', async () => {
