@@ -28,6 +28,8 @@ import http from 'isomorphic-git/http'
 
 /* eslint-env node, browser, jasmine */
 
+import { GitConfigManager } from '../src/managers/GitConfigManager.js'
+
 import { makeFixture } from './__helpers__/FixtureFS.js'
 
 // this is so it works with either Node local tests or Browser WAN tests
@@ -1795,5 +1797,118 @@ describe('checkout', () => {
       force: true,
     })
     expect(await fs.read(`${dir}/d/file`, 'utf8')).toBe('hello')
+  })
+
+  // #2585: core.autocrlf in the global config (Git for Windows puts it in the
+  // system config) must count, or an untouched CRLF checkout looks dirty.
+  it('checks out an untouched CRLF file when core.autocrlf is only in the global config', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-init')
+    const globalConfig = `${dir}/../gitconfig`
+    await fs.write(globalConfig, '[core]\n\tautocrlf = true\n')
+    const previous = process.env.GIT_CONFIG_GLOBAL
+    process.env.GIT_CONFIG_GLOBAL = globalConfig
+
+    try {
+      await init({ fs, dir, gitdir, defaultBranch: 'main' })
+      const author = {
+        name: 'Test',
+        email: 'test@example.com',
+        timestamp: 1700000000,
+        timezoneOffset: 0,
+      }
+
+      await fs.write(`${dir}/notes.md`, '# Notes\n\nFirst line.\n')
+      await add({ fs, dir, gitdir, filepath: 'notes.md' })
+      const first = await commit({
+        fs,
+        dir,
+        gitdir,
+        message: 'start',
+        author,
+        committer: author,
+      })
+      // What a Windows checkout of that commit leaves on disk.
+      await fs.write(`${dir}/notes.md`, '# Notes\r\n\r\nFirst line.\r\n')
+
+      await fs.write(`${dir}/notes.md`, '# Notes\n\nFirst line.\n\nMore.\n')
+      await add({ fs, dir, gitdir, filepath: 'notes.md' })
+      await commit({
+        fs,
+        dir,
+        gitdir,
+        message: 'more',
+        author,
+        committer: author,
+      })
+      await fs.write(
+        `${dir}/notes.md`,
+        '# Notes\r\n\r\nFirst line.\r\n\r\nMore.\r\n'
+      )
+
+      await writeRef({
+        fs,
+        dir,
+        gitdir,
+        ref: 'refs/heads/older',
+        value: first,
+      })
+
+      await checkout({ fs, dir, gitdir, ref: 'older' })
+      expect(await fs.read(`${dir}/notes.md`, 'utf8')).toBe(
+        '# Notes\n\nFirst line.\n'
+      )
+    } finally {
+      if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL
+      else process.env.GIT_CONFIG_GLOBAL = previous
+    }
+  })
+
+  // Saving the local config must not copy the global or system file into it.
+  it('does not write the global config into the repo when saving', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const globalConfig = `${dir}/../gitconfig`
+    const systemConfig = `${dir}/../systemconfig`
+    await fs.write(
+      globalConfig,
+      '[core]\n\tautocrlf = true\n[user]\n\tname = Global User\n'
+    )
+    await fs.write(systemConfig, '[core]\n\tautocrlf = input\n')
+
+    const previousGlobal = process.env.GIT_CONFIG_GLOBAL
+    const previousSystem = process.env.GIT_CONFIG_SYSTEM
+    process.env.GIT_CONFIG_GLOBAL = globalConfig
+    process.env.GIT_CONFIG_SYSTEM = systemConfig
+
+    try {
+      const local = await GitConfigManager.get({ fs, gitdir })
+      expect(await local.get('core.autocrlf')).toBeUndefined()
+      expect(await local.get('user.name')).toBeUndefined()
+
+      const external = await GitConfigManager.getExternal({ fs })
+      expect(await external?.get('core.autocrlf')).toBe('true')
+
+      // A local value wins over the global one.
+      await local.set('core.autocrlf', false)
+      await GitConfigManager.save({ fs, gitdir, config: local })
+      const saved = await fs.read(`${gitdir}/config`, { encoding: 'utf8' })
+      expect(saved).toContain('autocrlf = false')
+      expect(saved).not.toContain('Global User')
+
+      // Global file without core.autocrlf still falls through to system.
+      await fs.write(globalConfig, '[user]\n\tname = Global User\n')
+      const merged = await GitConfigManager.getExternal({ fs })
+      expect(await merged?.get('core.autocrlf')).toBe('input')
+      expect(await merged?.get('user.name')).toBe('Global User')
+
+      delete process.env.GIT_CONFIG_GLOBAL
+      const fromSystem = await GitConfigManager.getExternal({ fs })
+      expect(await fromSystem?.get('core.autocrlf')).toBe('input')
+    } finally {
+      if (previousGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL
+      else process.env.GIT_CONFIG_GLOBAL = previousGlobal
+      if (previousSystem === undefined) delete process.env.GIT_CONFIG_SYSTEM
+      else process.env.GIT_CONFIG_SYSTEM = previousSystem
+    }
   })
 })

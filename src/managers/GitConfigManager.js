@@ -37,4 +37,37 @@ export class GitConfigManager {
       encoding: 'utf8',
     })
   }
+
+  /**
+   * Reads the config file named by `GIT_CONFIG_GLOBAL`, or `GIT_CONFIG_SYSTEM`
+   * when no global file is named. Read only: the result is never saved, so a
+   * later `save()` of the local config cannot copy these entries into the
+   * repository. A missing or unreadable file is the same as no config.
+   *
+   * `process` is read here, not at load time, so the browser build can drop it.
+   *
+   * @param {object} opts
+   * @param {FSClient} opts.fs
+   * @returns {Promise<GitConfig|null>}
+   */
+  static async getExternal({ fs }) {
+    const env = typeof process !== 'undefined' && process.env
+    if (!env) return null
+    const parsedConfig = []
+    // System first, then global so global overrides system (matches git precedence).
+    for (const path of [env.GIT_CONFIG_SYSTEM, env.GIT_CONFIG_GLOBAL]) {
+      if (!path) continue
+      try {
+        const text = await fs.read(path, { encoding: 'utf8' })
+        if (!text) continue
+        parsedConfig.push(...GitConfig.from(text).parsedConfig)
+      } catch (err) {
+        // Missing or unreadable external config is treated as unset.
+      }
+    }
+    if (parsedConfig.length === 0) return null
+    const config = GitConfig.from('')
+    config.parsedConfig = parsedConfig
+    return config
+  }
 }
