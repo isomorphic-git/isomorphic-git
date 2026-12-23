@@ -457,6 +457,76 @@ describe('clean', () => {
     ])
   })
 
+  it('does not open what a symbolic link points to', async () => {
+    const { fs, dir } = await makeRepo('tmp-clean-27')
+    await init({ fs, dir, gitdir: `${dir}/real.git` })
+    await fs.write(`${dir}/pointer`, 'gitdir: real.git\n')
+    await fs.writelink(`${dir}/link`, Buffer.from('notes.txt'))
+    await fs.writelink(`${dir}/alias`, Buffer.from('pointer'))
+    // The target could be a pipe, and reading that never ends.
+    const opened = []
+    const readFile = (path, ...rest) => {
+      opened.push(path)
+      return fs._readFile(path, ...rest)
+    }
+    const removed = await clean({
+      fs: { promises: { ...bound(fs), readFile } },
+      dir,
+      gitdir: `${dir}/pointer`,
+      dryRun: true,
+    })
+    expect(removed).toContain('link')
+    expect(removed).not.toContain('pointer')
+    expect(removed).not.toContain('alias')
+    expect(opened).not.toContain(`${dir}/link`)
+  })
+
+  it('keeps the git directory of a linked worktree', async () => {
+    const { fs, dir } = await makeRepo('tmp-clean-28')
+    await init({ fs, dir, gitdir: `${dir}/real.git` })
+    const files = {
+      HEAD: 'ref: refs/heads/linked\n',
+      commondir: '../real.git\n',
+    }
+    for (const name of ['admin', 'other']) {
+      for (const [file, content] of Object.entries(files)) {
+        await fs.write(`${dir}/${name}/${file}`, content)
+      }
+    }
+    await fs.write(`${dir}/pointer`, 'gitdir: admin\n')
+    const args = { fs, dir, gitdir: `${dir}/pointer`, dryRun: true }
+    const removed = await clean({ ...args, directories: true })
+    expect(removed).toContain('new/')
+    expect(removed.filter(path => /admin|other/.test(path))).toEqual([])
+  })
+
+  it('does not take a backslash in a path for a slash', async () => {
+    // On Windows it is one.
+    if (typeof process !== 'undefined' && process.platform === 'win32') return
+    const { fs, dir, gitdir } = await makeRepo('tmp-clean-29')
+    await fs._writeFile(`${dir}/new\\file.txt`, 'odd name')
+    const args = { fs, dir, gitdir, dryRun: true }
+    expect(await clean({ ...args, filepaths: ['new\\file.txt'] })).toEqual([])
+    // Without a file of that name it is a path from Windows, as in other commands.
+    expect(await clean({ ...args, filepaths: ['new\\deep'] })).toEqual([
+      'new/deep/',
+    ])
+    await fs._mkdir(`${dir}/a\\b`)
+    const odd = { fs, dir: `${dir}/a\\b`, gitdir: `${dir}/a\\b/.git` }
+    await init({ ...odd, gitdir: `${dir}/a/b/.git` })
+    await fs._mkdir(odd.gitdir)
+    await fs._writeFile(`${odd.gitdir}/HEAD`, 'ref: refs/heads/main\n')
+    await fs.write(`${dir}/a/b/file.txt`, 'of another repository')
+    let error = null
+    try {
+      await clean(odd)
+    } catch (err) {
+      error = err
+    }
+    expect(error).toBeInstanceOf(Errors.UnsafeFilepathError)
+    expect(await fs.exists(`${dir}/a/b/file.txt`)).toBe(true)
+  })
+
   it('waits for the other files when one cannot be removed', async () => {
     const { fs, dir, gitdir } = await makeRepo('tmp-clean-18')
     let running = 0

@@ -1,6 +1,7 @@
 // @ts-check
 import { InternalError } from '../errors/InternalError.js'
 import { NotFoundError } from '../errors/NotFoundError.js'
+import { UnsafeFilepathError } from '../errors/UnsafeFilepathError.js'
 import { GitConfigManager } from '../managers/GitConfigManager.js'
 import { GitIgnoreManager } from '../managers/GitIgnoreManager.js'
 import { GitIndexManager } from '../managers/GitIndexManager.js'
@@ -32,8 +33,16 @@ import { worthWalking } from '../utils/worthWalking.js'
  *
  * @returns {Promise<string[]>}
  */
-export async function _clean({ cache, ...args }) {
+export async function _clean({ cache, dir, filepaths, ...args }) {
   const { fs, gitdir } = args
+  // `join` reads a backslash as a slash. Outside Windows that can make it another
+  // directory, with files that this repository does not track.
+  for (const path of [dir, gitdir]) {
+    const stats = await statOrNull(fs, path)
+    if (stats && !isSameFile(stats, await statOrNull(fs, join(path)))) {
+      throw new UnsafeFilepathError(path)
+    }
+  }
   // Without a repository there is no index, and every file looks untracked.
   if (!(await fs.exists(join(gitdir, 'HEAD')))) {
     throw new NotFoundError(`a git repository at ${gitdir}`)
@@ -48,7 +57,12 @@ export async function _clean({ cache, ...args }) {
         `Unsupported index extension: ${index.unsupportedExtensions.join(', ')}`
       )
     }
-    return removeUntracked({ ...args, index })
+    return removeUntracked({
+      ...args,
+      dir: join(dir),
+      filepaths: await normalizeFilepaths(fs, dir, filepaths),
+      index,
+    })
   })
 }
 
@@ -95,14 +109,19 @@ async function removeUntracked({
   // Windows both can be in a name, and `join` returns the path of another file.
   const isAddressable = path => join(dir, path) === `${prefix}${path}`
 
-  // The file that points to the git directory, if there is one. It is found by
-  // its content, because its path can be written in many ways.
-  const pointer = dotgit === gitdir ? null : await fs.read(dotgit)
-  const isPointer = async (path, stats) => {
-    if (!pointer) return false
-    if (!stats.isSymbolicLink() && stats.size !== pointer.length) return false
-    const content = await unlessUnreachable(fs.read(join(dir, path)))
-    return content !== null && pointer.equals(content)
+  // The git directory, and the file or link that leads to it, can be written in
+  // many ways. So look whether it is the same file, not the same path.
+  const active = []
+  for (const path of [gitdir, dotgit]) {
+    active.push({ path: join(path), stats: await statOrNull(fs, path) })
+  }
+  const isActive = async path => {
+    const stats = await statOrNull(fs, path)
+    return active.some(
+      other =>
+        other.path === path ||
+        (stats && other.stats && stats.ino && isSameFile(stats, other.stats))
+    )
   }
 
   const isSelected = (path, isDirectory) =>
@@ -164,7 +183,7 @@ async function removeUntracked({
     const isRepository =
       (isDirectory && (await fs.lstat(join(dir, path, '.git')))) ||
       (!stats.isFile() && (await isGitDirectory(fs, join(dir, path))))
-    if (!isDirectory && (await isPointer(path, stats))) return []
+    if (await isActive(join(dir, path))) return []
 
     let isIgnored = parentIgnored
     // With `ignored` it makes no difference what the rules say.
@@ -248,22 +267,45 @@ async function removeUntracked({
   return removals.map(({ path }) => path)
 }
 
-// Whether a path is a git directory, or a symbolic link to one.
+// Whether a path is a git directory, or a symbolic link to one. The one of a
+// linked worktree has a `commondir` in place of `objects` and `refs`.
 const isGitDirectory = async (fs, path) => {
-  for (const name of ['HEAD', 'objects', 'refs']) {
-    if (!(await unlessUnreachable(fs.lstat(join(path, name))))) return false
-  }
-  return true
+  const has = async name =>
+    Boolean(await unlessUnreachable(fs.lstat(join(path, name))))
+  if (!(await has('HEAD'))) return false
+  return (await has('commondir')) || ((await has('objects')) && has('refs'))
 }
 
-// Get null for a link that cannot be followed, or something that is not readable.
-// The git directory of this repository has been read already, so it is not that.
-// Other errors are thrown, not to take a repository for an ordinary directory.
+// Follows symbolic links. Never open the file: it can be a pipe.
+const statOrNull = (fs, path) => unlessUnreachable(fs._stat(path))
+
+// Some file systems have no inode numbers. There every file looks the same.
+const isSameFile = (a, b) => Boolean(b) && a.ino === b.ino && a.dev === b.dev
+
+// `join` turns `a\b` into `a/b`. Outside Windows that can also be the name of a
+// file, which is kept. Do not remove `a/b` in its place.
+const normalizeFilepaths = async (fs, dir, filepaths) => {
+  const normalized = []
+  for (const filepath of filepaths) {
+    const parts = filepath.split('/')
+    const index = parts.findIndex(part => part.includes('\\'))
+    const names =
+      index < 0 ? [] : await fs.readdir(join(dir, ...parts.slice(0, index)))
+    if (!names || !names.includes(parts[index])) normalized.push(join(filepath))
+  }
+  return normalized
+}
+
+// Get null for something that is missing or not readable, or a link that cannot
+// be followed. The git directory of this repository has been read already, so it
+// is not that. Other errors are thrown, not to take a repository for an ordinary
+// directory.
 const unlessUnreachable = async promise => {
   try {
     return await promise
   } catch (err) {
-    if (['ENOTDIR', 'ELOOP', 'EACCES'].includes(err.code)) return null
+    const codes = ['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES']
+    if (codes.includes(err.code)) return null
     // LightningFS follows a link to itself until the stack is full.
     if (err instanceof RangeError) return null
     throw err

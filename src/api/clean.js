@@ -67,10 +67,10 @@ export async function clean({
     return await _clean({
       fs: fsp,
       cache,
-      dir: join(dir),
+      dir,
       gitdir: updatedGitdir,
       dotgit: gitdir,
-      filepaths: filepaths ? filepaths.map(path => join(path)) : ['.'],
+      filepaths: filepaths || ['.'],
       directories: directories || Boolean(filepaths),
       ignored,
       onlyIgnored,

@@ -85,12 +85,13 @@ export class GitIndexManager {
       cache[IndexCache] = createCache()
     }
 
-    // The lock and the cache go by this path, so `.git` and `.git/` must give the
-    // same one.
-    const filepath = join(gitdir, 'index')
+    // Do not use `join` for this one. It changes a path with a backslash, which
+    // is another path outside Windows.
+    const filepath = `${gitdir.replace(/\/+$/, '')}/index`
     let result
     let unmergedPaths = []
-    await acquireLock(filepath, async () => {
+    // `.git` and `./.git` have to wait for each other.
+    await acquireLock(join(filepath), async () => {
       // Acquire a file lock while we're reading the index
       // to make sure other processes aren't writing to it
       // simultaneously, which could result in a corrupted index.
