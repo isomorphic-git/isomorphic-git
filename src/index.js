@@ -11,6 +11,7 @@ import { annotatedTag } from './api/annotatedTag.js'
 import { branch } from './api/branch.js'
 import { checkout } from './api/checkout.js'
 import { cherryPick } from './api/cherryPick.js'
+import { clean } from './api/clean.js'
 import { clone } from './api/clone.js'
 import { commit } from './api/commit.js'
 import { currentBranch } from './api/currentBranch.js'
@@ -86,6 +87,7 @@ export {
   branch,
   cherryPick,
   checkout,
+  clean,
   clone,
   commit,
   getConfig,
@@ -161,6 +163,7 @@ export default {
   branch,
   cherryPick,
   checkout,
+  clean,
   clone,
   commit,
   getConfig,

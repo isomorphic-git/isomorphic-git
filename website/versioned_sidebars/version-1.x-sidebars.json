@@ -51,7 +51,8 @@
       "version-1.x-remove",
       "version-1.x-listFiles",
       "version-1.x-status",
-      "version-1.x-isIgnored"
+      "version-1.x-isIgnored",
+      "version-1.x-clean"
     ],
     "Notes": [
       "version-1.x-addNote",

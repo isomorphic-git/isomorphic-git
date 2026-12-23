@@ -3,6 +3,7 @@ import '../typedefs.js'
 import { UnmergedPathsError } from '../errors/UnmergedPathsError.js'
 import { GitIndex } from '../models/GitIndex.js'
 import { compareStats } from '../utils/compareStats.js'
+import { join } from '../utils/join.js'
 import { acquireLock } from '../utils/lock.js'
 import { normalizeStats } from '../utils/normalizeStats.js'
 
@@ -49,9 +50,10 @@ async function updateCachedIndexFile(fs, filepath, cache) {
 async function isIndexStale(fs, filepath, cache) {
   const savedStats = cache.stats.get(filepath)
   if (savedStats === undefined) return true
-  if (savedStats === null) return false
 
   const currStats = await fs.lstat(filepath)
+  // There was no index file when it was cached. It is stale once there is one.
+  if (savedStats === null) return currStats !== null
   if (currStats === null) return false
   if (compareStats(savedStats, currStats)) return true
   // compareStats only looks at whole seconds, but the index is often rewritten
@@ -83,10 +85,13 @@ export class GitIndexManager {
       cache[IndexCache] = createCache()
     }
 
-    const filepath = `${gitdir}/index`
+    // Do not use `join` for this one. It changes a path with a backslash, which
+    // is another path outside Windows.
+    const filepath = `${gitdir.replace(/\/+$/, '')}/index`
     let result
     let unmergedPaths = []
-    await acquireLock(filepath, async () => {
+    // `.git` and `./.git` have to wait for each other.
+    await acquireLock(join(filepath), async () => {
       // Acquire a file lock while we're reading the index
       // to make sure other processes aren't writing to it
       // simultaneously, which could result in a corrupted index.
