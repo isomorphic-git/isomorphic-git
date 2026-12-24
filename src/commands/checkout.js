@@ -10,6 +10,7 @@ import { CommitNotFetchedError } from '../errors/CommitNotFetchedError.js'
 import { InternalError } from '../errors/InternalError.js'
 import { MultipleGitError } from '../errors/MultipleGitError.js'
 import { NotFoundError } from '../errors/NotFoundError.js'
+import { UnsafeFilepathError } from '../errors/UnsafeFilepathError.js'
 import { GitConfigManager } from '../managers/GitConfigManager.js'
 import { GitIgnoreManager } from '../managers/GitIgnoreManager.js'
 import { GitIndexManager } from '../managers/GitIndexManager.js'
@@ -152,6 +153,12 @@ export async function _checkout({
       throw new CheckoutConflictError(conflicts)
     }
 
+    // Refuse to write below a symlink while nothing has changed yet
+    const unsafe = ops.find(([method]) => method === 'unsafe')
+    if (unsafe) {
+      throw new UnsafeFilepathError(unsafe[1])
+    }
+
     // Collect errors
     const errors = ops
       .filter(([method]) => method === 'error')
@@ -186,16 +193,18 @@ export async function _checkout({
         await Promise.all(
           ops
             .filter(
-              ([method]) =>
+              ([method, , , , replace]) =>
                 method === 'delete' ||
                 method === 'delete-index' ||
-                method === 'update-blob-to-tree'
+                method === 'delete-workdir' ||
+                method === 'update-blob-to-tree' ||
+                (method === 'mkdir-index' && replace)
             )
             .map(async function ([method, fullpath]) {
               const filepath = `${dir}/${fullpath}`
               if (method === 'delete') {
                 await fs.rm(filepath)
-              } else if (method === 'update-blob-to-tree') {
+              } else if (method !== 'delete-index') {
                 // Never follow a symlink in any leading path component when removing the old file.
                 await assertNoSymlinkInLeadingPath(fs, dir, fullpath)
                 const stats = await fs.lstat(filepath)
@@ -203,8 +212,13 @@ export async function _checkout({
                   await fs.rm(filepath)
                 }
               }
-              index.delete({ filepath: fullpath })
-              if (onProgress && method !== 'update-blob-to-tree') {
+              if (method !== 'delete-workdir' && method !== 'mkdir-index') {
+                index.delete({ filepath: fullpath })
+              }
+              if (
+                onProgress &&
+                (method === 'delete' || method === 'delete-index')
+              ) {
                 await onProgress({
                   phase: 'Updating workdir',
                   loaded: ++count,
@@ -239,6 +253,10 @@ export async function _checkout({
                 await fs.rmdir(filepath)
               }
               index.delete({ filepath: fullpath })
+              // An entry of its own hides the entries below it from the first
+              // call. Both exist once a directory that took the place of a
+              // file is staged.
+              index.delete({ filepath: fullpath })
               if (onProgress && method !== 'update-dir-to-blob') {
                 await onProgress({
                   phase: 'Updating workdir',
@@ -271,6 +289,7 @@ export async function _checkout({
           ([method]) =>
             method === 'mkdir' ||
             method === 'mkdir-index' ||
+            method === 'delete-workdir' ||
             method === 'update-blob-to-tree'
         )
         .map(async function ([_, fullpath]) {
@@ -512,7 +531,8 @@ async function analyze({
             !restoreFromIndex &&
             force &&
             filepaths &&
-            filepaths.includes(fullpath)
+            filepaths.includes(fullpath) &&
+            (await workdir.type()) !== 'tree'
           ) {
             return ['delete', fullpath]
           }
@@ -555,9 +575,22 @@ async function analyze({
             case 'tree-tree': {
               return // noop
             }
-            case 'tree-blob':
+            case 'tree-blob': {
+              if (!force || (await isSymlink(workdir))) {
+                return ['conflict', fullpath]
+              }
+              return ['delete-workdir', fullpath]
+            }
             case 'blob-tree': {
-              return ['conflict', fullpath]
+              if (!force || !isPathWithinSelection(fullpath, filepaths)) {
+                return ['conflict', fullpath]
+              }
+              return [
+                'update-dir-to-blob',
+                fullpath,
+                await commit.oid(),
+                await commit.mode(),
+              ]
             }
             case 'blob-blob': {
               // Like git, an untracked file that .gitignore ignores may be
@@ -632,7 +665,20 @@ async function analyze({
               // TODO: submodule
               // But... we'll complain if there is a *file* where we would
               // put a submodule if we had submodule support.
-              return ['conflict', fullpath]
+              if (
+                !force ||
+                !isPathWithinSelection(fullpath, filepaths) ||
+                (await isSymlink(workdir))
+              ) {
+                return ['conflict', fullpath]
+              }
+              return [
+                'mkdir-index',
+                fullpath,
+                await commit.oid(),
+                await commit.mode(),
+                true,
+              ]
             }
             default: {
               return ['error', `new entry Unhandled type ${commit.type}`]
@@ -655,6 +701,14 @@ async function analyze({
               return ['rmdir-index', fullpath]
             }
             case 'blob': {
+              // A directory in place of the file is untracked, so it stays. The type
+              // is checked before the oid: where directories have no stats, one
+              // matches an entry staged without stats and gets the entry's oid.
+              if ((await workdir.type()) === 'tree') {
+                return force && isPathWithinSelection(fullpath, filepaths)
+                  ? ['rmdir-index', fullpath]
+                  : ['conflict', fullpath]
+              }
               // Git checks that the workdir.oid === stage.oid before deleting file
               if ((await stage.oid()) !== (await workdir.oid())) {
                 if (force) {
@@ -685,6 +739,11 @@ async function analyze({
           /* eslint-enable no-fallthrough */
           switch (`${await stage.type()}-${await commit.type()}`) {
             case 'tree-tree': {
+              // A file stands in place of the directory. Whether it is in the
+              // way depends on the entries below, so `reduce` decides.
+              if (workdir && (await workdir.type()) !== 'tree') {
+                return ['delete-workdir', fullpath, await isSymlink(workdir)]
+              }
               return
             }
             case 'blob-blob': {
@@ -696,6 +755,19 @@ async function analyze({
                 !force
               ) {
                 return
+              }
+
+              // A directory stands in place of the file.
+              if (workdir && (await workdir.type()) === 'tree') {
+                if (!force || !isPathWithinSelection(fullpath, filepaths)) {
+                  return ['conflict', fullpath]
+                }
+                return [
+                  'update-dir-to-blob',
+                  fullpath,
+                  await commit.oid(),
+                  await commit.mode(),
+                ]
               }
 
               // Check for local changes that would be lost
@@ -760,7 +832,16 @@ async function analyze({
               // The index describes a tree, but the workdir might have been
               // replaced by a symlink (or another non-directory entry).
               if (workdir && (await workdir.type()) !== 'tree') {
-                return ['conflict', fullpath]
+                if (!force || (await isSymlink(workdir))) {
+                  return ['conflict', fullpath]
+                }
+                return [
+                  'update',
+                  fullpath,
+                  await commit.oid(),
+                  await commit.mode(),
+                  true,
+                ]
               }
               return [
                 'update-dir-to-blob',
@@ -781,6 +862,7 @@ async function analyze({
                 const workdirMode = await workdir.mode()
                 const stageMode = await stage.mode()
                 if (
+                  (await workdir.type()) === 'tree' ||
                   (await workdir.oid()) !== (await stage.oid()) ||
                   (workdirMode >> 12 === 0b1010) !==
                     (stageMode >> 12 === 0b1010) ||
@@ -797,6 +879,12 @@ async function analyze({
                 fullpath,
                 await commit.oid(),
                 await commit.mode(),
+                // Replace a file that stands in place of the submodule.
+                force &&
+                  !!workdir &&
+                  isPathWithinSelection(fullpath, filepaths) &&
+                  (await workdir.type()) === 'blob' &&
+                  !(await isSymlink(workdir)),
               ]
             }
             default: {
@@ -834,6 +922,29 @@ async function analyze({
         }
         children.push(parent)
         return children
+      } else if (parent[0] === 'delete-workdir') {
+        // The file is only in the way of an entry that is written below it.
+        // Entries that are only dropped from the index leave it alone, and so
+        // do directories that would stay empty.
+        const writes = children.filter(
+          ([method]) => method !== 'delete-index' && method !== 'mkdir'
+        )
+        if (writes.length === 0) {
+          return children.filter(([method]) => method !== 'mkdir')
+        }
+        const [, fullpath, isSymbolicLink] = parent
+        if (isSymbolicLink) {
+          // Writing below it would write to where the symlink points.
+          children.unshift(['unsafe', fullpath])
+        } else if (
+          force &&
+          writes.some(([, path]) => isPathWithinSelection(path, filepaths))
+        ) {
+          children.unshift(parent)
+        } else {
+          children.unshift(['conflict', fullpath])
+        }
+        return children
       } else {
         children.unshift(parent)
         return children
@@ -863,6 +974,16 @@ function isPathWithinSelection(fullpath, filepaths) {
       fullpath.startsWith(`${root}/`)
     )
   })
+}
+
+/**
+ * Whether a workdir entry is a symbolic link.
+ *
+ * @param {import('../typedefs.js').WalkerEntry} entry
+ * @returns {Promise<boolean>}
+ */
+async function isSymlink(entry) {
+  return (await entry.mode()) >> 12 === 0b1010
 }
 
 /**
