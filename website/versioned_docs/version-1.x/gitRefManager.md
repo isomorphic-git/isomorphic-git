@@ -21,6 +21,7 @@ Updates remote refs based on the provided refspecs and options.
 | **gitdir**     | string                | The path to the `.git` directory.  |
 | **remote**     | string                | The name of the remote.            |
 | **refs**       | Map\<string, string\> | A map of refs to their object IDs. |
+| serverRefs     | Map\<string, string\> | All the refs that the remote has.  |
 | **symrefs**    | Map\<string, string\> | A map of symbolic refs.            |
 | **tags**       | boolean               | Whether to fetch tags.             |
 | refspecs       | string[] = undefined  | The refspecs to use.               |

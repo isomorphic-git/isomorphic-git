@@ -459,6 +459,153 @@ describe('GitRefManager', () => {
     ).toEqual(oid)
   })
 
+  it('updateRemoteRefs with prune keeps what any refspec maps to a ref in serverRefs', async () => {
+    const { fs, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-GitRefManager')
+    const oid = 'dba5b92408549e55c36e16c89e2b4a4e4cbc8c8f'
+    await GitRefManager.writeSymbolicRef({
+      fs,
+      gitdir: gitdirsmfullpath,
+      ref: 'refs/remotes/origin/HEAD',
+      value: 'refs/remotes/origin/develop',
+    })
+    await GitRefManager.writeRef({
+      fs,
+      gitdir: gitdirsmfullpath,
+      ref: 'refs/remotes/origin/pull/1/head',
+      value: oid,
+    })
+    await GitRefManager.writeRef({
+      fs,
+      gitdir: gitdirsmfullpath,
+      ref: 'refs/remotes/origin/pull/2/head',
+      value: oid,
+    })
+    await fs.write(`${gitdirsmfullpath}/hooks/pre-commit`, '')
+    const { pruned } = await GitRefManager.updateRemoteRefs({
+      fs,
+      gitdir: gitdirsmfullpath,
+      remote: 'origin',
+      refs: new Map([['refs/heads/master', oid]]),
+      serverRefs: new Map([
+        ['refs/heads/develop', oid],
+        ['refs/heads/dist', oid],
+        ['refs/heads/gh-pages', oid],
+        ['refs/heads/git-fetch', oid],
+        ['refs/heads/master', oid],
+        ['refs/heads/test-branch', oid],
+        ['refs/pull/1/head', oid],
+      ]),
+      symrefs: new Map([['HEAD', 'refs/heads/master']]),
+      tags: false,
+      refspecs: [
+        '+HEAD:refs/remotes/origin/HEAD',
+        '+refs/heads/*:refs/remotes/origin/*',
+        '+refs/pull/*:refs/remotes/origin/pull/*',
+        '+refs/hooks/*:hooks/*',
+        '^refs/heads/dist',
+      ],
+      prune: true,
+    })
+    expect(pruned).toEqual([
+      'refs/remotes/origin/greenkeeper/semantic-release-11.0.2',
+      'refs/remotes/origin/pull/2/head',
+      'refs/remotes/origin/test-branch-shallow-clone',
+    ])
+  })
+
+  it('updateRemoteRefs prunes packed annotated tags and skips files that are not refs', async () => {
+    for (const option of ['prune', 'pruneTags']) {
+      const { fs, gitdirsmfullpath } =
+        await makeFixtureAsSubmodule('test-GitRefManager')
+      await fs.write(`${gitdirsmfullpath}/refs/tags/.DS_Store`, '')
+      await GitRefManager.updateRemoteRefs({
+        fs,
+        gitdir: gitdirsmfullpath,
+        remote: 'origin',
+        refs: new Map([
+          ['refs/tags/v0.0.10', '0a117b8378f5e5323d15694c7eb8f62c4bea152b'],
+        ]),
+        symrefs: new Map(),
+        tags: false,
+        refspecs: ['+refs/tags/*:refs/tags/*'],
+        [option]: true,
+      })
+      expect(
+        await GitRefManager.listTags({ fs, gitdir: gitdirsmfullpath })
+      ).toEqual(['.DS_Store', 'v0.0.10'])
+    }
+  })
+
+  it('updateRemoteRefs with a refspec for tags skips the peeled tags of the remote', async () => {
+    const { fs, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-GitRefManager')
+    await GitRefManager.updateRemoteRefs({
+      fs,
+      gitdir: gitdirsmfullpath,
+      remote: 'origin',
+      refs: new Map([
+        ['refs/tags/v0.0.10', '0a117b8378f5e5323d15694c7eb8f62c4bea152b'],
+        ['refs/tags/v0.0.10^{}', 'dba5b92408549e55c36e16c89e2b4a4e4cbc8c8f'],
+      ]),
+      symrefs: new Map(),
+      tags: true,
+      refspecs: ['+refs/tags/*:refs/tags/*'],
+      prune: true,
+    })
+    expect(
+      await GitRefManager.listTags({ fs, gitdir: gitdirsmfullpath })
+    ).toEqual(['v0.0.10'])
+  })
+
+  it('updateRemoteRefs with pruneTags does not add a tag without tags', async () => {
+    const { fs, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-GitRefManager')
+    const oid = 'dba5b92408549e55c36e16c89e2b4a4e4cbc8c8f'
+    await GitRefManager.updateRemoteRefs({
+      fs,
+      gitdir: gitdirsmfullpath,
+      remote: 'origin',
+      refs: new Map([
+        ['refs/tags/local-tag', oid],
+        ['refs/tags/master', oid],
+      ]),
+      symrefs: new Map(),
+      tags: false,
+      refspecs: ['+refs/heads/*:refs/remotes/origin/*'],
+      pruneTags: true,
+    })
+    expect(
+      await GitRefManager.listTags({ fs, gitdir: gitdirsmfullpath })
+    ).toEqual(['local-tag'])
+  })
+
+  it('updateRemoteRefs with pruneTags keeps a tag that is only in serverRefs', async () => {
+    const { fs, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-GitRefManager')
+    const ref = 'refs/tags/local-tag'
+    const oid = await GitRefManager.resolve({
+      fs,
+      gitdir: gitdirsmfullpath,
+      ref,
+    })
+    // Such a tag was made while the fetch was running.
+    await GitRefManager.updateRemoteRefs({
+      fs,
+      gitdir: gitdirsmfullpath,
+      remote: 'origin',
+      refs: new Map(),
+      serverRefs: new Map([[ref, oid]]),
+      symrefs: new Map(),
+      tags: false,
+      refspecs: ['+refs/heads/*:refs/remotes/origin/*'],
+      pruneTags: true,
+    })
+    expect(
+      await GitRefManager.listTags({ fs, gitdir: gitdirsmfullpath })
+    ).toEqual(['local-tag'])
+  })
+
   it('expand does not return a git system file', async () => {
     const { fs, gitdirsmfullpath } =
       await makeFixtureAsSubmodule('test-checkout')

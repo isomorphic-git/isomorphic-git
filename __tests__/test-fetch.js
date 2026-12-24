@@ -5,10 +5,11 @@ import {
   fetch,
   init,
   listBranches,
+  listTags,
   resolveRef,
 } from 'isomorphic-git'
 import http from 'isomorphic-git/http'
-import { sleep } from 'isomorphic-git/internal-apis'
+import { collect, sleep } from 'isomorphic-git/internal-apis'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
 
@@ -450,6 +451,40 @@ describe('fetch', () => {
     )
   })
 
+  it('fetch --prune keeps the refs that the remote has', async () => {
+    for (const singleBranch of [true, false]) {
+      const { fs, dir, gitdir } = await makeFixture('test-fetch-client')
+      await setConfig({
+        fs,
+        gitdir,
+        path: 'remote.origin.url',
+        value: `http://${localhost}:8888/test-fetch-server.git`,
+      })
+      await setConfig({
+        fs,
+        gitdir,
+        path: 'remote.origin.fetch',
+        value: '+refs/tags/*:refs/tags/*',
+        append: true,
+      })
+      const { pruned } = await fetch({
+        fs,
+        http,
+        dir,
+        gitdir,
+        depth: 1,
+        singleBranch,
+        prune: true,
+      })
+      expect(pruned).toEqual([
+        'refs/remotes/origin/test-prune',
+        'refs/tags/v1.0.0-beta1',
+      ])
+      expect(await fs.exists(`${gitdir}/refs/remotes/origin/test`)).toBe(true)
+      expect(await fs.exists(`${gitdir}/refs/tags/v1.0.0`)).toBe(true)
+    }
+  })
+
   it('fetch --prune-tags from git-http-mock-server', async () => {
     const { fs, dir, gitdir } = await makeFixture('test-fetch-client')
     await setConfig({
@@ -478,6 +513,76 @@ describe('fetch', () => {
     // assert that tags was force-updated
     const newValue = await fs.read(`${gitdir}/refs/tags/v1.0.0`, 'utf8')
     expect(oldValue).not.toEqual(newValue)
+  })
+
+  it('fetch --prune-tags without tags updates the tags that the remote has', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-fetch-client')
+    await setConfig({
+      fs,
+      gitdir,
+      path: 'remote.origin.url',
+      value: `http://${localhost}:8888/test-fetch-server.git`,
+    })
+    await fetch({
+      fs,
+      http,
+      dir,
+      gitdir,
+      depth: 1,
+      pruneTags: true,
+    })
+    expect(await listTags({ fs, gitdir })).toEqual(['v1.0.0'])
+    expect(await resolveRef({ fs, gitdir, ref: 'refs/tags/v1.0.0' })).toEqual(
+      '97c024f73eaab2781bf3691597bc7c833cb0e22f'
+    )
+  })
+
+  it('fetch --prune-tags takes only a tag that was asked for as the default branch', async () => {
+    // The server has a detached HEAD, on the commit of the tag v1.0.0.
+    const tagged = '97c024f73eaab2781bf3691597bc7c833cb0e22f'
+    const other = '5a8905a02e181fe1821068b8c0f48cb6633d5b81'
+    for (const { master, tags, ref, defaultBranch } of [
+      { master: tagged, ref: 'test', defaultBranch: 'refs/heads/master' },
+      { master: other, defaultBranch: undefined },
+      { master: other, tags: true, defaultBranch: 'refs/tags/v1.0.0' },
+      { master: other, ref: 'v1.0.0', defaultBranch: 'refs/tags/v1.0.0' },
+    ]) {
+      const { fs, dir, gitdir } = await makeFixture('test-fetch-client')
+      await setConfig({
+        fs,
+        gitdir,
+        path: 'remote.origin.url',
+        value: `http://${localhost}:8888/test-fetch-server.git`,
+      })
+      const detachedHttp = {
+        request: async request => {
+          const response = await http.request(request)
+          if (request.method !== 'GET') return response
+          const refs = Buffer.from(await collect(response.body))
+            .toString()
+            .replace('symref=', 'unused=')
+            .replace(
+              `${tagged} refs/heads/master`,
+              `${master} refs/heads/master`
+            )
+          const body = async function* () {
+            yield Buffer.from(refs)
+          }
+          return { ...response, body: body() }
+        },
+      }
+      const result = await fetch({
+        fs,
+        http: detachedHttp,
+        dir,
+        gitdir,
+        depth: 1,
+        ref,
+        tags,
+        pruneTags: true,
+      })
+      expect(result.defaultBranch).toBe(defaultBranch)
+    }
   })
 
   it('fetch leaves credentials in the remote URL out of fetchHeadDescription', async () => {
