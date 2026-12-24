@@ -55,7 +55,11 @@ export async function add({
       { fs, gitdir: updatedGitdir, cache },
       async index => {
         const config = await GitConfigManager.get({ fs, gitdir: updatedGitdir })
-        const autocrlf = await config.get('core.autocrlf')
+        let autocrlf = await config.get('core.autocrlf')
+        if (autocrlf === undefined) {
+          const external = await GitConfigManager.getExternal({ fs })
+          autocrlf = external ? await external.get('core.autocrlf') : undefined
+        }
         return addToIndex({
           dir,
           gitdir: updatedGitdir,

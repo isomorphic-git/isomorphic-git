@@ -497,4 +497,32 @@ describe('add', () => {
     ).toEqual(untracked)
     expect(await listFiles({ fs, dir })).toEqual(['b.txt'])
   })
+
+  it('normalizes CRLF to LF when core.autocrlf is only in the global config', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const globalConfig = `${gitdir}/gitconfig`
+    await fs.write(globalConfig, '[core]\n\tautocrlf = true\n')
+
+    const previousGlobal = process.env.GIT_CONFIG_GLOBAL
+    const previousSystem = process.env.GIT_CONFIG_SYSTEM
+    const previousNoSystem = process.env.GIT_CONFIG_NOSYSTEM
+    process.env.GIT_CONFIG_GLOBAL = globalConfig
+    delete process.env.GIT_CONFIG_SYSTEM
+    process.env.GIT_CONFIG_NOSYSTEM = '1'
+
+    try {
+      const filepath = 'crlf-global.txt'
+      await fs.write(`${dir}/${filepath}`, Buffer.from('610d0a620d0a', 'hex'))
+      await add({ fs, dir, gitdir, filepath })
+      expect(await stagedHex({ fs, dir, gitdir, filepath })).toEqual('610a620a')
+    } finally {
+      if (previousGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL
+      else process.env.GIT_CONFIG_GLOBAL = previousGlobal
+      if (previousSystem === undefined) delete process.env.GIT_CONFIG_SYSTEM
+      else process.env.GIT_CONFIG_SYSTEM = previousSystem
+      if (previousNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM
+      else process.env.GIT_CONFIG_NOSYSTEM = previousNoSystem
+    }
+  })
 })
