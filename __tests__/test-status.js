@@ -393,4 +393,57 @@ describe('status', () => {
       code: 'EACCES',
     })
   })
+
+  it('reports an untouched CRLF file as unmodified when core.autocrlf is only in the global config', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const globalConfig = `${gitdir}/gitconfig`
+    await fs.write(globalConfig, '[core]\n\tautocrlf = true\n')
+
+    const previousGlobal = process.env.GIT_CONFIG_GLOBAL
+    const previousSystem = process.env.GIT_CONFIG_SYSTEM
+    const previousNoSystem = process.env.GIT_CONFIG_NOSYSTEM
+    process.env.GIT_CONFIG_GLOBAL = globalConfig
+    delete process.env.GIT_CONFIG_SYSTEM
+    process.env.GIT_CONFIG_NOSYSTEM = '1'
+
+    try {
+      const author = {
+        name: 'Test',
+        email: 'test@example.com',
+        timestamp: 1700000000,
+        timezoneOffset: 0,
+      }
+      await fs.write(path.join(dir, 'notes.md'), '# Notes\n\nFirst line.\n')
+      await add({ fs, dir, gitdir, filepath: 'notes.md' })
+      await commit({
+        fs,
+        dir,
+        gitdir,
+        message: 'start',
+        author,
+        committer: author,
+      })
+      // What a Windows checkout leaves on disk.
+      await fs.write(
+        path.join(dir, 'notes.md'),
+        '# Notes\r\n\r\nFirst line.\r\n'
+      )
+      expect(
+        await status({ fs, dir, gitdir, filepath: 'notes.md', refresh: false })
+      ).toEqual('unmodified')
+      // When global config disables autocrlf, the CRLF change is reported.
+      await fs.write(globalConfig, '[core]\n\tautocrlf = false\n')
+      expect(
+        await status({ fs, dir, gitdir, filepath: 'notes.md', refresh: false })
+      ).toEqual('*modified')
+    } finally {
+      if (previousGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL
+      else process.env.GIT_CONFIG_GLOBAL = previousGlobal
+      if (previousSystem === undefined) delete process.env.GIT_CONFIG_SYSTEM
+      else process.env.GIT_CONFIG_SYSTEM = previousSystem
+      if (previousNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM
+      else process.env.GIT_CONFIG_NOSYSTEM = previousNoSystem
+    }
+  })
 })
