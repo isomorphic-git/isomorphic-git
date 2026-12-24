@@ -1,6 +1,7 @@
 /* eslint-env node, browser, jasmine */
 import * as path from 'path'
 
+import { configureSingle, fs as zenfs, InMemory } from '@zenfs/core'
 import {
   Errors,
   STAGE,
@@ -22,6 +23,274 @@ import {
 import { makeFixture } from './__helpers__/FixtureFS.js'
 
 describe('status', () => {
+  it.each([
+    ['live', 'target.txt', 'target.txt', 'unmodified'],
+    ['dangling', 'missing.txt', 'missing.txt', 'unmodified'],
+    ['retargeted', 'target.txt', 'other.txt', '*modified'],
+    ['new', null, 'target.txt', '*modified'],
+  ])(
+    'hashes %s symlink text when cached stats differ',
+    async (_, original, current, expected) => {
+      await configureSingle({ backend: InMemory })
+      const { promises: fsp } = zenfs
+      const dir = '/status-symlinks'
+      await fsp.mkdir(dir)
+      await init({ fs: zenfs, dir })
+
+      const opts = { fs: zenfs, dir }
+      const filepath = 'link'
+      const link = dir + '/' + filepath
+      await fsp.writeFile(dir + '/target.txt', 'target contents')
+      await fsp.writeFile(dir + '/other.txt', 'target.txt')
+      if (original === null) {
+        await fsp.writeFile(link, current)
+      } else {
+        await fsp.symlink(original, link)
+      }
+      await add({ ...opts, filepath })
+      await commit({
+        ...opts,
+        message: 'Track symlink',
+        author: { name: 'Test', email: 'test@example.com' },
+      })
+
+      // Recreate the link so its stat information no longer matches the index.
+      await fsp.unlink(link)
+      await fsp.symlink(current, link)
+      const indexPath = dir + '/.git/index'
+      const before = await fsp.readFile(indexPath)
+      expect(await status({ ...opts, filepath })).toBe(expected)
+      if (expected === '*modified') {
+        expect(await fsp.readFile(indexPath)).toEqual(before)
+      }
+    }
+  )
+
+  it.each([
+    ['true', true, '*modified'],
+    ['unset', undefined, '*modified'],
+    ['false', false, 'unmodified'],
+  ])(
+    'compares a plain file with a tracked symlink when core.symlinks is %s',
+    async (_, symlinks, expected) => {
+      await configureSingle({ backend: InMemory })
+      const { promises: fsp } = zenfs
+      const dir = '/status-symlinks'
+      await fsp.mkdir(dir)
+      await init({ fs: zenfs, dir })
+
+      const opts = { fs: zenfs, dir }
+      const filepath = 'link'
+      const link = dir + '/' + filepath
+      await fsp.writeFile(dir + '/target.txt', 'target contents')
+      await fsp.symlink('target.txt', link)
+      await add({ ...opts, filepath })
+      await commit({
+        ...opts,
+        message: 'Track symlink',
+        author: { name: 'Test', email: 'test@example.com' },
+      })
+      await setConfig({ ...opts, path: 'core.symlinks', value: symlinks })
+
+      // A plain file holding the link text hashes to the same blob as the link.
+      await fsp.unlink(link)
+      await fsp.writeFile(link, 'target.txt')
+      expect(await status({ ...opts, filepath })).toBe(expected)
+    }
+  )
+
+  it.each([
+    ['true', true],
+    ['unset', undefined],
+    ['false', false],
+  ])(
+    'reports a staged symlink-to-file change when core.symlinks is %s',
+    async (_, symlinks) => {
+      await configureSingle({ backend: InMemory })
+      const { promises: fsp } = zenfs
+      const dir = '/status-staged-symlink'
+      await fsp.mkdir(dir)
+      await init({ fs: zenfs, dir })
+
+      const opts = { fs: zenfs, dir }
+      const filepath = 'link'
+      const link = dir + '/' + filepath
+      await fsp.symlink('target.txt', link)
+      await add({ ...opts, filepath })
+      await commit({
+        ...opts,
+        message: 'Track symlink',
+        author: { name: 'Test', email: 'test@example.com' },
+      })
+
+      await setConfig({ ...opts, path: 'core.symlinks', value: true })
+      await fsp.unlink(link)
+      await fsp.writeFile(link, 'target.txt')
+      await add({ ...opts, filepath })
+      await setConfig({ ...opts, path: 'core.symlinks', value: symlinks })
+      expect(await status({ ...opts, filepath })).toBe('modified')
+
+      await fsp.writeFile(link, 'different contents')
+      expect(await status({ ...opts, filepath })).toBe('*modified')
+    }
+  )
+
+  it('reports a symlink that disappears before it is read as deleted', async () => {
+    await configureSingle({ backend: InMemory })
+    const { promises: fsp } = zenfs
+    const dir = '/status-symlinks'
+    await fsp.mkdir(dir)
+    await init({ fs: zenfs, dir })
+
+    const opts = { fs: zenfs, dir }
+    const filepath = 'link'
+    const link = dir + '/' + filepath
+    await fsp.symlink('target.txt', link)
+    await add({ ...opts, filepath })
+    await commit({
+      ...opts,
+      message: 'Track symlink',
+      author: { name: 'Test', email: 'test@example.com' },
+    })
+
+    // Recreate the link so its stat information no longer matches the index.
+    await fsp.unlink(link)
+    await fsp.symlink('target.txt', link)
+    // lstat still sees the link, but it is gone by the time its text is read.
+    const racing = {
+      promises: new Proxy(fsp, {
+        get(target, name) {
+          if (name === 'readlink') {
+            return async () => {
+              throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+            }
+          }
+          const value = target[name]
+          return typeof value === 'function' ? value.bind(target) : value
+        },
+      }),
+    }
+    expect(await status({ fs: racing, dir, filepath })).toBe('*deleted')
+    // statusMatrix reads the link through the walker and agrees.
+    expect(
+      await statusMatrix({ fs: racing, dir, filepaths: [filepath] })
+    ).toEqual([[filepath, 1, 0, 1]])
+  })
+
+  it('hashes symlink text with forward slashes, as add stores it', async () => {
+    await configureSingle({ backend: InMemory })
+    const { promises: fsp } = zenfs
+    const dir = '/status-symlinks'
+    await fsp.mkdir(dir)
+    await init({ fs: zenfs, dir })
+
+    const opts = { fs: zenfs, dir }
+    const filepath = 'link'
+    const link = dir + '/' + filepath
+    const target = 'sub/target.txt'
+    await fsp.symlink(target, link)
+    await add({ ...opts, filepath })
+    await commit({
+      ...opts,
+      message: 'Track symlink',
+      author: { name: 'Test', email: 'test@example.com' },
+    })
+
+    // Recreate the link so its stat information no longer matches the index.
+    await fsp.unlink(link)
+    await fsp.symlink(target, link)
+    // On Windows readlink returns nested targets with backslashes.
+    const windows = {
+      promises: new Proxy(fsp, {
+        get(target, name) {
+          if (name === 'readlink') {
+            return async () => Buffer.from('sub\\target.txt')
+          }
+          const value = target[name]
+          return typeof value === 'function' ? value.bind(target) : value
+        },
+      }),
+    }
+    expect(await status({ fs: windows, dir, filepath })).toBe('unmodified')
+
+    await fsp.unlink(link)
+    await fsp.symlink(target, link)
+    expect(
+      await statusMatrix({ fs: windows, dir, filepaths: [filepath] })
+    ).toEqual([[filepath, 1, 1, 1]])
+  })
+
+  it.each([
+    ['true', true, '*modified', [1, 2, 1]],
+    ['unset', undefined, '*modified', [1, 2, 1]],
+    ['false', false, 'unmodified', [1, 1, 1]],
+  ])(
+    'agrees with statusMatrix on a plain file in place of a symlink when core.symlinks is %s',
+    async (_, symlinks, expected, row) => {
+      await configureSingle({ backend: InMemory })
+      const { promises: fsp } = zenfs
+      const dir = '/status-symlinks'
+      await fsp.mkdir(dir)
+      await init({ fs: zenfs, dir })
+
+      const opts = { fs: zenfs, dir }
+      const filepath = 'link'
+      const link = dir + '/' + filepath
+      await fsp.symlink('target.txt', link)
+      await add({ ...opts, filepath })
+      await commit({
+        ...opts,
+        message: 'Track symlink',
+        author: { name: 'Test', email: 'test@example.com' },
+      })
+      await setConfig({ ...opts, path: 'core.symlinks', value: symlinks })
+
+      // A plain file holding the link text hashes to the same blob as the link.
+      await fsp.unlink(link)
+      await fsp.writeFile(link, 'target.txt')
+      expect(await statusMatrix({ ...opts, filepaths: [filepath] })).toEqual([
+        [filepath, ...row],
+      ])
+      expect(await status({ ...opts, filepath })).toBe(expected)
+    }
+  )
+
+  it.each([
+    ['true', true],
+    ['unset', undefined],
+    ['false', false],
+  ])(
+    'agrees with statusMatrix on a staged symlink-to-file change when core.symlinks is %s',
+    async (_, symlinks) => {
+      await configureSingle({ backend: InMemory })
+      const { promises: fsp } = zenfs
+      const dir = '/status-staged-symlink'
+      await fsp.mkdir(dir)
+      await init({ fs: zenfs, dir })
+
+      const opts = { fs: zenfs, dir }
+      const filepath = 'link'
+      const link = dir + '/' + filepath
+      await fsp.symlink('target.txt', link)
+      await add({ ...opts, filepath })
+      await commit({
+        ...opts,
+        message: 'Track symlink',
+        author: { name: 'Test', email: 'test@example.com' },
+      })
+
+      await setConfig({ ...opts, path: 'core.symlinks', value: true })
+      await fsp.unlink(link)
+      await fsp.writeFile(link, 'target.txt')
+      await add({ ...opts, filepath })
+      await setConfig({ ...opts, path: 'core.symlinks', value: symlinks })
+      expect(await statusMatrix({ ...opts, filepaths: [filepath] })).toEqual([
+        [filepath, 1, 2, 2],
+      ])
+      expect(await status({ ...opts, filepath })).toBe('modified')
+    }
+  )
+
   it('status', async () => {
     // Setup
     const { fs, dir, gitdir } = await makeFixture('test-status')
