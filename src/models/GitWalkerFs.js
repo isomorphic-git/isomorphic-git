@@ -132,6 +132,11 @@ export class GitWalkerFs {
             hasCrlfInIndex: () => this._hasCrlfInIndex(entry),
           })
         }
+        // The entry disappeared after lstat, so there is nothing to hash.
+        if (content === null) {
+          entry._content = undefined
+          return entry._content
+        }
         // workaround for a BrowserFS edge case
         entry._actualSize = content.length
         if (entry._stat && entry._stat.size === -1) {

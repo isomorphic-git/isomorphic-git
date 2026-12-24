@@ -171,6 +171,10 @@ describe('status', () => {
       }),
     }
     expect(await status({ fs: racing, dir, filepath })).toBe('*deleted')
+    // statusMatrix reads the link through the walker and agrees.
+    expect(
+      await statusMatrix({ fs: racing, dir, filepaths: [filepath] })
+    ).toEqual([[filepath, 1, 0, 1]])
   })
 
   it('hashes symlink text with forward slashes, as add stores it', async () => {
