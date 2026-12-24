@@ -17,6 +17,7 @@ import {
   updateIndex,
   annotatedTag,
   resolveRef,
+  readBlob,
   readCommit,
   writeTag,
   writeRef,
@@ -1795,5 +1796,415 @@ describe('checkout', () => {
       force: true,
     })
     expect(await fs.read(`${dir}/d/file`, 'utf8')).toBe('hello')
+  })
+
+  describe('a file and a directory swapped only in the working tree', () => {
+    const author = {
+      name: 'Test',
+      email: 'test@example.com',
+      timestamp: 1700000000,
+      timezoneOffset: 0,
+    }
+
+    // `main` and `target` hold the same names, all with another content. Only
+    // `target` has `new-file`, `new-dir` and `d/new`, and only `main` has
+    // `old-file`.
+    async function makeBranches() {
+      const { fs, dir, gitdir } = await makeFixture('test-init')
+      const repo = { fs, dir, gitdir }
+      await init({ ...repo, defaultBranch: 'main' })
+      const save = async (files, message) => {
+        for (const [filepath, content] of Object.entries(files)) {
+          await fs.write(`${dir}/${filepath}`, content)
+          await add({ ...repo, filepath })
+        }
+        await commit({ ...repo, message, author, committer: author })
+      }
+      await save({ file: 'main', 'd/sub/a': 'main', 'd/b': 'same' }, 'base')
+      await branch({ ...repo, ref: 'target', checkout: true })
+      await save(
+        {
+          file: 'target',
+          'd/sub/a': 'target',
+          'd/new/a': 'target',
+          'new-file': 'target',
+          'new-dir/a': 'target',
+        },
+        'target'
+      )
+      await checkout({ ...repo, ref: 'main' })
+      await save({ 'old-file': 'main' }, 'main')
+      return repo
+    }
+
+    async function replaceWithDirectory({ fs, dir }, filepath) {
+      await fs.rm(`${dir}/${filepath}`)
+      await fs.write(`${dir}/${filepath}/nested/mine`, 'mine')
+    }
+
+    async function replaceWithFile({ fs, dir }, filepath) {
+      await fs.rmdir(`${dir}/${filepath}`, { recursive: true })
+      await fs.write(`${dir}/${filepath}`, 'mine')
+    }
+
+    const targetFiles = {
+      file: 'target',
+      'd/sub/a': 'target',
+      'd/b': 'same',
+      'd/new/a': 'target',
+      'new-file': 'target',
+      'new-dir/a': 'target',
+    }
+
+    async function expectTarget({ fs, dir, gitdir }) {
+      for (const [filepath, content] of Object.entries(targetFiles)) {
+        expect(await fs.read(`${dir}/${filepath}`, 'utf8')).toBe(content)
+      }
+      expect(await listFiles({ fs, dir, gitdir })).toEqual(
+        Object.keys(targetFiles).sort()
+      )
+      expect(await currentBranch({ fs, dir, gitdir })).toBe('target')
+    }
+
+    for (const nonBlocking of [false, true]) {
+      const mode = nonBlocking ? ' (nonBlocking)' : ''
+
+      it(`forced, replaces a directory that took the place of a file${mode}`, async () => {
+        const repo = await makeBranches()
+        await replaceWithDirectory(repo, 'file')
+        await checkout({ ...repo, ref: 'target', force: true, nonBlocking })
+        await expectTarget(repo)
+        const matrix = await statusMatrix(repo)
+        expect(matrix.every(([, ...row]) => row.join() === '1,1,1')).toBe(true)
+      })
+
+      it(`forced, replaces a file that took the place of a directory${mode}`, async () => {
+        const repo = await makeBranches()
+        await replaceWithFile(repo, 'd')
+        await checkout({ ...repo, ref: 'target', force: true, nonBlocking })
+        await expectTarget(repo)
+        const matrix = await statusMatrix(repo)
+        expect(matrix.every(([, ...row]) => row.join() === '1,1,1')).toBe(true)
+      })
+    }
+
+    it('forced, replaces a file that took the place of a nested directory', async () => {
+      const repo = await makeBranches()
+      await replaceWithFile(repo, 'd/sub')
+      await checkout({ ...repo, ref: 'target', force: true })
+      await expectTarget(repo)
+    })
+
+    it('forced, replaces what is untracked where the target has the other kind', async () => {
+      const repo = await makeBranches()
+      const { fs, dir } = repo
+      await fs.write(`${dir}/new-file/mine`, 'mine')
+      await fs.rmdir(`${dir}/new-dir`, { recursive: true })
+      await fs.write(`${dir}/new-dir`, 'mine')
+      await checkout({ ...repo, ref: 'target', force: true })
+      await expectTarget(repo)
+    })
+
+    it('forced, replaces a file that took the place of a directory the target has as a file', async () => {
+      const repo = await makeBranches()
+      const { fs, dir } = repo
+      await checkout({ ...repo, ref: 'target' })
+      await remove({ ...repo, filepath: 'new-dir/a' })
+      await fs.rmdir(`${dir}/new-dir`, { recursive: true })
+      await fs.write(`${dir}/new-dir`, 'now a file')
+      await add({ ...repo, filepath: 'new-dir' })
+      await branch({ ...repo, ref: 'swapped', checkout: true })
+      await commit({ ...repo, message: 'swap', author, committer: author })
+      await checkout({ ...repo, ref: 'target' })
+      await replaceWithFile(repo, 'new-dir')
+      await checkout({ ...repo, ref: 'swapped', force: true })
+      expect(await fs.read(`${dir}/new-dir`, 'utf8')).toBe('now a file')
+      const files = await listFiles(repo)
+      expect(files.filter(path => path.startsWith('new-dir'))).toEqual([
+        'new-dir',
+      ])
+    })
+
+    it('forced, keeps a directory in place of a file the target does not have', async () => {
+      const repo = await makeBranches()
+      const { fs, dir } = repo
+      await replaceWithDirectory(repo, 'old-file')
+      await checkout({ ...repo, ref: 'target', force: true })
+      await expectTarget(repo)
+      expect(await fs.read(`${dir}/old-file/nested/mine`, 'utf8')).toBe('mine')
+    })
+
+    it('forced, unstages what was staged in a directory in place of a file', async () => {
+      const repo = await makeBranches()
+      const { fs, dir } = repo
+      for (const filepath of ['file', 'old-file']) {
+        await replaceWithDirectory(repo, filepath)
+        await add({ ...repo, filepath })
+        expect(await listFiles(repo)).toContain(`${filepath}/nested/mine`)
+      }
+      await checkout({ ...repo, ref: 'target', force: true })
+      await expectTarget(repo)
+      expect(await fs.read(`${dir}/old-file/nested/mine`, 'utf8')).toBe('mine')
+    })
+
+    // The branch `with-module` is `main` with a submodule.
+    async function makeModule() {
+      const repo = await makeBranches()
+      await updateIndex({
+        ...repo,
+        filepath: 'module',
+        oid: await resolveRef({ ...repo, ref: 'main' }),
+        mode: 0o160000,
+        add: true,
+      })
+      await branch({ ...repo, ref: 'with-module', checkout: true })
+      await commit({ ...repo, message: 'module', author, committer: author })
+      return repo
+    }
+
+    it('forced, puts a submodule where a file took its place', async () => {
+      const repo = await makeModule()
+      const { fs, dir } = repo
+      await fs.write(`${dir}/module`, 'mine')
+      await checkout({ ...repo, ref: 'with-module', force: true })
+      expect((await fs.lstat(`${dir}/module`)).isDirectory()).toBe(true)
+      await checkout({ ...repo, ref: 'main', force: true })
+      await replaceWithFile(repo, 'module')
+      await checkout({ ...repo, ref: 'with-module', force: true })
+      expect((await fs.lstat(`${dir}/module`)).isDirectory()).toBe(true)
+      expect(await listFiles(repo)).toContain('module')
+    })
+
+    it('forced with filepaths, keeps a file in place of a submodule for a path inside it', async () => {
+      const repo = await makeModule()
+      const { fs, dir } = repo
+      const inside = {
+        ...repo,
+        ref: 'with-module',
+        force: true,
+        filepaths: ['module/readme'],
+      }
+      await fs.write(`${dir}/module`, 'mine')
+      await checkout(inside)
+      expect(await fs.read(`${dir}/module`, 'utf8')).toBe('mine')
+      await updateIndex({
+        ...repo,
+        filepath: 'module',
+        remove: true,
+        force: true,
+      })
+      await expect(checkout(inside)).rejects.toBeInstanceOf(
+        Errors.CheckoutConflictError
+      )
+      expect(await fs.read(`${dir}/module`, 'utf8')).toBe('mine')
+    })
+
+    it('unforced, refuses over a file in place of a directory it writes in, and changes nothing', async () => {
+      const repo = await makeBranches()
+      const { fs, dir } = repo
+      await replaceWithFile(repo, 'd')
+      const files = await listFiles(repo)
+      const error = await checkout({ ...repo, ref: 'target' }).catch(e => e)
+      expect(error).toBeInstanceOf(Errors.CheckoutConflictError)
+      expect(error.data.filepaths).toEqual(['d'])
+      expect(await fs.read(`${dir}/d`, 'utf8')).toBe('mine')
+      expect(await fs.read(`${dir}/file`, 'utf8')).toBe('main')
+      expect(await fs.exists(`${dir}/new-file`)).toBe(false)
+      expect(await listFiles(repo)).toEqual(files)
+      expect(await currentBranch(repo)).toBe('main')
+    })
+
+    it('unforced, leaves a file in place of a directory it does not write in', async () => {
+      const repo = await makeBranches()
+      const { fs, dir } = repo
+      await branch({ ...repo, ref: 'other', checkout: true })
+      await fs.write(`${dir}/file`, 'other')
+      await add({ ...repo, filepath: 'file' })
+      await commit({ ...repo, message: 'other', author, committer: author })
+      await replaceWithFile(repo, 'd')
+      await checkout({ ...repo, ref: 'main' })
+      expect(await fs.read(`${dir}/file`, 'utf8')).toBe('main')
+      expect(await fs.read(`${dir}/d`, 'utf8')).toBe('mine')
+    })
+
+    it('forced with filepaths, replaces the file above a path only when that path is written', async () => {
+      const repo = await makeBranches()
+      const { fs, dir } = repo
+      await replaceWithFile(repo, 'd')
+      const only = { ...repo, ref: 'target', force: true, noUpdateHead: true }
+      await checkout({ ...only, filepaths: ['d/missing', 'd/new/missing'] })
+      expect(await fs.read(`${dir}/d`, 'utf8')).toBe('mine')
+      await checkout({ ...only, filepaths: ['d/sub/a'] })
+      expect(await fs.read(`${dir}/d/sub/a`, 'utf8')).toBe('target')
+      expect(await fs.exists(`${dir}/d/b`)).toBe(false)
+      expect(await listFiles(repo)).toContain('d/b')
+    })
+
+    it('forced with filepaths, keeps the file above a path inside what the target has as a file', async () => {
+      const repo = await makeBranches()
+      const { fs, dir } = repo
+      await replaceWithFile(repo, 'd')
+      const files = await listFiles(repo)
+      const error = await checkout({
+        ...repo,
+        ref: 'target',
+        force: true,
+        filepaths: ['d/b/missing'],
+      }).catch(e => e)
+      expect(error).toBeInstanceOf(Errors.CheckoutConflictError)
+      expect(error.data.filepaths).toEqual(['d'])
+      expect(await fs.read(`${dir}/d`, 'utf8')).toBe('mine')
+      expect(await listFiles(repo)).toEqual(files)
+    })
+
+    it('forced with filepaths, replaces a directory when a directory inside it is selected too', async () => {
+      const repo = await makeBranches()
+      const { fs, dir } = repo
+      await replaceWithDirectory(repo, 'new-file')
+      await checkout({
+        ...repo,
+        ref: 'target',
+        force: true,
+        noUpdateHead: true,
+        filepaths: ['old-file', 'new-file', 'new-file/nested'],
+      })
+      expect(await fs.read(`${dir}/new-file`, 'utf8')).toBe('target')
+      expect(await fs.exists(`${dir}/old-file`)).toBe(false)
+    })
+
+    for (const filepath of ['file', 'old-file', 'new-file']) {
+      it(`forced with filepaths, keeps a directory in place of ${filepath}, which is not selected`, async () => {
+        const repo = await makeBranches()
+        const { fs, dir } = repo
+        await replaceWithDirectory(repo, filepath)
+        const files = await listFiles(repo)
+        await expect(
+          checkout({
+            ...repo,
+            ref: 'target',
+            force: true,
+            filepaths: [`${filepath}/nested/mine`],
+          })
+        ).rejects.toBeInstanceOf(Errors.CheckoutConflictError)
+        expect(await fs.read(`${dir}/${filepath}/nested/mine`, 'utf8')).toBe(
+          'mine'
+        )
+        expect(await listFiles(repo)).toEqual(files)
+      })
+    }
+
+    describe('where directories have no stats, over an entry staged without stats', () => {
+      // As a browser's file system reports them, and as `resetIndex` stages one.
+      async function makeSwapped(filepath, repo) {
+        repo = repo || (await makeBranches())
+        const { fs, dir, gitdir } = repo
+        await setConfig({
+          fs,
+          dir,
+          gitdir,
+          path: 'core.filemode',
+          value: false,
+        })
+        const oid = await resolveRef({ ...repo, ref: 'main' })
+        const { oid: blob } = await readBlob({ ...repo, oid, filepath })
+        await updateIndex({ ...repo, filepath, oid: blob })
+        await replaceWithDirectory(repo, filepath)
+        const lstat = fs.lstat.bind(fs)
+        fs.lstat = async path => {
+          const stats = await lstat(path)
+          if (!stats || !stats.isDirectory()) return stats
+          const none = { ctimeMs: 0, mtimeMs: 0, dev: 0, ino: 0 }
+          return {
+            ...none,
+            mode: 0o40000,
+            uid: 0,
+            gid: 0,
+            size: 0,
+            isDirectory: () => true,
+            isFile: () => false,
+            isSymbolicLink: () => false,
+          }
+        }
+        return repo
+      }
+
+      it('forced, replaces the directory', async () => {
+        const repo = await makeSwapped('file')
+        await checkout({ ...repo, ref: 'target', force: true })
+        await expectTarget(repo)
+      })
+
+      it('forced, keeps it where the target has nothing', async () => {
+        const repo = await makeSwapped('old-file')
+        const { fs, dir } = repo
+        await checkout({ ...repo, ref: 'target', force: true })
+        await expectTarget(repo)
+        expect(await fs.read(`${dir}/old-file/nested/mine`, 'utf8')).toBe(
+          'mine'
+        )
+      })
+
+      for (const filepath of ['file', 'old-file']) {
+        it(`unforced, refuses over it in place of ${filepath}`, async () => {
+          const repo = await makeSwapped(filepath)
+          const { fs, dir } = repo
+          const error = await checkout({ ...repo, ref: 'target' }).catch(e => e)
+          expect(error).toBeInstanceOf(Errors.CheckoutConflictError)
+          expect(error.data.filepaths).toEqual([filepath])
+          expect(await fs.exists(`${dir}/new-file`)).toBe(false)
+        })
+      }
+
+      it('unforced, refuses over it where the target has a directory', async () => {
+        const repo = await makeBranches()
+        const { fs, dir } = repo
+        await branch({ ...repo, ref: 'directory', checkout: true })
+        await remove({ ...repo, filepath: 'file' })
+        await fs.rm(`${dir}/file`)
+        await fs.write(`${dir}/file/a`, 'target')
+        await add({ ...repo, filepath: 'file/a' })
+        await commit({ ...repo, message: 'swap', author, committer: author })
+        await checkout({ ...repo, ref: 'main' })
+        await makeSwapped('file', repo)
+        const error = await checkout({ ...repo, ref: 'directory' }).catch(
+          e => e
+        )
+        expect(error).toBeInstanceOf(Errors.CheckoutConflictError)
+        expect(error.data.filepaths).toEqual(['file'])
+        expect(await fs.exists(`${dir}/file/a`)).toBe(false)
+      })
+    })
+
+    it('forced without a ref, restores both from the index', async () => {
+      const repo = await makeBranches()
+      const { fs, dir } = repo
+      await replaceWithDirectory(repo, 'file')
+      await replaceWithFile(repo, 'd')
+      await checkout({ ...repo, force: true })
+      expect(await fs.read(`${dir}/file`, 'utf8')).toBe('main')
+      expect(await fs.read(`${dir}/d/sub/a`, 'utf8')).toBe('main')
+      expect(await currentBranch(repo)).toBe('main')
+    })
+
+    it('forced, a dry run changes nothing', async () => {
+      const repo = await makeBranches()
+      const { fs, dir } = repo
+      await replaceWithDirectory(repo, 'file')
+      await replaceWithFile(repo, 'd')
+      await checkout({ ...repo, ref: 'target', force: true, dryRun: true })
+      expect(await fs.read(`${dir}/file/nested/mine`, 'utf8')).toBe('mine')
+      expect(await fs.read(`${dir}/d`, 'utf8')).toBe('mine')
+    })
+
+    it('unforced, refuses over a directory in place of a file it changes', async () => {
+      const repo = await makeBranches()
+      const { fs, dir } = repo
+      await replaceWithDirectory(repo, 'file')
+      const error = await checkout({ ...repo, ref: 'target' }).catch(e => e)
+      expect(error).toBeInstanceOf(Errors.CheckoutConflictError)
+      expect(error.data.filepaths).toEqual(['file'])
+      expect(await fs.read(`${dir}/file/nested/mine`, 'utf8')).toBe('mine')
+      expect(await fs.exists(`${dir}/new-file`)).toBe(false)
+    })
   })
 })
