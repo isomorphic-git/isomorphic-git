@@ -33,7 +33,7 @@ import { writeUploadPackRequest } from '../wire/writeUploadPackRequest.js'
  * @param {Object<string, string>} [args.headers] - Sent only to `url`, or to `remote` without one
  * @param {() => string[] | Promise<string[]>} args.listOids
  *
- * @returns {Promise<void>}
+ * @returns {Promise<boolean>} Whether some were missing
  */
 export async function _fetchMissingBlobs({
   fs,
@@ -52,11 +52,11 @@ export async function _fetchMissingBlobs({
 }) {
   const config = await GitConfigManager.get({ fs, gitdir })
   const promisorUrl = await findPromisorUrl({ config, remote })
-  if (!promisorUrl && !(await hasPromisorPack({ fs, gitdir }))) return
+  if (!promisorUrl && !(await hasPromisorPack({ fs, gitdir }))) return false
   const oids = await listOids()
-  if (oids.length === 0) return
+  if (oids.length === 0) return false
   const missing = await listMissingObjects({ fs, cache, gitdir, oids })
-  if (missing.length === 0) return
+  if (missing.length === 0) return false
   const url = _url || promisorUrl
   if (!url) throw new MissingParameterError('url')
   if (!http) throw new MissingParameterError('http')
@@ -109,6 +109,7 @@ export async function _fetchMissingBlobs({
   await fs.write(`${path}.pack`, packfile)
   await fs.write(`${path}.promisor`, '')
   await fs.write(`${path}.idx`, await idx.toBuffer())
+  return true
 }
 
 async function findPromisorUrl({ config, remote }) {

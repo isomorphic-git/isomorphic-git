@@ -1937,6 +1937,39 @@ describe('checkout', () => {
       }
     )
 
+    it('does not overwrite a file that changes during the request', async () => {
+      const { fs, dir, gitdir } = await makeFixture('test-empty')
+      await clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        ref: 'test',
+        filter: 'blob:none',
+      })
+      await expect(
+        checkout({
+          fs,
+          http: {
+            request: async request => {
+              if (request.method === 'POST') {
+                await fs.write(`${dir}/b.txt`, 'local')
+              }
+              return http.request(request)
+            },
+          },
+          dir,
+          gitdir,
+          ref: 'master',
+        })
+      ).rejects.toMatchObject({
+        code: Errors.CheckoutConflictError.code,
+        data: { filepaths: ['b.txt'] },
+      })
+      expect(await fs.read(`${dir}/b.txt`, 'utf8')).toBe('local')
+    })
+
     it('changes nothing if the pack is damaged or not complete', async () => {
       const { fs, dir, gitdir } = await makeFixture('test-empty')
       await clone({

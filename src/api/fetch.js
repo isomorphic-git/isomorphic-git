@@ -43,7 +43,7 @@ import { join } from '../utils/join.js'
  * @param {string[]} [args.exclude = []] - A list of branches or tags. Instructs the remote server not to send us any commits reachable from these refs.
  * @param {boolean} [args.prune = false] - Delete local remote-tracking branches that are not present on the remote
  * @param {boolean} [args.pruneTags = false] - Prune local tags that don’t exist on the remote, and force-update those tags that differ
- * @param {string} [args.filter] - Leave out file contents, like a [partial clone](https://git-scm.com/docs/partial-clone) of git: `'blob:none'` for all files, or for example `'blob:limit=1024'` for the files of 1,024 bytes or more. If the `url` is not the one that the config has for the `remote`, git reports these contents as missing. A later `fetch` or `pull` without a `filter` gets the contents of new files, but not the ones that an earlier `filter` left out.
+ * @param {string} [args.filter] - Leave out file contents, like a [partial clone](https://git-scm.com/docs/partial-clone) of git: `'blob:none'` for all files, or for example `'blob:limit=1024'` for the files of 1,024 bytes or more. If the `url` is not the one that the config has for the `remote`, git reports these contents as missing. A later `fetch` without a `filter` gets the contents of new files, but not the ones that an earlier `filter` left out. A `pull` also gets those that are in the commit it fetches.
  * @param {string} [args.corsProxy] - Optional [CORS proxy](https://www.npmjs.com/%40isomorphic-git/cors-proxy). Overrides value in repo config.
  * @param {Object<string, string>} [args.headers] - Additional headers to include in HTTP requests, similar to git's `extraHeader` config
  * @param {object} [args.cache] - a [cache](cache.md) object

@@ -515,15 +515,18 @@ z = 2`
       filemode = off
       bare = on
       logallrefupdates = no
-      symlinks = true`)
+      symlinks = true
+      ignorecase =`)
       const a = await config.get('core.filemode')
       const b = await config.get('core.bare')
       const c = await config.get('core.logallrefupdates')
       const d = await config.get('core.symlinks')
+      const e = await config.get('core.ignorecase')
       expect(a).toEqual(false)
       expect(b).toEqual(true)
       expect(c).toEqual(false)
       expect(d).toEqual(true)
+      expect(e).toEqual(false)
     })
 
     it('numeric suffix', async () => {
