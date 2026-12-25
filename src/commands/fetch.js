@@ -201,10 +201,12 @@ export async function _fetch({
         filepath: `refs`,
       })
   let haves = []
+  let packedMap
   for (let ref of haveRefs) {
     try {
-      ref = await GitRefManager.expand({ fs, gitdir, ref })
-      const oid = await GitRefManager.resolve({ fs, gitdir, ref })
+      packedMap = packedMap || (await GitRefManager.packedRefs({ fs, gitdir }))
+      ref = await GitRefManager.expand({ fs, gitdir, ref, packedMap })
+      const oid = await GitRefManager.resolve({ fs, gitdir, ref, packedMap })
       if (await hasObject({ fs, cache, gitdir, oid })) {
         haves.push(oid)
       }
