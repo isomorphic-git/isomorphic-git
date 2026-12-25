@@ -161,9 +161,13 @@ export class GitRefManager {
       })
     }
     // Add all tags if the fetch tags argument is true.
+    let packedMap
     for (const serverRef of tagRefsToWrite) {
+      packedMap = packedMap || (await GitRefManager.packedRefs({ fs, gitdir }))
       // Git's behavior is to only fetch tags that do not conflict with tags already present.
-      if (!(await GitRefManager.exists({ fs, gitdir, ref: serverRef }))) {
+      if (
+        !(await GitRefManager.exists({ fs, gitdir, ref: serverRef, packedMap }))
+      ) {
         // Always use the object id of the tag itself, and not the peeled object id.
         const oid = refs.get(serverRef)
         actualRefsToWrite.set(serverRef, oid)
@@ -314,6 +318,7 @@ export class GitRefManager {
    * @param {string} [args.gitdir] - [required] The [git directory](dir-vs-gitdir.md) path
    * @param {string} args.ref - The ref to resolve.
    * @param {number} [args.depth = undefined] - The maximum depth to resolve symbolic refs.
+   * @param {Map<string, string>} [args.packedMap] - The packed refs. Pass them to look up many refs without reading the file each time.
    * @returns {Promise<string>} - The resolved object ID.
    */
   static async resolve({
@@ -322,6 +327,7 @@ export class GitRefManager {
     ref,
     depth = undefined,
     visited = new Set(),
+    packedMap = undefined,
   }) {
     if (depth !== undefined) {
       depth--
@@ -333,14 +339,21 @@ export class GitRefManager {
     // Is it a ref pointer?
     if (ref.startsWith('ref: ')) {
       ref = ref.slice('ref: '.length)
-      return GitRefManager.resolve({ fs, gitdir, ref, depth, visited })
+      return GitRefManager.resolve({
+        fs,
+        gitdir,
+        ref,
+        depth,
+        visited,
+        packedMap,
+      })
     }
     // Is it a complete and valid SHA?
     if (ref.length === 40 && /[0-9a-f]{40}/.test(ref)) {
       return ref
     }
     // We need to alternate between the file system and the packed-refs
-    const packedMap = await GitRefManager.packedRefs({ fs, gitdir })
+    packedMap = packedMap || (await GitRefManager.packedRefs({ fs, gitdir }))
     // Look in all the proper paths, in this order
     const allpaths = refpaths(ref).filter(p => !GIT_FILES.includes(p)) // exclude git system files (#709)
 
@@ -366,6 +379,7 @@ export class GitRefManager {
           ref: sha.trim(),
           depth,
           visited,
+          packedMap,
         })
       }
     }
@@ -413,11 +427,12 @@ export class GitRefManager {
    * @param {FSClient} args.fs - A file system implementation.
    * @param {string} [args.gitdir=join(dir, '.git')] - [required] The [git directory](dir-vs-gitdir.md) path
    * @param {string} args.ref - The ref to check.
+   * @param {Map<string, string>} [args.packedMap] - The packed refs. Pass them to look up many refs without reading the file each time.
    * @returns {Promise<boolean>} - True if the ref exists, false otherwise.
    */
-  static async exists({ fs, gitdir, ref }) {
+  static async exists({ fs, gitdir, ref, packedMap = undefined }) {
     try {
-      await GitRefManager.expand({ fs, gitdir, ref })
+      await GitRefManager.expand({ fs, gitdir, ref, packedMap })
       return true
     } catch (err) {
       if (!(err instanceof NotFoundError)) throw err
@@ -435,15 +450,16 @@ export class GitRefManager {
    * @param {FSClient} args.fs - A file system implementation.
    * @param {string} [args.gitdir=join(dir, '.git')] - [required] The [git directory](dir-vs-gitdir.md) path
    * @param {string} args.ref - The ref to expand.
+   * @param {Map<string, string>} [args.packedMap] - The packed refs. Pass them to look up many refs without reading the file each time.
    * @returns {Promise<string>} - The full ref name.
    */
-  static async expand({ fs, gitdir, ref }) {
+  static async expand({ fs, gitdir, ref, packedMap = undefined }) {
     // Is it a complete and valid SHA?
     if (ref.length === 40 && /[0-9a-f]{40}/.test(ref)) {
       return ref
     }
     // We need to alternate between the file system and the packed-refs
-    const packedMap = await GitRefManager.packedRefs({ fs, gitdir })
+    packedMap = packedMap || (await GitRefManager.packedRefs({ fs, gitdir }))
     // Look in all the proper paths, in this order
     const allpaths = refpaths(ref).filter(p => !GIT_FILES.includes(p)) // exclude git system files (#709)
     for (const ref of allpaths) {

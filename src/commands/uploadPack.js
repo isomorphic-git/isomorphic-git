@@ -29,8 +29,14 @@ export async function uploadPack({
       keys = keys.map(ref => `refs/${ref}`)
       const refs = {}
       keys.unshift('HEAD') // HEAD must be the first in the list
+      const packedMap = await GitRefManager.packedRefs({ fs, gitdir })
       for (const key of keys) {
-        refs[key] = await GitRefManager.resolve({ fs, gitdir, ref: key })
+        refs[key] = await GitRefManager.resolve({
+          fs,
+          gitdir,
+          ref: key,
+          packedMap,
+        })
       }
       const symrefs = {}
       symrefs.HEAD = await GitRefManager.resolve({

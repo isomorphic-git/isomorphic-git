@@ -631,4 +631,30 @@ describe('GitRefManager', () => {
       })
     ).toEqual(oid)
   })
+
+  it('updateRemoteRefs reads packed-refs once for all tags', async () => {
+    const { fs, gitdir } = await makeFixture('test-GitRefManager')
+    const packed = await GitRefManager.packedRefs({ fs, gitdir })
+    const oid = packed.get('refs/tags/v0.0.1')
+    const { read } = fs
+    let reads = 0
+    fs.read = (filepath, ...rest) => {
+      if (filepath === `${gitdir}/packed-refs`) reads++
+      return read.call(fs, filepath, ...rest)
+    }
+    // Test
+    await GitRefManager.updateRemoteRefs({
+      fs,
+      gitdir,
+      remote: 'origin',
+      refs: new Map(packed).set('refs/tags/new', oid),
+      symrefs: new Map(),
+      tags: true,
+      refspecs: ['+refs/heads/*:refs/remotes/origin/*'],
+    })
+    expect(reads).toBe(1)
+    const written = await fs.readdir(`${gitdir}/refs/tags`)
+    expect(written).toContain('new')
+    expect(written).not.toContain('v0.0.1')
+  })
 })
