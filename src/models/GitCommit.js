@@ -50,12 +50,15 @@ export class GitCommit {
     return Object.assign({ message: this.message() }, this.headers())
   }
 
+  // A commit without a message can end at its headers, with no blank line.
   static justMessage(commit) {
-    return normalizeNewlines(commit.slice(commit.indexOf('\n\n') + 2))
+    const end = commit.indexOf('\n\n')
+    return normalizeNewlines(end === -1 ? '' : commit.slice(end + 2))
   }
 
   static justHeaders(commit) {
-    return commit.slice(0, commit.indexOf('\n\n'))
+    const end = commit.indexOf('\n\n')
+    return end === -1 ? commit.replace(/\n$/, '') : commit.slice(0, end)
   }
 
   parseHeaders() {
@@ -146,18 +149,19 @@ export class GitCommit {
   /** Return the verification payload without signature headers, preserving the stored content. */
   withoutSignature() {
     const commit = this._commit
+    const blankLine = commit.indexOf('\n\n')
+    const end = blankLine === -1 ? commit.length : blankLine
     let inSignature = false
-    const headers = GitCommit.justHeaders(commit)
+    const headers = commit
+      .slice(0, end)
       .split('\n')
       .filter(line => {
-        if (!line.startsWith(' ')) {
-          inSignature =
-            line.startsWith('gpgsig ') || line.startsWith('gpgsig-sha256 ')
-        }
+        // Like git, drop every header whose name starts with `gpgsig`.
+        if (!line.startsWith(' ')) inSignature = line.startsWith('gpgsig')
         return !inSignature
       })
       .join('\n')
-    return headers + '\n\n' + commit.slice(commit.indexOf('\n\n') + 2)
+    return headers + commit.slice(end)
   }
 
   isolateSignature() {

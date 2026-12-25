@@ -32,7 +32,7 @@ describe('GitCommit', () => {
   it('removes both hash signature headers while retaining other headers', () => {
     const headers = `tree ${firstTree}\nauthor Alice <alice@example.com> 1 +0000\ncommitter Alice <alice@example.com> 1 +0000`
     const extra =
-      'encoding UTF-8\nx-extra metadata\r\n continued metadata\ngpgsig-sha256-extra retained'
+      'encoding UTF-8\nx-extra metadata\r\n continued metadata\nx-gpgsig-sha256 retained'
     const sha1Signature =
       'gpgsig signature\n continuation\n another continuation'
     const sha256Signature =
@@ -51,6 +51,40 @@ describe('GitCommit', () => {
         ).withoutSignature()
       ).toEqual(payload)
     }
+  })
+
+  it('drops every header whose name starts with gpgsig, as git does', () => {
+    const headers = `tree ${firstTree}\nauthor Alice <alice@example.com> 1 +0000\ncommitter Alice <alice@example.com> 1 +0000`
+    const signature = 'gpgsig signature\n continuation'
+    const other = 'gpgsig-sha256-extra dropped\n continuation\ngpgsigx dropped'
+    const message = 'Message\n\ngpgsigx part of the message\n'
+    for (const signedHeaders of [
+      `${headers}\n${signature}\n${other}`,
+      `${headers}\n${other}\n${signature}`,
+    ]) {
+      expect(
+        GitCommit.from(
+          `${signedHeaders}\nencoding UTF-8\n\n${message}`
+        ).withoutSignature()
+      ).toEqual(`${headers}\nencoding UTF-8\n\n${message}`)
+    }
+  })
+
+  it('reads a commit that ends at its headers', () => {
+    const headers = `tree ${firstTree}\nauthor Alice <alice@example.com> 1 +0000\ncommitter Alice <alice@example.com> 1 +0000`
+    const signature = 'gpgsig signature\n continuation'
+    const withEmptyMessage = GitCommit.from(`${headers}\n\n`).parse()
+    for (const newline of ['\n', '']) {
+      const commit = GitCommit.from(headers + newline)
+      expect(commit.parse()).toEqual(withEmptyMessage)
+      expect(commit.withoutSignature()).toEqual(headers + newline)
+    }
+    const signed = GitCommit.from(`${headers}\n${signature}\n`)
+    expect(signed.withoutSignature()).toEqual(`${headers}\n`)
+    expect(signed.parse()).toEqual({
+      ...withEmptyMessage,
+      gpgsig: 'signature\ncontinuation',
+    })
   })
 
   it('removes only signature headers regardless of the armor format', () => {
