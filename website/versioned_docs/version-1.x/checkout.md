@@ -10,13 +10,20 @@ Checkout a branch
 | param                              | type [= default]          | description                                                                                                                                                                |
 | ---------------------------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [**fs**](./fs)                     | FsClient                  | a file system implementation                                                                                                                                               |
+| [http](./http)                     | HttpClient                | an HTTP client, to fetch the contents of files that a `clone` or `fetch` with a `filter` left out                                                                          |
 | [onProgress](./onProgress)         | ProgressCallback          | optional progress event callback                                                                                                                                           |
+| [onAuth](./onAuth)                 | AuthCallback              | optional auth fill callback                                                                                                                                                |
+| [onAuthFailure](./onAuthFailure)   | AuthFailureCallback       | optional auth rejected callback                                                                                                                                            |
+| [onAuthSuccess](./onAuthSuccess)   | AuthSuccessCallback       | optional auth approved callback                                                                                                                                            |
 | [onPostCheckout](./onPostCheckout) | PostCheckoutCallback      | optional post-checkout hook callback                                                                                                                                       |
 | **dir**                            | string                    | The [working tree](dir-vs-gitdir.md) directory path                                                                                                                        |
 | **gitdir**                         | string = join(dir,'.git') | The [git directory](dir-vs-gitdir.md) path                                                                                                                                 |
 | ref                                | string = 'HEAD'           | Source to checkout files from                                                                                                                                              |
-| filepaths                          | Array\<string\>           | Limit the checkout to the given files and directories                                                                                                                      |
+| filepaths                          | Array\<string\>           | Limit the checkout to the given files and directories. If `ref` is not provided, restore them from the index.                                                              |
 | remote                             | string = 'origin'         | Which remote repository to use                                                                                                                                             |
+| url                                | string                    | In a partial clone, the URL to fetch missing file contents from. The default is the remote in the config that has them. After a `clone` with `noConfig` there is none.     |
+| corsProxy                          | string                    | Optional [CORS proxy](https://www.npmjs.com/%40isomorphic-git/cors-proxy). Overrides value in repo config.                                                                 |
+| [headers](./headers)               | Object\<string, string\>  | Additional headers to include in HTTP requests to `url`, or to `remote` without it, similar to git's `extraHeader` config                                                  |
 | noCheckout                         | boolean = false           | If true, will update HEAD but won't update the working directory                                                                                                           |
 | noUpdateHead                       | boolean                   | If true, will update the working directory but won't update HEAD. Defaults to `false` when `ref` is provided, and `true` if `ref` is not provided.                         |
 | dryRun                             | boolean = false           | If true, simulates a checkout so you can test whether it would succeed.                                                                                                    |
@@ -42,7 +49,7 @@ console.log('done')
 ```
 
 ```js live
-// restore the 'docs' and 'src/docs' folders to the way they were, overwriting any changes
+// restore the 'docs' and 'src/docs' folders from the index, overwriting any unstaged changes
 await git.checkout({
   fs,
   dir: '/tutorial',

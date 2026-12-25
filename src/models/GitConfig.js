@@ -37,6 +37,9 @@ const schema = {
     ignorecase: bool,
     bigFileThreshold: num,
   },
+  remote: {
+    promisor: bool,
+  },
 }
 
 // https://git-scm.com/docs/git-config#_syntax

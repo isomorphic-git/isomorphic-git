@@ -16,6 +16,7 @@ import { GitConfigManager } from '../managers/GitConfigManager.js'
 import { GitRefManager } from '../managers/GitRefManager.js'
 import { GitRemoteManager } from '../managers/GitRemoteManager.js'
 import { GitSideBand } from '../models/GitSideBand.js'
+import { listMissingObjects } from '../storage/listMissingObjects.js'
 import { addCredentialUsername } from '../utils/addCredentialUsername.js'
 import { filterCapabilities } from '../utils/filterCapabilities.js'
 import { forAwait } from '../utils/forAwait.js'
@@ -251,6 +252,20 @@ export async function _push({
       ) {
         throw new PushRejectedError('not-fast-forward')
       }
+    }
+  }
+  if (
+    url === (await config.get(`remote.${remote}.url`)) &&
+    (await config.get(`remote.${remote}.promisor`))
+  ) {
+    // The objects that a partial clone left out are on that remote
+    for (const oid of await listMissingObjects({
+      fs,
+      cache,
+      gitdir,
+      oids: objects,
+    })) {
+      objects.delete(oid)
     }
   }
   // We can only safely use capabilities that the server also understands.

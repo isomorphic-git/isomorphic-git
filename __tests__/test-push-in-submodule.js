@@ -6,6 +6,12 @@ import {
   push,
   listBranches,
   resolveRef,
+  addRemote,
+  commit,
+  deleteRef,
+  readTree,
+  writeBlob,
+  writeTree,
 } from 'isomorphic-git'
 import http from 'isomorphic-git/http'
 import { GitPktLine } from 'isomorphic-git/internal-apis'
@@ -831,5 +837,45 @@ describe('push', () => {
     expect(err instanceof Errors.PushRejectedError).toBe(true)
     expect(err.code).toBe(Errors.PushRejectedError.code)
     expect(err.data.reason).toBe('not-fast-forward')
+  })
+
+  it('push a commit made without the blobs of a clone with a filter', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+    const url = `http://${localhost}:8888/test-push-server.git`
+    await clone({
+      fs,
+      http,
+      dir,
+      gitdir,
+      url,
+      filter: 'blob:none',
+      noCheckout: true,
+    })
+    const parent = await resolveRef({ fs, gitdir, ref: 'master' })
+    const { tree } = await readTree({ fs, gitdir, oid: parent })
+    const oid = await writeBlob({ fs, gitdir, blob: new Uint8Array([1]) })
+    await commit({
+      fs,
+      gitdir,
+      ref: 'refs/heads/filter',
+      parent: [parent],
+      tree: await writeTree({
+        fs,
+        gitdir,
+        tree: [...tree, { mode: '100644', path: 'b.txt', oid, type: 'blob' }],
+      }),
+      message: 'Added b.txt',
+      author: { name: 'Mr. Test', email: 'mrtest@example.com' },
+    })
+    await deleteRef({ fs, gitdir, ref: 'refs/remotes/origin/HEAD' })
+    const { ok } = await push({ fs, http, gitdir, ref: 'filter' })
+    expect(ok).toBe(true)
+    // Another repository may not have the blobs that are missing here
+    await addRemote({ fs, gitdir, remote: 'fork', url: `${url}/` })
+    for (const target of [{ url: `${url}/` }, { remote: 'fork' }]) {
+      await expect(
+        push({ fs, http, gitdir, ref: 'filter', ...target })
+      ).rejects.toMatchObject({ code: Errors.NotFoundError.code })
+    }
   })
 })

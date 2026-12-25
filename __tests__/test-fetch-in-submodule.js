@@ -6,6 +6,9 @@ import {
   init,
   listBranches,
   resolveRef,
+  addRemote,
+  getConfig,
+  readBlob,
 } from 'isomorphic-git'
 import http from 'isomorphic-git/http'
 import { sleep } from 'isomorphic-git/internal-apis'
@@ -497,5 +500,51 @@ describe('fetch', () => {
       expect(fetchHeadDescription).not.toContain('testtoken')
       expect(fetchHeadDescription).not.toContain('testpassword')
     }
+  })
+
+  it('fetch with a filter', async () => {
+    const { fs, gitdir } = await makeFixtureAsSubmodule('test-empty')
+    const url = `http://${localhost}:8888/test-clone.git`
+    await init({ fs, gitdir, bare: true })
+    await addRemote({ fs, gitdir, remote: 'origin', url: `${url}/other` })
+    await fetch({
+      fs,
+      http,
+      gitdir,
+      url,
+      ref: 'master',
+      filter: 'blob:limit=4',
+    })
+    const oid = await resolveRef({ fs, gitdir, ref: 'origin/master' })
+    const read = filepath => readBlob({ fs, gitdir, oid, filepath })
+    await expect(read('a.txt')).rejects.toMatchObject({
+      code: Errors.NotFoundError.code,
+    })
+    expect((await read('c.txt')).blob).toHaveLength(3)
+    // The files are not on `origin`, which has another url
+    expect(
+      await getConfig({ fs, gitdir, path: 'remote.origin.promisor' })
+    ).toBeUndefined()
+  })
+
+  it('sends the size of a filter in bytes', async () => {
+    const { fs, gitdir } = await makeFixtureAsSubmodule('test-empty')
+    const url = `http://${localhost}:8888/test-clone.git`
+    await init({ fs, gitdir, bare: true })
+    await addRemote({ fs, gitdir, remote: 'origin', url })
+    const sent = []
+    await fetch({
+      fs,
+      http: {
+        request: async request => {
+          for await (const chunk of request.body ?? []) sent.push(chunk)
+          return http.request(request)
+        },
+      },
+      gitdir,
+      ref: 'master',
+      filter: 'blob:limit=1K',
+    })
+    expect(Buffer.concat(sent).toString()).toContain('filter blob:limit=1024\n')
   })
 })

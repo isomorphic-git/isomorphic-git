@@ -38,6 +38,7 @@ import { worthWalking } from '../utils/worthWalking.js'
  * @param {boolean} [args.restoreFromIndex]
  * @param {boolean} [args.nonBlocking]
  * @param {number} [args.batchSize]
+ * @param {(listOids: () => string[]) => Promise<void>} [args.fetchBlobs] - Gets the blobs of a partial clone that the workdir needs
  *
  * @returns {Promise<void>} Resolves successfully when filesystem operations are complete
  *
@@ -60,6 +61,7 @@ export async function _checkout({
   restoreFromIndex = false,
   nonBlocking = false,
   batchSize = 100,
+  fetchBlobs,
 }) {
   // oldOid is defined only if onPostCheckout hook is attached
   let oldOid
@@ -169,6 +171,20 @@ export async function _checkout({
         })
       }
       return
+    }
+
+    // A blob that is still missing in the second pass would leave the workdir half updated
+    if (fetchBlobs) {
+      await fetchBlobs(() =>
+        ops
+          .filter(
+            ([method]) =>
+              method === 'create' ||
+              method === 'update' ||
+              method === 'update-dir-to-blob'
+          )
+          .map(([, , oid]) => oid)
+      )
     }
 
     // Second pass - execute planned changes
