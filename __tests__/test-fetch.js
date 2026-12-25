@@ -6,6 +6,9 @@ import {
   init,
   listBranches,
   resolveRef,
+  addRemote,
+  listRefs,
+  log,
 } from 'isomorphic-git'
 import http from 'isomorphic-git/http'
 import { sleep } from 'isomorphic-git/internal-apis'
@@ -519,5 +522,88 @@ describe('fetch', () => {
       expect(fetchHeadDescription).not.toContain('testtoken')
       expect(fetchHeadDescription).not.toContain('testpassword')
     }
+  })
+
+  describe('with protocol version 2', () => {
+    const url = `http://${localhost}:8888/test-listServerRefs.git`
+
+    const fetchWith = async ({ request = http.request, ...options }) => {
+      const { fs, gitdir } = await makeFixture('test-empty')
+      await init({ fs, gitdir, bare: true })
+      await addRemote({ fs, gitdir, remote: 'origin', url })
+      const sent = []
+      let received = ''
+      const { defaultBranch, fetchHead, fetchHeadDescription } = await fetch({
+        fs,
+        http: /** @type {any} */ ({
+          request: async args => {
+            sent.push(args.headers['Git-Protocol'])
+            const response = await request(args)
+            const chunks = []
+            for await (const chunk of response.body ?? []) chunks.push(chunk)
+            received += Buffer.concat(chunks).toString('utf8')
+            return { ...response, body: chunks }
+          },
+        }),
+        gitdir,
+        ...options,
+      })
+      const refs = {}
+      for (const filepath of ['refs/remotes', 'refs/tags']) {
+        for (const name of await listRefs({ fs, gitdir, filepath })) {
+          const ref = `${filepath}/${name}`
+          refs[ref] = await resolveRef({ fs, gitdir, ref })
+        }
+      }
+      return {
+        sent,
+        received,
+        result: { defaultBranch, fetchHead, fetchHeadDescription, refs },
+        commits: await log({ fs, gitdir, ref: String(fetchHead) }),
+      }
+    }
+
+    it.each([
+      {},
+      { tags: true },
+      { singleBranch: true },
+      { ref: 'test', singleBranch: true },
+      { ref: 'symbol', depth: 1 },
+    ])('fetches the same as with version 1: %j', async options => {
+      const v1 = await fetchWith({ ...options, protocolVersion: 1 })
+      const v2 = await fetchWith({ ...options, protocolVersion: 2 })
+      expect(v2.sent).toEqual(['version=2', 'version=2', 'version=2'])
+      expect(v2.result).toEqual(v1.result)
+      expect(v2.commits).toEqual(v1.commits)
+    })
+
+    it('gets only the refs that it needs', async () => {
+      const options = { ref: 'test', singleBranch: true }
+      const v1 = await fetchWith({ ...options, protocolVersion: 1 })
+      expect(v1.received).toContain('refs/heads/symbol')
+      const v2 = await fetchWith({ ...options, protocolVersion: 2 })
+      expect(v2.received).toContain('refs/heads/test')
+      expect(v2.received).not.toContain('refs/heads/symbol')
+    })
+
+    it('does not change the headers object of the caller', async () => {
+      const headers = { 'X-Test': '1' }
+      await fetchWith({ headers, protocolVersion: 2 })
+      expect(headers).toEqual({ 'X-Test': '1' })
+    })
+
+    it('uses version 1 if the server does not know version 2', async () => {
+      const v1 = await fetchWith({ protocolVersion: 1 })
+      const fallback = await fetchWith({
+        protocolVersion: 2,
+        request: ({ headers, ...args }) => {
+          const others = { ...headers }
+          delete others['Git-Protocol']
+          return http.request({ ...args, headers: others })
+        },
+      })
+      expect(fallback.sent).toEqual(['version=2', undefined])
+      expect(fallback.result).toEqual(v1.result)
+    })
   })
 })

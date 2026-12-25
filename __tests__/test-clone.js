@@ -162,6 +162,27 @@ describe('clone', () => {
     expect(await fs.exists(`${gitdir}/hooks`)).toBe(true)
   })
 
+  it('clone with protocol version 2', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-clone-karma')
+    const versions = []
+    await clone({
+      fs,
+      http: {
+        request: request => {
+          versions.push(request.headers?.['Git-Protocol'])
+          return http.request(request)
+        },
+      },
+      dir,
+      gitdir,
+      url: `http://${localhost}:8888/test-clone.git`,
+      protocolVersion: 2,
+    })
+    expect(versions).toEqual(['version=2', 'version=2', 'version=2'])
+    expect(await currentBranch({ fs, gitdir })).toBe('master')
+    expect(await fs.read(`${dir}/a.txt`, 'utf8')).toBe('Hello\n')
+  })
+
   it('clone with noHooks', async () => {
     const { fs, dir, gitdir } = await makeFixture('test-clone-karma')
     await clone({
