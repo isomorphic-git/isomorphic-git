@@ -529,6 +529,11 @@ z = 2`
       expect(e).toEqual(false)
     })
 
+    it('refuses a blank boolean in quotes, like git', async () => {
+      const config = GitConfig.from('[core]\n\tbare = " "')
+      await expect(config.get('core.bare')).rejects.toThrow('Expected')
+    })
+
     it('numeric suffix', async () => {
       const configA = GitConfig.from(`[core]
       bigFileThreshold = 2k`)
