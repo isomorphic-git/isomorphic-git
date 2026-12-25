@@ -1970,6 +1970,40 @@ describe('checkout', () => {
       expect(await fs.read(`${dir}/b.txt`, 'utf8')).toBe('local')
     })
 
+    it('checks out the commit of a remote branch that moves during the request', async () => {
+      const { fs, dir, gitdir } = await makeFixture('test-empty')
+      await clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        ref: 'test',
+        filter: 'blob:none',
+      })
+      const ref = 'refs/remotes/origin/master'
+      const oid = await resolveRef({ fs, gitdir, ref })
+      const value = await resolveRef({ fs, gitdir, ref: 'test' })
+      await checkout({
+        fs,
+        http: {
+          request: async request => {
+            if (request.method === 'POST') {
+              await writeRef({ fs, gitdir, ref, value, force: true })
+            }
+            return http.request(request)
+          },
+        },
+        dir,
+        gitdir,
+        ref: 'origin/master',
+      })
+      expect(await resolveRef({ fs, gitdir, ref: 'HEAD' })).toBe(oid)
+      expect(await listFiles({ fs, gitdir })).toEqual(
+        await listFiles({ fs, gitdir, ref: oid })
+      )
+    })
+
     it('changes nothing if the pack is damaged or not complete', async () => {
       const { fs, dir, gitdir } = await makeFixture('test-empty')
       await clone({

@@ -8,6 +8,7 @@ import { GitRemoteManager } from '../managers/GitRemoteManager.js'
 import { GitPackIndex } from '../models/GitPackIndex.js'
 import { listMissingObjects } from '../storage/listMissingObjects.js'
 import { verifyPackfile } from '../storage/readObjectPacked.js'
+import { forgetPackIndex } from '../storage/readPackIndex.js'
 import { addCredentialUsername } from '../utils/addCredentialUsername.js'
 import { collect } from '../utils/collect.js'
 import { filterCapabilities } from '../utils/filterCapabilities.js'
@@ -109,6 +110,7 @@ export async function _fetchMissingBlobs({
   await fs.write(`${path}.pack`, packfile)
   await fs.write(`${path}.promisor`, '')
   await fs.write(`${path}.idx`, await idx.toBuffer())
+  forgetPackIndex({ cache, filename: `${path}.idx` })
   return true
 }
 

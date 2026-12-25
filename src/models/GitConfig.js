@@ -18,11 +18,10 @@ export const bool = val => {
     return val
   }
 
+  if (val === '') return false
   val = val.trim().toLowerCase()
   if (val === 'true' || val === 'yes' || val === 'on') return true
-  if (val === 'false' || val === 'no' || val === 'off' || val === '') {
-    return false
-  }
+  if (val === 'false' || val === 'no' || val === 'off') return false
   // An integer is true unless it is 0
   if (/^[-+]?\d+$/.test(val)) return parseInt(val) !== 0
   throw Error(

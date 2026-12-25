@@ -129,7 +129,7 @@ export async function _checkout({
           onProgress,
           dir,
           gitdir,
-          ref,
+          ref: oid, // `ref` can move while the missing blobs are fetched
           force,
           filepaths,
           restoreFromIndex,
