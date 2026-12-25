@@ -11,7 +11,7 @@ import { join } from '../utils/join.js'
  * @typedef {Object} ReadTagResult - The object returned has the following schema:
  * @property {string} oid - SHA-1 object id of this tag
  * @property {TagObject} tag - the parsed tag object
- * @property {string} payload - PGP signing payload
+ * @property {string} payload - the signed content, for verifying the signature
  */
 
 /**
