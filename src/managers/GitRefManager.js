@@ -162,12 +162,22 @@ export class GitRefManager {
     }
     // Add all tags if the fetch tags argument is true.
     let packedMap
+    const newTags = []
     for (const serverRef of tagRefsToWrite) {
       packedMap = packedMap || (await GitRefManager.packedRefs({ fs, gitdir }))
       // Git's behavior is to only fetch tags that do not conflict with tags already present.
       if (
         !(await GitRefManager.exists({ fs, gitdir, ref: serverRef, packedMap }))
       ) {
+        newTags.push(serverRef)
+      }
+    }
+    if (newTags.length > 0) {
+      // `git pack-refs` can move a loose tag to packed-refs during the loop.
+      packedMap = await GitRefManager.packedRefs({ fs, gitdir })
+    }
+    for (const serverRef of newTags) {
+      if (!packedMap.has(serverRef)) {
         // Always use the object id of the tag itself, and not the peeled object id.
         const oid = refs.get(serverRef)
         actualRefsToWrite.set(serverRef, oid)

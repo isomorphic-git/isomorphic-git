@@ -580,7 +580,7 @@ describe('GitRefManager', () => {
     ).toEqual(oid)
   })
 
-  it('updateRemoteRefs reads packed-refs once for all tags', async () => {
+  it('updateRemoteRefs does not read packed-refs again for each tag', async () => {
     const { fs, gitdirsmfullpath } =
       await makeFixtureAsSubmodule('test-GitRefManager')
     const gitdir = gitdirsmfullpath
@@ -602,9 +602,44 @@ describe('GitRefManager', () => {
       tags: true,
       refspecs: ['+refs/heads/*:refs/remotes/origin/*'],
     })
-    expect(reads).toBe(1)
+    expect(reads).toBe(2)
     const written = await fs.readdir(`${gitdir}/refs/tags`)
     expect(written).toContain('new')
     expect(written).not.toContain('v0.0.1')
+  })
+
+  it('updateRemoteRefs keeps a tag that is packed at the same time', async () => {
+    const { fs, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-GitRefManager')
+    const gitdir = gitdirsmfullpath
+    const packed = await GitRefManager.packedRefs({ fs, gitdir })
+    const oid = packed.get('refs/tags/v0.0.1')
+    const loose = `${gitdir}/refs/tags/moved`
+    await fs.write(loose, `${oid}\n`)
+    const { read } = fs
+    fs.read = async (filepath, ...rest) => {
+      if (filepath === loose && (await fs.exists(loose))) {
+        const text = await fs.read(`${gitdir}/packed-refs`, 'utf8')
+        await fs.write(
+          `${gitdir}/packed-refs`,
+          `${text.trimEnd()}\n${oid} refs/tags/moved\n`
+        )
+        await fs.rm(loose)
+      }
+      return read.call(fs, filepath, ...rest)
+    }
+    // Test
+    await GitRefManager.updateRemoteRefs({
+      fs,
+      gitdir,
+      remote: 'origin',
+      refs: new Map([['refs/tags/moved', packed.get('refs/tags/v0.0.2')]]),
+      symrefs: new Map(),
+      tags: true,
+      refspecs: ['+refs/heads/*:refs/remotes/origin/*'],
+    })
+    fs.read = read
+    const ref = 'refs/tags/moved'
+    expect(await GitRefManager.resolve({ fs, gitdir, ref })).toEqual(oid)
   })
 })
