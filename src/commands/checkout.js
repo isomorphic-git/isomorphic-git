@@ -38,6 +38,7 @@ import { worthWalking } from '../utils/worthWalking.js'
  * @param {boolean} [args.restoreFromIndex]
  * @param {boolean} [args.nonBlocking]
  * @param {number} [args.batchSize]
+ * @param {(listOids: () => string[]) => Promise<boolean>} [args.fetchBlobs] - Gets the blobs of a partial clone that the workdir needs, and returns whether some were missing
  *
  * @returns {Promise<void>} Resolves successfully when filesystem operations are complete
  *
@@ -60,6 +61,7 @@ export async function _checkout({
   restoreFromIndex = false,
   nonBlocking = false,
   batchSize = 100,
+  fetchBlobs,
 }) {
   // oldOid is defined only if onPostCheckout hook is attached
   let oldOid
@@ -117,45 +119,49 @@ export async function _checkout({
 
   // Update working dir
   if (!noCheckout) {
-    let ops
     // First pass - just analyze files (not directories) and figure out what needs to be done
-    try {
-      ops = await analyze({
-        fs,
-        cache,
-        onProgress,
-        dir,
-        gitdir,
-        ref,
-        force,
-        filepaths,
-        restoreFromIndex,
-      })
-    } catch (err) {
-      // Throw a more helpful error message for this common mistake.
-      // Only reachable with `noUpdateHead`, otherwise the commit was already read above.
-      if (err instanceof NotFoundError && err.data.what === oid) {
-        throw new CommitNotFetchedError(ref, oid)
-      } else {
-        throw err
+    const plan = async () => {
+      let ops
+      try {
+        ops = await analyze({
+          fs,
+          cache,
+          onProgress,
+          dir,
+          gitdir,
+          ref: oid, // `ref` can move while the missing blobs are fetched
+          force,
+          filepaths,
+          restoreFromIndex,
+        })
+      } catch (err) {
+        // Throw a more helpful error message for this common mistake.
+        // Only reachable with `noUpdateHead`, otherwise the commit was already read above.
+        if (err instanceof NotFoundError && err.data.what === oid) {
+          throw new CommitNotFetchedError(ref, oid)
+        } else {
+          throw err
+        }
       }
-    }
 
-    // Report conflicts
-    const conflicts = ops
-      .filter(([method]) => method === 'conflict')
-      .map(([method, fullpath]) => fullpath)
-    if (conflicts.length > 0) {
-      throw new CheckoutConflictError(conflicts)
-    }
+      // Report conflicts
+      const conflicts = ops
+        .filter(([method]) => method === 'conflict')
+        .map(([method, fullpath]) => fullpath)
+      if (conflicts.length > 0) {
+        throw new CheckoutConflictError(conflicts)
+      }
 
-    // Collect errors
-    const errors = ops
-      .filter(([method]) => method === 'error')
-      .map(([method, fullpath]) => fullpath)
-    if (errors.length > 0) {
-      throw new InternalError(errors.join(', '))
+      // Collect errors
+      const errors = ops
+        .filter(([method]) => method === 'error')
+        .map(([method, fullpath]) => fullpath)
+      if (errors.length > 0) {
+        throw new InternalError(errors.join(', '))
+      }
+      return ops
     }
+    let ops = await plan()
 
     if (dryRun) {
       // Since the format of 'ops' is in flux, I really would rather folk besides myself not start relying on it
@@ -169,6 +175,21 @@ export async function _checkout({
         })
       }
       return
+    }
+
+    const listOids = () =>
+      ops
+        .filter(
+          ([method]) =>
+            method === 'create' ||
+            method === 'update' ||
+            method === 'update-dir-to-blob'
+        )
+        .map(([, , oid]) => oid)
+    // A blob that is still missing in the second pass would leave the workdir half updated
+    if (fetchBlobs) {
+      // The files may have changed during the request
+      while (await fetchBlobs(listOids)) ops = await plan()
     }
 
     // Second pass - execute planned changes

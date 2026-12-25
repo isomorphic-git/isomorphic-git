@@ -41,6 +41,7 @@ The rules only match a folder named `.git`, so a bare repository or a `gitdir` w
 | `init` | writes `.git/config` | `noConfig: true` |
 | `clone` | creates the `.git/hooks` folder | `noHooks: true` |
 | `clone` | writes `.git/config`: the remote, `http.corsProxy` and the branch tracking | `noConfig: true` |
+| `fetch` | writes `.git/config` when it has a `filter` and the remote is in the config | don't use `filter`, or `clone` with `noConfig: true` |
 | `checkout` | writes `.git/config` when it makes a local branch from a remote branch with `track: true` (the default) | `track: false` |
 | `addRemote` | writes `.git/config` | don't call it, pass `url` instead |
 | `setConfig` | writes `.git/config` | don't call it |
@@ -70,7 +71,7 @@ await git.checkout({ fs, dir, ref: 'feature', track: false })
 - Pass `url` (and `corsProxy`) to `fetch`, `pull` and `push`.
   When the remote isn't in the config, `fetch` and `pull` still save its branches under `refs/remotes/<remote>/`, like after a normal clone.
 - Without branch tracking, `pull` and `push` use the remote branch with the same name as the local one. Pass `remoteRef` to pick another one.
-- Pass `track: false` to `checkout`.
+- Pass `track: false` to `checkout`. After a `clone` with a `filter`, also pass `http`, `url` and `corsProxy`.
 - `user.name` and `user.email` can't be saved, so pass `author` (and `committer`) to `commit`, `merge`, `pull` and the other commands that make commits, and `tagger` to `annotatedTag`.
   `stash` (push and create) has no `author` option and takes the name and email only from the config, so it fails with `MissingNameError` in a repository without one.
 - Don't call `addRemote` or `setConfig`.

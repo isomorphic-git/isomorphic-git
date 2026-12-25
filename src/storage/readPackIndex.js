@@ -42,3 +42,8 @@ export function readPackIndex({
   }
   return p
 }
+
+/** Call this after writing `filename`, because the cache can hold the index that was there before. */
+export function forgetPackIndex({ cache, filename }) {
+  cache[PackfileCache]?.delete(filename)
+}

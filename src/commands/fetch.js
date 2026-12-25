@@ -61,6 +61,7 @@ import { writeUploadPackRequest } from '../wire/writeUploadPackRequest.js'
  * @param {Object<string, string>} [args.headers]
  * @param {boolean} [args.prune]
  * @param {boolean} [args.pruneTags]
+ * @param {string} [args.filter]
  *
  * @returns {Promise<FetchResult>}
  * @see FetchResult
@@ -89,7 +90,20 @@ export async function _fetch({
   headers = {},
   prune = false,
   pruneTags = false,
+  filter,
 }) {
+  const [, limit, unit] = filter?.match(/^blob:limit=(\d+)([kKmMgG]?)$/) || []
+  // Without the trees, `checkout` does not know which objects it needs
+  if (filter && filter !== 'blob:none' && !limit) {
+    throw new TypeError(
+      `Expected filter to be 'blob:none' or 'blob:limit=<bytes>', but got '${filter}'`
+    )
+  }
+  if (limit) {
+    // git sends the number of bytes, because not all servers know the units
+    const bytes = Number(limit) * 1024 ** ' kmg'.indexOf(unit.toLowerCase())
+    filter = `blob:limit=${bytes}`
+  }
   const ref = _ref || (await _currentBranch({ fs, gitdir, test: true }))
   const config = await GitConfigManager.get({ fs, gitdir })
   // Figure out what remote to use.
@@ -155,6 +169,9 @@ export async function _fetch({
   if (relative === true && !remoteHTTP.capabilities.has('deepen-relative')) {
     throw new RemoteCapabilityError('deepen-relative', 'relative')
   }
+  if (filter && !remoteHTTP.capabilities.has('filter')) {
+    throw new RemoteCapabilityError('filter', 'filter')
+  }
   // Figure out the SHA for the requested ref
   const { oid, fullref } = GitRefManager.resolveAgainstMap({
     ref: remoteRef,
@@ -189,6 +206,7 @@ export async function _fetch({
     ]
   )
   if (relative) capabilities.push('deepen-relative')
+  if (filter) capabilities.push('filter')
   // Start figuring out which oids from the remote we want to request
   const wants = singleBranch ? [oid] : remoteRefs.values()
   // Come up with a reasonable list of oids to tell the remote we already have
@@ -221,6 +239,7 @@ export async function _fetch({
     depth,
     since,
     exclude,
+    filter,
   })
   // CodeCommit will hang up if we don't send a Content-Length header
   // so we can't stream the body.
@@ -388,6 +407,16 @@ export async function _fetch({
       getExternalRefDelta,
       onProgress,
     })
+    if (filter) {
+      await fs.write(fullpath.replace(/\.pack$/, '.promisor'), '')
+      const config = await GitConfigManager.get({ fs, gitdir })
+      if (url === (await config.get(`remote.${remote}.url`))) {
+        await config.set('core.repositoryformatversion', '1')
+        await config.set(`remote.${remote}.promisor`, 'true')
+        await config.set(`remote.${remote}.partialclonefilter`, filter)
+        await GitConfigManager.save({ fs, gitdir, config })
+      }
+    }
     await fs.write(fullpath.replace(/\.pack$/, '.idx'), await idx.toBuffer())
   }
   return res

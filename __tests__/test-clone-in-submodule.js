@@ -6,6 +6,8 @@ import {
   currentBranch,
   resolveRef,
   getConfig,
+  listFiles,
+  readBlob,
 } from 'isomorphic-git'
 import http from 'isomorphic-git/http'
 
@@ -170,6 +172,143 @@ describe('clone', () => {
     )
     expect(await fs.exists(`${dir}/a.txt`)).toBe(true, `'a.txt' exists`)
     expect(await fs.exists(`${gitdirsmfullpath}/hooks`)).toBe(true)
+  })
+
+  it('clone with a filter, then checkout the files that are needed', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-clone-karma')
+    const requests = []
+    const countingHttp = {
+      request: request => {
+        requests.push(request.method)
+        return http.request(request)
+      },
+    }
+    await clone({
+      fs,
+      http: countingHttp,
+      dir,
+      gitdir,
+      url: `http://${localhost}:8888/test-clone.git`,
+      filter: 'blob:none',
+      noCheckout: true,
+    })
+    const oid = await resolveRef({ fs, gitdir, ref: 'master' })
+    const hasBlob = filepath =>
+      readBlob({ fs, gitdir, oid, filepath }).then(
+        () => true,
+        () => false
+      )
+    expect(await listFiles({ fs, gitdir, ref: 'master' })).toEqual([
+      'a.txt',
+      'b.txt',
+      'c.txt',
+    ])
+    expect(await hasBlob('a.txt')).toBe(false)
+
+    await expect(
+      checkout({ fs, dir, gitdir, ref: 'master' })
+    ).rejects.toMatchObject({ data: { parameter: 'http' } })
+    expect(await fs.exists(`${dir}/a.txt`)).toBe(false)
+
+    requests.length = 0
+    const checkoutSome = () =>
+      checkout({
+        fs,
+        http: countingHttp,
+        dir,
+        gitdir,
+        ref: 'master',
+        filepaths: ['a.txt', 'b.txt'],
+        force: true,
+      })
+    await checkoutSome()
+    expect(requests).toEqual(['GET', 'POST'])
+    expect(await fs.read(`${dir}/a.txt`, 'utf8')).toBe('Hello\n')
+    expect(await hasBlob('b.txt')).toBe(true)
+    expect(await hasBlob('c.txt')).toBe(false)
+
+    await fs.rm(`${dir}/a.txt`)
+    await checkoutSome()
+    expect(requests).toEqual(['GET', 'POST'])
+    expect(await fs.read(`${dir}/a.txt`, 'utf8')).toBe('Hello\n')
+  })
+
+  it('clone with a filter leaves a repository that git can read', async () => {
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-clone-karma')
+    await clone({
+      fs,
+      http,
+      dir,
+      gitdir,
+      url: `http://${localhost}:8888/test-clone.git`,
+      filter: 'blob:none',
+    })
+    const config = path => getConfig({ fs, gitdir, path })
+    expect(await config('core.repositoryformatversion')).toBe('1')
+    expect(await config('remote.origin.promisor')).toBe(true)
+    expect(await config('remote.origin.partialclonefilter')).toBe('blob:none')
+    const packs = await fs.readdir(`${gitdirsmfullpath}/objects/pack`)
+    const names = extension =>
+      packs
+        .filter(name => name.endsWith(extension))
+        .map(name => name.slice(0, -extension.length))
+    expect(names('.promisor')).toHaveLength(2)
+    expect(names('.promisor')).toEqual(names('.pack'))
+    expect(names('.promisor')).toEqual(names('.idx'))
+  })
+
+  it('clone with a filter and noConfig', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-clone-karma')
+    const url = `http://${localhost}:8888/test-clone.git`
+    await clone({
+      fs,
+      http,
+      dir,
+      gitdir,
+      url,
+      ref: 'test',
+      filter: 'blob:none',
+      noConfig: true,
+    })
+    expect(await fs.read(`${dir}/a.txt`, 'utf8')).toBe('Hello\n')
+
+    const checkoutMaster = url =>
+      checkout({ fs, http, dir, gitdir, ref: 'master', url, track: false })
+    await expect(checkoutMaster()).rejects.toMatchObject({
+      data: { parameter: 'url' },
+    })
+    await expect(
+      checkoutMaster(`http://${localhost}:8888/test-push-server.git`)
+    ).rejects.toMatchObject({ code: Errors.NotFoundError.code })
+    expect(await fs.readdir(dir)).not.toContain('b.txt')
+
+    await checkoutMaster(url)
+    expect(await fs.readdir(dir)).toEqual(
+      expect.arrayContaining(['b.txt', 'c.txt'])
+    )
+  })
+
+  it('throws if the filter cannot be used', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-clone-karma')
+    const cloneWith = (repository, filter) =>
+      clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url: `http://${localhost}:8888/${repository}`,
+        filter,
+      })
+    await expect(
+      cloneWith('test-clone-no-master.git', 'blob:none')
+    ).rejects.toMatchObject({
+      code: Errors.RemoteCapabilityError.code,
+      data: { capability: 'filter', parameter: 'filter' },
+    })
+    await expect(cloneWith('test-clone.git', 'tree:0')).rejects.toThrow(
+      TypeError
+    )
   })
 
   it('clone with noHooks', async () => {

@@ -4,3 +4,6 @@
 	bare = true
 	symlinks = false
 	ignorecase = true
+[uploadpack]
+	allowFilter = true
+	allowReachableSHA1InWant = true

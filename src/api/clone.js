@@ -34,6 +34,7 @@ import { join } from '../utils/join.js'
  * @param {Date} [args.since] - Only fetch commits created after the given date. Mutually exclusive with `depth`.
  * @param {string[]} [args.exclude = []] - A list of branches or tags. Instructs the remote server not to send us any commits reachable from these refs.
  * @param {boolean} [args.relative = false] - Changes the meaning of `depth` to be measured from the current shallow depth rather than from the branch tip.
+ * @param {string} [args.filter] - Leave out file contents, like a [partial clone](https://git-scm.com/docs/partial-clone) of git: `'blob:none'` for all files, or for example `'blob:limit=1024'` for the files of 1,024 bytes or more. The contents of the files to check out are then fetched on their own. Give [`checkout`](./checkout.md) an `http` client to fetch others later, and also the `url` if you use `noConfig`.
  * @param {Object<string, string>} [args.headers = {}] - Additional headers to include in HTTP requests, similar to git's `extraHeader` config
  * @param {object} [args.cache] - a [cache](cache.md) object
  * @param {boolean} [args.nonBlocking = false] - if true, checkout will happen non-blockingly (useful for long-running operations blocking the thread in browser environments)
@@ -73,6 +74,7 @@ export async function clone({
   since = undefined,
   exclude = [],
   relative = false,
+  filter = undefined,
   singleBranch = false,
   noCheckout = false,
   noTags = false,
@@ -114,6 +116,7 @@ export async function clone({
       since,
       exclude,
       relative,
+      filter,
       singleBranch,
       noCheckout,
       noTags,

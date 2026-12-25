@@ -2,7 +2,16 @@
 
 import * as path from 'path'
 
-import { setConfig, pull, log, add, commit, Errors } from 'isomorphic-git'
+import {
+  setConfig,
+  pull,
+  log,
+  add,
+  commit,
+  Errors,
+  clone,
+  resolveRef,
+} from 'isomorphic-git'
 import http from 'isomorphic-git/http'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
@@ -47,6 +56,55 @@ describe('pull', () => {
       'Initial commit\n',
     ])
   })
+  it.each([{ remote: 'upstream' }, { noConfig: true }, { noCheckout: true }])(
+    'pull into a clone with a filter and %j',
+    async options => {
+      const { fs, gitdir, dir } = await makeFixture('test-empty')
+      const url = `http://${localhost}:8888/test-clone.git`
+      await clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        ref: 'test',
+        filter: 'blob:none',
+        ...options,
+      })
+      expect(await fs.exists(`${dir}/c.txt`)).toBe(false)
+      const tokens = []
+      const pullMaster = allowedRequests =>
+        pull({
+          fs,
+          http: {
+            request: async request => {
+              if (allowedRequests-- === 0) throw new Error('offline')
+              tokens.push(request.headers?.['x-test'])
+              if (request.method === 'GET') {
+                expect(request.headers?.accept).toBeUndefined()
+              }
+              return http.request(request)
+            },
+          },
+          headers: { 'x-test': 'token' },
+          dir,
+          gitdir,
+          url: options.noConfig ? url : undefined,
+          ref: 'test',
+          remoteRef: 'master',
+          author: { name: 'Mr. Test', email: 'mrtest@example.com' },
+        })
+      const oid = await resolveRef({ fs, gitdir, ref: 'test' })
+      for (let n = 1; ; n++) {
+        const error = await pullMaster(n).catch(err => err)
+        if (!error) break
+        expect(error.message).toBe('offline')
+        expect(await resolveRef({ fs, gitdir, ref: 'test' })).toBe(oid)
+      }
+      expect(await fs.exists(`${dir}/c.txt`)).toBe(true)
+      expect(tokens).toEqual(tokens.map(() => 'token'))
+    }
+  )
   it('pull fast-forward only', async () => {
     // Setup
     const author = {

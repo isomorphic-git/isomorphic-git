@@ -515,15 +515,23 @@ z = 2`
       filemode = off
       bare = on
       logallrefupdates = no
-      symlinks = true`)
+      symlinks = true
+      ignorecase =`)
       const a = await config.get('core.filemode')
       const b = await config.get('core.bare')
       const c = await config.get('core.logallrefupdates')
       const d = await config.get('core.symlinks')
+      const e = await config.get('core.ignorecase')
       expect(a).toEqual(false)
       expect(b).toEqual(true)
       expect(c).toEqual(false)
       expect(d).toEqual(true)
+      expect(e).toEqual(false)
+    })
+
+    it('refuses a blank boolean in quotes, like git', async () => {
+      const config = GitConfig.from('[core]\n\tbare = " "')
+      await expect(config.get('core.bare')).rejects.toThrow('Expected')
     })
 
     it('numeric suffix', async () => {
