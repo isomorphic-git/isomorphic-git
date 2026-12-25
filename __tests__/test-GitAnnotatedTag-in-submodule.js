@@ -123,6 +123,35 @@ describe('GitAnnotatedTag', () => {
     }
   })
 
+  it('signs the whole message of a new tag that quotes a signature', async () => {
+    for (const quoted of [
+      'PGP SIGNATURE',
+      'PGP MESSAGE',
+      'SIGNED MESSAGE',
+      'SSH SIGNATURE',
+    ]) {
+      const message = `Quote:\n\n-----BEGIN ${quoted}-----\ncXVvdGVk\n-----END ${quoted}-----\n\nEnd of quote\n`
+      const signature = `-----BEGIN SSH SIGNATURE-----\nc2lnbmF0dXJl\n-----END SSH SIGNATURE-----\n`
+      const tag = GitAnnotatedTag.from({
+        ...tagObject,
+        message,
+        gpgsig: undefined,
+      })
+      expect(tag.message()).toEqual(message)
+      expect(tag.gpgsig()).toBeUndefined()
+      let signedPayload
+      const sign = ({ payload }) => {
+        signedPayload = payload
+        return { signature }
+      }
+      const signed = await GitAnnotatedTag.sign(tag, sign, 'key')
+      expect(signedPayload).toContain(message)
+      expect(signed.message()).toEqual(message)
+      expect(signed.gpgsig()).toEqual(signature)
+      expect(signed.payload()).toEqual(signedPayload)
+    }
+  })
+
   it('replaces an SSH signature when signing again', async () => {
     const gpgsig = `-----BEGIN SSH SIGNATURE-----\nb2xk\n-----END SSH SIGNATURE-----\n`
     const signature = gpgsig.replace('b2xk', 'bmV3')

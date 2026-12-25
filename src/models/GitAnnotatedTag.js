@@ -19,6 +19,8 @@ export class GitAnnotatedTag {
       this._tag = tag.toString('utf8')
     } else if (typeof tag === 'object') {
       this._tag = GitAnnotatedTag.render(tag)
+      // Without a gpgsig, a signature in the message is only a quote.
+      this._unsigned = !tag.gpgsig
     } else {
       throw new InternalError(
         'invalid type passed to GitAnnotatedTag constructor'
@@ -101,6 +103,7 @@ ${obj.gpgsig ? obj.gpgsig : ''}`
    * Like git, use the last match, because the message can quote a signature.
    */
   signatureIndex() {
+    if (this._unsigned) return -1
     return Math.max(
       ...SIGNATURE_STARTS.map(start => this._tag.lastIndexOf('\n' + start))
     )
