@@ -160,13 +160,22 @@ export async function _fetch({
     ref: remoteRef,
     map: remoteRefs,
   })
+  // `prune` and `pruneTags` need to know everything the remote has.
+  const serverRefs = new Map(remoteRefs)
+  // `pruneTags` updates the tags we already have, even without `tags`.
+  const localTags = new Set(
+    pruneTags && !singleBranch
+      ? await GitRefManager.listTags({ fs, gitdir })
+      : []
+  )
   // Filter out refs we want to ignore: only keep ref we're cloning, HEAD, branches, and tags (if we're keeping them)
   for (const remoteRef of remoteRefs.keys()) {
     if (
       remoteRef === fullref ||
       remoteRef === 'HEAD' ||
       remoteRef.startsWith('refs/heads/') ||
-      (tags && remoteRef.startsWith('refs/tags/'))
+      (remoteRef.startsWith('refs/tags/') &&
+        (tags || localTags.has(remoteRef.slice('refs/tags/'.length))))
     ) {
       continue
     }
@@ -291,6 +300,7 @@ export async function _fetch({
       gitdir,
       remote,
       refs,
+      serverRefs,
       symrefs,
       tags,
       refspecs,
@@ -305,6 +315,7 @@ export async function _fetch({
       gitdir,
       remote,
       refs: remoteRefs,
+      serverRefs,
       symrefs: remoteHTTP.symrefs,
       tags,
       refspecs,
@@ -325,9 +336,14 @@ export async function _fetch({
       map: remoteRefs,
     })
     // Use the name of the first branch that's not called HEAD that has
-    // the same SHA as the branch called HEAD.
+    // the same SHA as the branch called HEAD. A tag that is only here for
+    // `pruneTags` doesn't count.
     for (const [key, value] of remoteRefs.entries()) {
-      if (key !== 'HEAD' && value === oid) {
+      if (
+        key !== 'HEAD' &&
+        value === oid &&
+        (tags || key === fullref || !key.startsWith('refs/tags/'))
+      ) {
         response.HEAD = key
         break
       }
