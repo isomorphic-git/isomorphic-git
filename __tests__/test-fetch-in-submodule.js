@@ -565,15 +565,14 @@ describe('fetch', () => {
     })
 
     it('errors if the ref is missing and no other ref matches', async () => {
-      const request = ({ body, ...args }) =>
-        http.request({
-          ...args,
-          body: body?.map(line =>
-            Buffer.from(
-              `${Buffer.from(line)}`.replace('prefix HEAD', 'prefix NONE')
-            )
-          ),
-        })
+      const request = args => {
+        const body = args.body?.map(line =>
+          Buffer.from(
+            Buffer.from(line).toString().replace('prefix HEAD', 'prefix NONE')
+          )
+        )
+        return http.request({ ...args, body })
+      }
       await expect(
         fetchWith({
           ref: 'missing',
@@ -588,8 +587,9 @@ describe('fetch', () => {
       const { fs, gitdir } = await makeFixtureAsSubmodule('test-empty')
       await init({ fs, gitdir, bare: true })
       await addRemote({ fs, gitdir, remote: 'origin', url })
-      const options = { fs, gitdir, prune: true, protocolVersion: 2 }
-      await fetch({ ...options, http })
+      const prune = http =>
+        fetch({ fs, http, gitdir, prune: true, protocolVersion: 2 })
+      await prune(http)
       const filepath = 'refs/remotes/origin'
       const refs = await listRefs({ fs, gitdir, filepath })
 
@@ -599,7 +599,7 @@ describe('fetch', () => {
         requests += 1
         if (requests !== 2) return response
         const chunks = []
-        for await (const chunk of response.body) chunks.push(chunk)
+        for await (const chunk of response.body ?? []) chunks.push(chunk)
         const list = Buffer.concat(chunks)
         const body = (async function* () {
           yield list.subarray(0, list.indexOf('\n') + 1)
@@ -607,9 +607,7 @@ describe('fetch', () => {
         })()
         return { ...response, body }
       }
-      await expect(fetch({ ...options, http: { request } })).rejects.toThrow(
-        'aborted'
-      )
+      await expect(prune({ request })).rejects.toThrow('aborted')
       expect(await listRefs({ fs, gitdir, filepath })).toEqual(refs)
     })
 
