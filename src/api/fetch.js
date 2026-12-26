@@ -45,6 +45,7 @@ import { join } from '../utils/join.js'
  * @param {boolean} [args.pruneTags = false] - Prune local tags that don’t exist on the remote, and force-update those tags that differ
  * @param {string} [args.corsProxy] - Optional [CORS proxy](https://www.npmjs.com/%40isomorphic-git/cors-proxy). Overrides value in repo config.
  * @param {Object<string, string>} [args.headers] - Additional headers to include in HTTP requests, similar to git's `extraHeader` config
+ * @param {1 | 2} [args.protocolVersion = 1] - Which version of the Git Protocol to use. With version 2, the server sends only the refs that are needed, but it takes one more request. A server without version 2 uses version 1.
  * @param {object} [args.cache] - a [cache](cache.md) object
  *
  * @returns {Promise<FetchResult>} Resolves successfully when fetch completes
@@ -87,6 +88,7 @@ export async function fetch({
   tags = false,
   singleBranch = false,
   headers = {},
+  protocolVersion = 1,
   prune = false,
   pruneTags = false,
   cache = {},
@@ -120,6 +122,7 @@ export async function fetch({
       tags,
       singleBranch,
       headers,
+      protocolVersion,
       prune,
       pruneTags,
     })

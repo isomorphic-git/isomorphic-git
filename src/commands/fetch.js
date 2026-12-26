@@ -2,10 +2,11 @@
 import '../typedefs.js'
 
 import { _currentBranch } from '../commands/currentBranch.js'
+import { _listRemoteRefs } from '../commands/listRemoteRefs.js'
 import { MissingParameterError } from '../errors/MissingParameterError.js'
 import { RemoteCapabilityError } from '../errors/RemoteCapabilityError.js'
 import { GitConfigManager } from '../managers/GitConfigManager.js'
-import { GitRefManager } from '../managers/GitRefManager.js'
+import { GitRefManager, refpaths } from '../managers/GitRefManager.js'
 import { GitRemoteManager } from '../managers/GitRemoteManager.js'
 import { GitShallowManager } from '../managers/GitShallowManager.js'
 import { GitCommit } from '../models/GitCommit.js'
@@ -61,6 +62,7 @@ import { writeUploadPackRequest } from '../wire/writeUploadPackRequest.js'
  * @param {Object<string, string>} [args.headers]
  * @param {boolean} [args.prune]
  * @param {boolean} [args.pruneTags]
+ * @param {1 | 2} [args.protocolVersion = 1]
  *
  * @returns {Promise<FetchResult>}
  * @see FetchResult
@@ -86,10 +88,12 @@ export async function _fetch({
   relative = false,
   tags = false,
   singleBranch = false,
-  headers = {},
+  headers: _headers = {},
   prune = false,
   pruneTags = false,
+  protocolVersion = 1,
 }) {
+  const headers = { ..._headers }
   const ref = _ref || (await _currentBranch({ fs, gitdir, test: true }))
   const config = await GitConfigManager.get({ fs, gitdir })
   // Figure out what remote to use.
@@ -130,9 +134,30 @@ export async function _fetch({
     service: 'git-upload-pack',
     url,
     headers,
-    protocolVersion: 1,
+    protocolVersion,
   })
   const auth = remoteHTTP.auth // hack to get new credentials from CredentialManager API
+  if (remoteHTTP.protocolVersion === 2) {
+    const listRefs = prefix =>
+      _listRemoteRefs({
+        http,
+        corsProxy,
+        url,
+        auth,
+        headers,
+        capabilities2: remoteHTTP.capabilities2,
+        prefix,
+      })
+    const prefix = singleBranch ? ['HEAD'] : ['HEAD', 'refs/heads/']
+    if (tags) prefix.push('refs/tags/')
+    let list = await listRefs([...new Set([...prefix, ...refpaths(remoteRef)])])
+    // The repository is empty only if it has no refs at all
+    if (list.refs.size === 0) list = await listRefs([])
+    Object.assign(remoteHTTP, list)
+  } else if (protocolVersion === 2) {
+    // The server only knows version 1, so do not ask for version 2 again
+    delete headers['Git-Protocol']
+  }
   const remoteRefs = remoteHTTP.refs
   // For the special case of an empty repository with no refs, return null.
   if (remoteRefs.size === 0) {
@@ -221,6 +246,7 @@ export async function _fetch({
     depth,
     since,
     exclude,
+    protocolVersion: remoteHTTP.protocolVersion,
   })
   // CodeCommit will hang up if we don't send a Content-Length header
   // so we can't stream the body.

@@ -33,6 +33,8 @@ export async function parseListRefsResponse(stream) {
     }
     refs.push(r)
   }
+  // An incomplete list looks as if the server has fewer refs
+  if (stream.error) throw stream.error
 
   return refs
 }

@@ -20,7 +20,9 @@ export async function writeListRefsRequest({ prefix, symrefs, peelTags }) {
   }
   if (peelTags) packstream.push(GitPktLine.encode('peel'))
   if (symrefs) packstream.push(GitPktLine.encode('symrefs'))
-  if (prefix) packstream.push(GitPktLine.encode(`ref-prefix ${prefix}`))
+  for (const refPrefix of [prefix].flat()) {
+    if (refPrefix) packstream.push(GitPktLine.encode(`ref-prefix ${refPrefix}`))
+  }
   packstream.push(GitPktLine.flush())
   return packstream
 }
