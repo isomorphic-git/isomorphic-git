@@ -514,6 +514,40 @@ describe('GitRefManager', () => {
     ])
   })
 
+  it('updateRemoteRefs with prune deletes a ref once when refspecs overlap', async () => {
+    const { fs, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-GitRefManager')
+    const oid = 'dba5b92408549e55c36e16c89e2b4a4e4cbc8c8f'
+    const ref = 'refs/remotes/origin/pull/1/head'
+    await GitRefManager.writeRef({
+      fs,
+      gitdir: gitdirsmfullpath,
+      ref,
+      value: oid,
+    })
+    const removed = []
+    const rm = fs.rm.bind(fs)
+    fs.rm = async filepath => {
+      removed.push(filepath)
+      return rm(filepath)
+    }
+    await GitRefManager.updateRemoteRefs({
+      fs,
+      gitdir: gitdirsmfullpath,
+      remote: 'origin',
+      refs: new Map([['refs/heads/master', oid]]),
+      symrefs: new Map(),
+      tags: false,
+      refspecs: [
+        '+refs/heads/*:refs/remotes/origin/*',
+        '+refs/pull/*:refs/remotes/origin/pull/*',
+      ],
+      prune: true,
+    })
+    // On Windows, unlinking the same file twice in parallel can fail with EPERM.
+    expect(removed.filter(path => path.endsWith(ref))).toHaveLength(1)
+  })
+
   it('updateRemoteRefs prunes packed annotated tags and skips files that are not refs', async () => {
     for (const option of ['prune', 'pruneTags']) {
       const { fs, gitdirsmfullpath } =

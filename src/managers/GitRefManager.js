@@ -193,7 +193,7 @@ export class GitRefManager {
     }
     // If `prune` argument is true, clear out the existing local refspec roots,
     // except for the refs that a refspec maps to one the remote still has.
-    const pruned = []
+    const pruned = new Set()
     if (prune) {
       for (const filepath of refspec.localNamespaces()) {
         const refs = (
@@ -212,12 +212,12 @@ export class GitRefManager {
             ref.startsWith('refs/') &&
             validRef(ref, true)
           ) {
-            pruned.push(ref)
+            pruned.add(ref)
           }
         }
       }
-      if (pruned.length > 0) {
-        await GitRefManager.deleteRefs({ fs, gitdir, refs: pruned })
+      if (pruned.size > 0) {
+        await GitRefManager.deleteRefs({ fs, gitdir, refs: [...pruned] })
       }
     }
     // Update files
@@ -240,7 +240,7 @@ export class GitRefManager {
         writeRefFile(fs, gitdir, key, `${value.trim()}\n`)
       )
     }
-    return { pruned: [...new Set(pruned)] }
+    return { pruned: [...pruned] }
   }
 
   /**
