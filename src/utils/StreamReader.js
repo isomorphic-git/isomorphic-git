@@ -7,7 +7,7 @@ export class StreamReader {
     if (typeof Buffer === 'undefined') {
       throw new Error('Missing Buffer dependency')
     }
-    this.stream = getIterator(stream)
+    this.stream = Buffer.isBuffer(stream) ? stream : getIterator(stream)
     this.buffer = null
     this.cursor = 0
     this.undoCursor = 0
@@ -73,6 +73,12 @@ export class StreamReader {
 
   async _next() {
     this.started = true
+    // Pack indexing already has the complete buffer. Read it in place, but
+    // keep copying chunks from iterators, which may reuse their storage.
+    if (Buffer.isBuffer(this.stream)) {
+      this._ended = true
+      return this.stream
+    }
     let { done, value } = await this.stream.next()
     if (done) {
       this._ended = true
