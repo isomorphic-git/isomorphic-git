@@ -564,6 +564,55 @@ describe('fetch', () => {
       expect(v2.received).not.toContain('refs/heads/symbol')
     })
 
+    it('errors if the ref is missing and no other ref matches', async () => {
+      const request = ({ body, ...args }) =>
+        http.request({
+          ...args,
+          body: body?.map(line =>
+            Buffer.from(
+              `${Buffer.from(line)}`.replace('prefix HEAD', 'prefix NONE')
+            )
+          ),
+        })
+      await expect(
+        fetchWith({
+          ref: 'missing',
+          singleBranch: true,
+          protocolVersion: 2,
+          request,
+        })
+      ).rejects.toThrow('Could not find missing')
+    })
+
+    it('does not prune if the connection breaks in the list of refs', async () => {
+      const { fs, gitdir } = await makeFixtureAsSubmodule('test-empty')
+      await init({ fs, gitdir, bare: true })
+      await addRemote({ fs, gitdir, remote: 'origin', url })
+      const options = { fs, gitdir, prune: true, protocolVersion: 2 }
+      await fetch({ ...options, http })
+      const filepath = 'refs/remotes/origin'
+      const refs = await listRefs({ fs, gitdir, filepath })
+
+      let requests = 0
+      const request = async args => {
+        const response = await http.request(args)
+        requests += 1
+        if (requests !== 2) return response
+        const chunks = []
+        for await (const chunk of response.body) chunks.push(chunk)
+        const list = Buffer.concat(chunks)
+        const body = (async function* () {
+          yield list.subarray(0, list.indexOf('\n') + 1)
+          throw new Error('aborted')
+        })()
+        return { ...response, body }
+      }
+      await expect(fetch({ ...options, http: { request } })).rejects.toThrow(
+        'aborted'
+      )
+      expect(await listRefs({ fs, gitdir, filepath })).toEqual(refs)
+    })
+
     it('does not change the headers object of the caller', async () => {
       const headers = { 'X-Test': '1' }
       await fetchWith({ headers, protocolVersion: 2 })

@@ -138,20 +138,22 @@ export async function _fetch({
   })
   const auth = remoteHTTP.auth // hack to get new credentials from CredentialManager API
   if (remoteHTTP.protocolVersion === 2) {
-    const prefix = singleBranch ? ['HEAD'] : ['HEAD', 'refs/heads/']
-    if (tags) prefix.push('refs/tags/')
-    Object.assign(
-      remoteHTTP,
-      await _listRemoteRefs({
+    const listRefs = prefix =>
+      _listRemoteRefs({
         http,
         corsProxy,
         url,
         auth,
         headers,
         capabilities2: remoteHTTP.capabilities2,
-        prefix: [...new Set([...prefix, ...refpaths(remoteRef)])],
+        prefix,
       })
-    )
+    const prefix = singleBranch ? ['HEAD'] : ['HEAD', 'refs/heads/']
+    if (tags) prefix.push('refs/tags/')
+    let list = await listRefs([...new Set([...prefix, ...refpaths(remoteRef)])])
+    // The repository is empty only if it has no refs at all
+    if (list.refs.size === 0) list = await listRefs([])
+    Object.assign(remoteHTTP, list)
   } else if (protocolVersion === 2) {
     // The server only knows version 1, so do not ask for version 2 again
     delete headers['Git-Protocol']
