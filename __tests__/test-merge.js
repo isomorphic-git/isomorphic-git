@@ -1643,6 +1643,11 @@ describe('merge', () => {
       /** @type {import('isomorphic-git').TreeEntry[]} */
       const tree = []
       for (const path of Object.keys(files)) {
+        if (files[path].submodule) {
+          const oid = files[path].submodule
+          tree.push({ mode: '160000', path, oid, type: 'commit' })
+          continue
+        }
         if (typeof files[path] === 'object') {
           const oid = await writeFiles(files[path])
           tree.push({ mode: '040000', path, oid, type: 'tree' })
@@ -1655,8 +1660,8 @@ describe('merge', () => {
       return writeTree({ fs, gitdir, tree })
     }
 
-    // `files` maps each path to its lines, e.g. { f: 'a b c' }, or to the files
-    // of a directory
+    // `files` maps each path to its lines, e.g. { f: 'a b c' }, to the files of a
+    // directory, or to a submodule, e.g. { s: { submodule: oid } }
     const commit = async (files, ...parent) => {
       timestamp += 60
       const signature = { ...author, timestamp }
@@ -1791,6 +1796,33 @@ describe('merge', () => {
       expect(error).not.toBeNull()
       expect(error.code).toBe(Errors.MergeConflictError.code)
       expect(error.data.filepaths).toEqual(['f'])
+    })
+
+    it('keeps a submodule that both merge bases deleted and one side added again', async () => {
+      const s = { submodule: '1'.repeat(40) }
+      const root = await commit({ f: '1', s })
+      const left = await commit({ f: '1', l: 'L' }, root)
+      const right = await commit({ f: '1', r: 'R' }, root)
+      const ours = await commit({ f: '1', l: 'L', r: 'R' }, left, right)
+      const theirs = await commit({ f: '1', l: 'L', r: 'R', s }, right, left)
+
+      const { tree } = await mergeCommits(ours, theirs)
+
+      expect(tree).toBe(await writeFiles({ f: '1', l: 'L', r: 'R', s }))
+    })
+
+    it('keeps the change of a submodule that both merge bases updated', async () => {
+      const s = { submodule: '1'.repeat(40) }
+      const s2 = { submodule: '2'.repeat(40) }
+      const root = await commit({ f: '1', s })
+      const left = await commit({ f: '1', l: 'L', s: s2 }, root)
+      const right = await commit({ f: '1', r: 'R', s: s2 }, root)
+      const ours = await commit({ f: '1', l: 'L', r: 'R', s: s2 }, left, right)
+      const theirs = await commit({ f: '1', l: 'L', r: 'R', s }, right, left)
+
+      const { tree } = await mergeCommits(ours, theirs)
+
+      expect(tree).toBe(await writeFiles({ f: '1', l: 'L', r: 'R', s }))
     })
 
     it('does not merge the same merge bases again', async () => {

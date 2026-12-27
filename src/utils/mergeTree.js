@@ -282,12 +282,16 @@ export async function mergeTree({
             return undefined
           }
 
-          // A merge base can't have conflicts: prefer a directory to a file, and
-          // the base version of anything else, like a submodule
+          // A merge base can't have conflicts: keep what both sides agree on, prefer
+          // a directory to a file, and the base version of anything else, like a
+          // submodule
           if (virtual) {
             const entries = [ours, theirs].filter(Boolean)
+            if (entries.length === 0) return undefined
             const types = await Promise.all(entries.map(entry => entry.type()))
-            const useBase = base && (await base.type()) !== 'tree'
+            const agreed =
+              ours && theirs && (await ours.oid()) === (await theirs.oid())
+            const useBase = !agreed && base && (await base.type()) !== 'tree'
             const entry =
               entries[types.indexOf('tree')] || (useBase ? base : entries[0])
             return {
