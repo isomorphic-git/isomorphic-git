@@ -1658,15 +1658,25 @@ describe('merge', () => {
       timestamp = author.timestamp
     })
 
-    // `files` maps each path to its lines, e.g. { f: 'a b c' }
-    const commit = async (files, ...parent) => {
+    const writeFiles = async files => {
       /** @type {import('isomorphic-git').TreeEntry[]} */
       const tree = []
       for (const path of Object.keys(files)) {
+        if (typeof files[path] === 'object') {
+          const oid = await writeFiles(files[path])
+          tree.push({ mode: '040000', path, oid, type: 'tree' })
+          continue
+        }
         const blob = Buffer.from(files[path].replace(/ /g, '\n') + '\n')
         const oid = await writeBlob({ fs, gitdir, blob })
         tree.push({ mode: '100644', path, oid, type: 'blob' })
       }
+      return writeTree({ fs, gitdir, tree })
+    }
+
+    // `files` maps each path to its lines, e.g. { f: 'a b c' }, or to the files
+    // of a directory
+    const commit = async (files, ...parent) => {
       timestamp += 60
       const signature = { ...author, timestamp }
       return writeCommit({
@@ -1674,7 +1684,7 @@ describe('merge', () => {
         gitdir,
         commit: {
           message: 'commit',
-          tree: await writeTree({ fs, gitdir, tree }),
+          tree: await writeFiles(files),
           parent,
           author: signature,
           committer: signature,
@@ -1769,6 +1779,54 @@ describe('merge', () => {
       const { oid } = await mergeCommits(ours, theirs)
 
       expect(await readLines(oid, 'f')).toBe('1 2 3 4 T 6 7 8 9')
+    })
+
+    it('merges when a file of one merge base is a directory in the other', async () => {
+      const root = await commit({ f: '1 2 3' })
+      const left = await commit({ f: '1 L 3' }, root)
+      const right = await commit({ f: { a: '1' } }, root)
+      const ours = await commit({ f: { a: '1' }, o: 'O' }, left, right)
+      const theirs = await commit({ f: { a: '1' }, t: 'T' }, right, left)
+
+      const { tree } = await mergeCommits(ours, theirs)
+
+      expect(tree).toBe(await writeFiles({ f: { a: '1' }, o: 'O', t: 'T' }))
+    })
+
+    it('reports a conflict when a directory of one merge base is a file in the other', async () => {
+      const root = await commit({ f: { a: '1' } })
+      const left = await commit({ f: '1' }, root)
+      const right = await commit({ f: { a: '1', b: '2' } }, root)
+      const ours = await commit({ f: '1 O' }, left, right)
+      const theirs = await commit({ f: '1 T' }, right, left)
+
+      let error = null
+      try {
+        await mergeCommits(ours, theirs)
+      } catch (e) {
+        error = e
+      }
+
+      expect(error).not.toBeNull()
+      expect(error.code).toBe(Errors.MergeConflictError.code)
+      expect(error.data.filepaths).toEqual(['f'])
+    })
+
+    it('does not merge the same merge bases again', async () => {
+      let bases = [await commit({ f: '1' })]
+      for (let i = 0; i < 16; i++) {
+        bases = [
+          await commit({ f: '1' }, ...bases),
+          await commit({ f: '1' }, ...bases),
+          await commit({ f: '1' }, ...bases),
+        ]
+      }
+      const ours = await commit({ f: '1', o: 'O' }, ...bases)
+      const theirs = await commit({ f: '1', t: 'T' }, ...bases)
+
+      const { tree } = await mergeCommits(ours, theirs)
+
+      expect(tree).toBe(await writeFiles({ f: '1', o: 'O', t: 'T' }))
     })
 
     it('reports a conflict between the two sides', async () => {

@@ -19,6 +19,7 @@ import { _readCommit } from './readCommit.js'
  * @param {string[]} args.oids - The merge bases
  * @param {MergeDriverCallback} [args.mergeDriver]
  * @param {number} [args.depth=1]
+ * @param {Map<string, string>} [args.results] - The merged merge bases so far, to not merge them again
  *
  * @returns {Promise<string>} Resolves to the SHA-1 object id of a tree, or of the only merge base
  */
@@ -29,10 +30,16 @@ export async function _mergeMergeBases({
   oids,
   mergeDriver,
   depth = 1,
+  results = new Map(),
 }) {
   // 4b825…  == the empty tree used by git
   if (oids.length === 0) return '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
   if (oids.length === 1) return oids[0]
+
+  // The depth matters because it sets the size of the conflict markers
+  const key = [depth, ...oids].join()
+  const result = results.get(key)
+  if (result) return result
 
   // git starts with the oldest one
   const commits = await Promise.all(
@@ -58,6 +65,7 @@ export async function _mergeMergeBases({
       }),
       mergeDriver,
       depth: depth + 1,
+      results,
     })
     ourOid = await mergeTree({
       fs,
@@ -76,5 +84,6 @@ export async function _mergeMergeBases({
     })
     merged.push(theirOid)
   }
+  results.set(key, ourOid)
   return ourOid
 }

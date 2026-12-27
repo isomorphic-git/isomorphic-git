@@ -282,6 +282,22 @@ export async function mergeTree({
             return undefined
           }
 
+          // A merge base can't have conflicts: prefer a directory to a file, and
+          // the base version of anything else, like a submodule
+          if (virtual) {
+            const entries = [ours, theirs].filter(Boolean)
+            const types = await Promise.all(entries.map(entry => entry.type()))
+            const useBase = base && (await base.type()) !== 'tree'
+            const entry =
+              entries[types.indexOf('tree')] || (useBase ? base : entries[0])
+            return {
+              mode: await entry.mode(),
+              path,
+              oid: await entry.oid(),
+              type: await entry.type(),
+            }
+          }
+
           // all other types of conflicts fail
           // TODO: Merge conflicts involving additions
           throw new MergeNotSupportedError()
@@ -325,6 +341,12 @@ export async function mergeTree({
                 dryRun,
               })
               parent.oid = oid
+              // Like git, keep the directory if one side replaced it with a
+              // file and the other side changed its content
+              if (virtual) {
+                parent.type = 'tree'
+                parent.mode = '040000'
+              }
             }
             return parent
           },
