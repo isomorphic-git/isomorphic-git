@@ -62,6 +62,25 @@ import './typedefs-http.js'
  */
 
 /**
+ * One line of a file, with the commit that last changed it.
+ *
+ * @typedef {Object} BlameEntry
+ * @property {string} text The line, without its trailing newline
+ * @property {string} oid SHA-1 object id of the commit that last changed the line
+ * @property {number} originalLine The number of the line in the file as that commit left it, counting from 1
+ * @property {Object} author
+ * @property {string} author.name The author's name
+ * @property {string} author.email The author's email
+ * @property {number} author.timestamp UTC Unix timestamp in seconds
+ * @property {number} author.timezoneOffset Timezone difference from UTC in minutes
+ * @property {Object} committer
+ * @property {string} committer.name The committer's name
+ * @property {string} committer.email The committer's email
+ * @property {number} committer.timestamp UTC Unix timestamp in seconds
+ * @property {number} committer.timezoneOffset Timezone difference from UTC in minutes
+ */
+
+/**
  * @typedef {Object} ServerRef - This object has the following schema:
  * @property {string} ref - The name of the ref
  * @property {string} oid - The SHA-1 object id the ref points to

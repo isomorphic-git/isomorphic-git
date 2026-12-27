@@ -1,0 +1,62 @@
+f4045d6e2ee53df191e4578e40533105785a153e 1 1 2
+author Alice
+author-mail <alice@example.com>
+author-time 1700086400
+author-tz +0200
+committer Alice
+committer-mail <alice@example.com>
+committer-time 1700090000
+committer-tz +0200
+summary Add files
+boundary
+filename lines.txt
+	alpha
+f4045d6e2ee53df191e4578e40533105785a153e 2 2
+	bravo
+0c7c744d93c00e1c317c06b30766b3002e34b49c 3 3 1
+author Bob
+author-mail <bob@example.com>
+author-time 1700172800
+author-tz -0500
+committer Alice
+committer-mail <alice@example.com>
+committer-time 1700176400
+committer-tz +0200
+summary Add lines
+previous f4045d6e2ee53df191e4578e40533105785a153e lines.txt
+filename lines.txt
+	india
+afb33923082e9676bffeffc9987d8089a0819264 4 4 1
+author Dave
+author-mail <dave@example.com>
+author-time 1700345600
+author-tz +0000
+committer Dave
+committer-mail <dave@example.com>
+committer-time 1700349200
+committer-tz +0000
+summary Change a line on a branch
+previous b5ebd2cd298b0d8c2a69566b7dd07998213ec555 lines.txt
+filename lines.txt
+	CHARLIE
+b5ebd2cd298b0d8c2a69566b7dd07998213ec555 5 5 1
+author Carol
+author-mail <carol@example.com>
+author-time 1700259200
+author-tz +0530
+committer Carol
+committer-mail <carol@example.com>
+committer-time 1700262800
+committer-tz +0530
+summary Change and delete lines
+previous 0c7c744d93c00e1c317c06b30766b3002e34b49c lines.txt
+filename lines.txt
+	DELTA
+f4045d6e2ee53df191e4578e40533105785a153e 5 6 1
+	echo
+f4045d6e2ee53df191e4578e40533105785a153e 7 7 2
+	golf
+f4045d6e2ee53df191e4578e40533105785a153e 8 8
+	hotel
+0c7c744d93c00e1c317c06b30766b3002e34b49c 10 9 1
+	juliet
