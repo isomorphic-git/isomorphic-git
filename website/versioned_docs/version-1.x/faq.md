@@ -165,6 +165,5 @@ A slightly more efficient way of telling if you have the full history, would be 
 
 ## Does it support wire protocol version 2?
 
-Not yet, but you can go [upvote the issue](https://github.com/isomorphic-git/isomorphic-git/issues/585)
-As soon as GitHub supports the [fetch filter feature](https://git-scm.com/docs/protocol-v2#_fetch) I'll have a reason to work on it, because that would be extremely useful in browser environments!
-But until then, there's no advantage to using the new protocol.
+Yes. Set `protocolVersion: 2` in [`clone`](/docs/clone.html), [`fetch`](/docs/fetch.html), [`pull`](/docs/pull.html) or [`fastForward`](/docs/fastForward.html). The server then sends only the refs that are needed. This is much less data with `singleBranch`, or if the repository has many pull requests.
+[`listServerRefs`](/docs/listServerRefs.html) and [`getRemoteInfo2`](/docs/getRemoteInfo2.html) use version 2 by default.
