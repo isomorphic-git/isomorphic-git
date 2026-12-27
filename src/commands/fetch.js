@@ -148,11 +148,14 @@ export async function _fetch({
         capabilities2: remoteHTTP.capabilities2,
         prefix,
       })
-    const prefix = singleBranch ? ['HEAD'] : ['HEAD', 'refs/heads/']
-    if (tags) prefix.push('refs/tags/')
-    let list = await listRefs([...new Set([...prefix, ...refpaths(remoteRef)])])
-    // The repository is empty only if it has no refs at all
-    if (list.refs.size === 0) list = await listRefs([])
+    const prefix = ['HEAD', ...refpaths(remoteRef)]
+    if (!singleBranch) prefix.push('refs/heads/')
+    if (tags && !singleBranch) prefix.push('refs/tags/')
+    let list
+    if (!prune && !pruneTags) list = await listRefs([...new Set(prefix)])
+    // Pruning compares with all refs of the server, and the default branch of a
+    // detached HEAD can be any of them. An empty server has no HEAD at all.
+    if (!list?.symrefs.has('HEAD')) list = await listRefs([])
     Object.assign(remoteHTTP, list)
   } else if (protocolVersion === 2) {
     // The server only knows version 1, so do not ask for version 2 again

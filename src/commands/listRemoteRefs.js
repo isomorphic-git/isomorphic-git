@@ -48,7 +48,8 @@ export async function _listRemoteRefs({
   const symrefs = new Map()
   for (const { ref, oid, target } of await parseListRefsResponse(res.body)) {
     refs.set(ref, oid)
-    if (target) {
+    // Version 1 only announces the target of HEAD
+    if (target && ref === 'HEAD') {
       symrefs.set(ref, target)
       refs.set(target, oid)
     }
