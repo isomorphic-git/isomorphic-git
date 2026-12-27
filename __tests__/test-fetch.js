@@ -605,7 +605,10 @@ describe('fetch', () => {
       ).rejects.toThrow('Could not find missing')
     })
 
-    it('does not prune if the connection breaks in the list of refs', async () => {
+    it.each([
+      ['breaks', 'aborted'],
+      ['ends early', 'flush-pkt'],
+    ])('does not prune if the list of refs %s', async (end, message) => {
       const { fs, gitdir } = await makeFixture('test-empty')
       await init({ fs, gitdir, bare: true })
       await addRemote({ fs, gitdir, remote: 'origin', url })
@@ -625,11 +628,11 @@ describe('fetch', () => {
         const list = Buffer.concat(chunks)
         const body = (async function* () {
           yield list.subarray(0, list.indexOf('\n') + 1)
-          throw new Error('aborted')
+          if (end === 'breaks') throw new Error(message)
         })()
         return { ...response, body }
       }
-      await expect(prune({ request })).rejects.toThrow('aborted')
+      await expect(prune({ request })).rejects.toThrow(message)
       expect(await listRefs({ fs, gitdir, filepath })).toEqual(refs)
     })
 
