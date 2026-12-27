@@ -31,6 +31,7 @@ import { writeWorkingTreeEntry } from './writeWorkingTreeEntry.js'
  * @param {boolean} [args.dryRun=false]
  * @param {boolean} [args.abortOnConflict=false]
  * @param {MergeDriverCallback} [args.mergeDriver]
+ * @param {boolean} [args.virtual=false] - Return a tree even if there are conflicts, to use as the base of another merge
  *
  * @returns {Promise<string>} - The SHA-1 object id of the merged tree
  *
@@ -50,6 +51,7 @@ export async function mergeTree({
   dryRun = false,
   abortOnConflict = true,
   mergeDriver,
+  virtual = false,
 }) {
   const ourTree = TREE({ ref: ourOid })
   const baseTree = TREE({ ref: baseOid })
@@ -121,6 +123,23 @@ export async function mergeTree({
             : undefined
         }
         case 'true-true': {
+          // Like git, keep the base version of a file that one side changed and
+          // the other side deleted
+          if (
+            virtual &&
+            base &&
+            !ours !== !theirs &&
+            (await base.type()) === 'blob' &&
+            (await (ours || theirs).type()) === 'blob'
+          ) {
+            return {
+              mode: await base.mode(),
+              path,
+              oid: await base.oid(),
+              type: 'blob',
+            }
+          }
+
           // Handle tree-tree merges (directories)
           if (
             ours &&
@@ -311,7 +330,7 @@ export async function mergeTree({
           },
   })
 
-  if (unmergedFiles.length !== 0) {
+  if (unmergedFiles.length !== 0 && !virtual) {
     if (dir && !abortOnConflict) {
       await _walk({
         fs,

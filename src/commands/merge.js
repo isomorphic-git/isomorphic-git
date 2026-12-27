@@ -4,6 +4,7 @@ import '../typedefs.js'
 import { _commit } from '../commands/commit.js'
 import { _currentBranch } from '../commands/currentBranch.js'
 import { _findMergeBase } from '../commands/findMergeBase.js'
+import { _mergeMergeBases } from '../commands/mergeMergeBases.js'
 import { FastForwardError } from '../errors/FastForwardError.js'
 import { MergeConflictError } from '../errors/MergeConflictError.js'
 import { MergeNotSupportedError } from '../errors/MergeNotSupportedError.js'
@@ -108,16 +109,12 @@ export async function _merge({
     gitdir,
     oids: [ourOid, theirOid],
   })
-  if (baseOids.length !== 1) {
-    if (baseOids.length === 0 && allowUnrelatedHistories) {
-      // 4b825…  == the empty tree used by git
-      baseOids.push('4b825dc642cb6eb9a060e54bf8d69288fbee4904')
-    } else {
-      // TODO: Recursive Merge strategy
-      throw new MergeNotSupportedError()
-    }
+  if (baseOids.length === 0) {
+    if (!allowUnrelatedHistories) throw new MergeNotSupportedError()
+    // 4b825…  == the empty tree used by git
+    baseOids.push('4b825dc642cb6eb9a060e54bf8d69288fbee4904')
   }
-  const baseOid = baseOids[0]
+  let baseOid = baseOids[0]
   // handle fast-forward case
   if (baseOid === theirOid) {
     return {
@@ -137,6 +134,15 @@ export async function _merge({
     // not a simple fast-forward
     if (fastForwardOnly) {
       throw new FastForwardError()
+    }
+    if (baseOids.length > 1) {
+      baseOid = await _mergeMergeBases({
+        fs,
+        cache,
+        gitdir,
+        oids: baseOids,
+        mergeDriver,
+      })
     }
     // try a fancier merge
     const tree = await GitIndexManager.acquire(

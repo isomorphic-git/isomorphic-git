@@ -10,6 +10,11 @@ import {
   statusMatrix,
   commit as gitCommit,
   annotatedTag,
+  branch,
+  readBlob,
+  writeBlob,
+  writeCommit,
+  writeTree,
 } from 'isomorphic-git'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
@@ -1618,5 +1623,195 @@ describe('merge', () => {
 
     // The text conflict still materialises in the working directory.
     expect(await fs.read(`${dir}/doc.txt`, 'utf8')).toContain('<<<<<<<')
+  })
+
+  describe('criss-cross history', () => {
+    const author = {
+      name: 'Mr. Test',
+      email: 'mrtest@example.com',
+      timestamp: 1262356920,
+      timezoneOffset: -0,
+    }
+    let fs, dir, gitdir, timestamp
+
+    beforeEach(async () => {
+      ;({ fs, dir, gitdir } = await makeFixture('test-empty'))
+      timestamp = author.timestamp
+    })
+
+    // `files` maps each path to its lines, e.g. { f: 'a b c' }
+    const commit = async (files, ...parent) => {
+      /** @type {import('isomorphic-git').TreeEntry[]} */
+      const tree = []
+      for (const path of Object.keys(files)) {
+        const blob = Buffer.from(files[path].replace(/ /g, '\n') + '\n')
+        const oid = await writeBlob({ fs, gitdir, blob })
+        tree.push({ mode: '100644', path, oid, type: 'blob' })
+      }
+      timestamp += 60
+      const signature = { ...author, timestamp }
+      return writeCommit({
+        fs,
+        gitdir,
+        commit: {
+          message: 'commit',
+          tree: await writeTree({ fs, gitdir, tree }),
+          parent,
+          author: signature,
+          committer: signature,
+        },
+      })
+    }
+
+    const mergeCommits = async (ours, theirs, options) => {
+      await branch({ fs, gitdir, ref: 'ours', object: ours })
+      await branch({ fs, gitdir, ref: 'theirs', object: theirs })
+      return merge({
+        fs,
+        dir,
+        gitdir,
+        ours: 'ours',
+        theirs: 'theirs',
+        author,
+        ...options,
+      })
+    }
+
+    const readLines = async (oid, filepath) => {
+      const { blob } = await readBlob({ fs, gitdir, oid, filepath })
+      return Buffer.from(blob).toString('utf8').trim().replace(/\n/g, ' ')
+    }
+
+    it('merges with the merged merge bases as the base', async () => {
+      const root = await commit({ f: '1 2 3 4 5 6 7 8 9' })
+      const left = await commit({ f: '1 L 3 4 5 6 7 8 9' }, root)
+      const right = await commit({ f: '1 2 3 4 5 6 7 R 9' }, root)
+      // Each side merged the other one and then reverted its own change. With
+      // only one of the merge bases, one of the changes would come back.
+      const ours = await commit({ f: '1 2 3 4 5 6 7 R 9' }, left, right)
+      const theirs = await commit({ f: '1 L 3 4 5 6 7 8 9' }, right, left)
+
+      const { oid, mergeCommit } = await mergeCommits(ours, theirs)
+
+      expect(mergeCommit).toBe(true)
+      expect(await readLines(oid, 'f')).toBe('1 2 3 4 5 6 7 8 9')
+      const [head] = await log({ fs, gitdir, ref: 'ours', depth: 1 })
+      expect(head.oid).toBe(oid)
+      expect(head.commit.parent).toEqual([ours, theirs])
+    })
+
+    it('merges when the merge bases conflict', async () => {
+      const root = await commit({ f: '1 2 3 4 5', g: 'g' })
+      const left = await commit({ f: '1 L 3 4 5', g: 'g' }, root)
+      const right = await commit({ f: '1 R 3 4 5', g: 'g' }, root)
+      const ours = await commit({ f: '1 LR 3 4 5', g: 'g' }, left, right)
+      const theirs = await commit({ f: '1 LR 3 4 5', g: 'G' }, right, left)
+
+      const { oid } = await mergeCommits(ours, theirs)
+
+      expect(await readLines(oid, 'f')).toBe('1 LR 3 4 5')
+      expect(await readLines(oid, 'g')).toBe('G')
+    })
+
+    it('uses the older version of a file that one merge base deleted', async () => {
+      const root = await commit({ f: '1 2 3 4 5', g: 'g' })
+      const left = await commit({ f: '1 L 3 4 5', g: 'g' }, root)
+      const right = await commit({ g: 'g' }, root)
+      const ours = await commit({ f: '1 2 3 4 5', g: 'g' }, left, right)
+      const theirs = await commit({ f: '1 2 3 4 T', g: 'g' }, right, left)
+
+      const { oid } = await mergeCommits(ours, theirs)
+
+      expect(await readLines(oid, 'f')).toBe('1 2 3 4 T')
+    })
+
+    it('merges three merge bases', async () => {
+      const root = await commit({ f: '1 2 3 4 5 6 7 8 9' })
+      const a = await commit({ f: 'A 2 3 4 5 6 7 8 9' }, root)
+      const b = await commit({ f: '1 2 3 4 B 6 7 8 9' }, root)
+      const c = await commit({ f: '1 2 3 4 5 6 7 8 C' }, root)
+      const ours = await commit({ f: '1 2 3 4 B 6 7 8 C' }, a, b, c)
+      const theirs = await commit({ f: 'A 2 3 4 B 6 7 8 9' }, c, b, a)
+
+      const { oid } = await mergeCommits(ours, theirs)
+
+      expect(await readLines(oid, 'f')).toBe('1 2 3 4 B 6 7 8 9')
+    })
+
+    it('merges when the merge bases have a criss-cross history too', async () => {
+      const root = await commit({ f: '1 2 3 4 5 6 7 8 9' })
+      const a = await commit({ f: 'A 2 3 4 5 6 7 8 9' }, root)
+      const b = await commit({ f: '1 2 3 4 5 6 7 8 B' }, root)
+      const left = await commit({ f: '1 2 3 4 5 6 7 8 B' }, a, b)
+      const right = await commit({ f: 'A 2 3 4 5 6 7 8 9' }, b, a)
+      const ours = await commit({ f: '1 2 3 4 5 6 7 8 9' }, left, right)
+      const theirs = await commit({ f: '1 2 3 4 T 6 7 8 9' }, right, left)
+
+      const { oid } = await mergeCommits(ours, theirs)
+
+      expect(await readLines(oid, 'f')).toBe('1 2 3 4 T 6 7 8 9')
+    })
+
+    it('reports a conflict between the two sides', async () => {
+      const root = await commit({ f: '1 2 3 4 5' })
+      const left = await commit({ f: '1 L 3 4 5' }, root)
+      const right = await commit({ f: '1 R 3 4 5' }, root)
+      const ours = await commit({ f: '1 X 3 4 5' }, left, right)
+      const theirs = await commit({ f: '1 Y 3 4 5' }, right, left)
+
+      let error = null
+      try {
+        await mergeCommits(ours, theirs, { abortOnConflict: false })
+      } catch (e) {
+        error = e
+      }
+
+      expect(error).not.toBeNull()
+      expect(error.code).toBe(Errors.MergeConflictError.code)
+      expect(error.data.filepaths).toEqual(['f'])
+      expect(await fs.read(`${dir}/f`, 'utf8')).toBe(
+        '1\n<<<<<<< ours\nX\n=======\nY\n>>>>>>> theirs\n3\n4\n5\n'
+      )
+    })
+
+    it('passes the merge bases to the merge driver', async () => {
+      const root = await commit({ f: '1 2 3' })
+      const left = await commit({ f: '1 L 3' }, root)
+      const right = await commit({ f: '1 R 3' }, root)
+      const ours = await commit({ f: '1 X 3' }, left, right)
+      const theirs = await commit({ f: '1 Y 3' }, right, left)
+
+      const calls = []
+      const { oid } = await mergeCommits(ours, theirs, {
+        mergeDriver: ({ contents }) => {
+          calls.push(contents.map(text => text.trim().replace(/\n/g, ' ')))
+          return { cleanMerge: true, mergedText: `merged${calls.length}\n` }
+        },
+      })
+
+      expect(calls).toEqual([
+        ['1 2 3', '1 L 3', '1 R 3'],
+        ['merged1', '1 X 3', '1 Y 3'],
+      ])
+      expect(await readLines(oid, 'f')).toBe('merged2')
+    })
+
+    it('throws FastForwardError with fastForwardOnly', async () => {
+      const root = await commit({ f: '1' })
+      const left = await commit({ f: '1', l: 'l' }, root)
+      const right = await commit({ f: '1', r: 'r' }, root)
+      const ours = await commit({ f: '1', l: 'l', r: 'r' }, left, right)
+      const theirs = await commit({ f: '1', l: 'l', r: 'r' }, right, left)
+
+      let error = null
+      try {
+        await mergeCommits(ours, theirs, { fastForwardOnly: true })
+      } catch (e) {
+        error = e
+      }
+
+      expect(error).not.toBeNull()
+      expect(error.code).toBe(Errors.FastForwardError.code)
+    })
   })
 })
