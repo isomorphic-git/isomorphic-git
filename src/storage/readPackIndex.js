@@ -32,7 +32,7 @@ async function rebuildPackIndex({ fs, filename }) {
   // No `getExternalRefDelta`: to look for a base elsewhere, it would wait for this index
   const p = await GitPackIndex.fromPack({ pack })
   // `fromPack` leaves out the objects that it cannot read
-  return p.offsets.size === pack.readUInt32BE(8) ? p : undefined
+  return p.resolvedCount === pack.readUInt32BE(8) ? p : undefined
 }
 
 export function readPackIndex({

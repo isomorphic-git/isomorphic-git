@@ -27,7 +27,7 @@ import {
   writeTree,
 } from 'isomorphic-git'
 import http from 'isomorphic-git/http'
-import { GitPktLine } from 'isomorphic-git/internal-apis'
+import { GitPackIndex, GitPktLine, shasum } from 'isomorphic-git/internal-apis'
 
 /* eslint-env node, browser, jasmine */
 
@@ -2091,6 +2091,101 @@ describe('checkout', () => {
       await cutIndexes(fs, packDir, 0)
       await checkout({ fs, http, dir, gitdir, ref: 'test' })
       expect(await fs.readdir(dir)).not.toContain('b.txt')
+    })
+
+    it('works after an interrupted write of the index of a pack that has an object twice', async () => {
+      const { fs, dir, gitdir } = await makeFixture('test-empty')
+      await clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        ref: 'test',
+        filter: 'blob:none',
+      })
+      const packDir = `${gitdir}/objects/pack`
+      for (const name of await fs.readdir(packDir)) {
+        if (!name.endsWith('.pack')) continue
+        const pack = await fs.read(`${packDir}/${name}`)
+        const { offsets } = await GitPackIndex.fromPack({ pack })
+        const [start, end = -20] = offsets.values()
+        const twice = Buffer.concat([
+          pack.slice(0, -20),
+          pack.slice(start, end),
+        ])
+        twice.writeUInt32BE(pack.readUInt32BE(8) + 1, 8)
+        const sha = Buffer.from(await shasum(twice), 'hex')
+        await fs.write(`${packDir}/${name}`, Buffer.concat([twice, sha]))
+      }
+      await cutIndexes(fs, packDir, 0.5)
+
+      await checkout({ fs, http, dir, gitdir, ref: 'master' })
+      expect(await fs.readdir(dir)).toContain('b.txt')
+    })
+
+    it('works with pack indexes of version 1', async () => {
+      const { fs, dir, gitdir } = await makeFixture('test-empty')
+      await clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        ref: 'test',
+        filter: 'blob:none',
+      })
+      const packDir = `${gitdir}/objects/pack`
+      for (const name of await fs.readdir(packDir)) {
+        if (!name.endsWith('.idx')) continue
+        const idx = await fs.read(`${packDir}/${name}`)
+        const count = idx.readUInt32BE(8 + 255 * 4)
+        const oids = idx.slice(8 + 256 * 4)
+        const offsets = oids.slice(count * 24)
+        const entries = Array.from({ length: count }, (_, i) => [
+          offsets.slice(i * 4, i * 4 + 4),
+          oids.slice(i * 20, i * 20 + 20),
+        ])
+        const v1 = Buffer.concat([
+          idx.slice(8, 8 + 256 * 4),
+          ...entries.flat(),
+          idx.slice(-40, -20),
+        ])
+        const sha = Buffer.from(await shasum(v1), 'hex')
+        await fs.write(`${packDir}/${name}`, Buffer.concat([v1, sha]))
+      }
+
+      await checkout({ fs, http, dir, gitdir, ref: 'master' })
+      expect(await fs.readdir(dir)).toContain('b.txt')
+    })
+
+    it('checks out loose objects beside a pack index that cannot be read', async () => {
+      const { fs, dir, gitdir } = await makeFixture('test-empty')
+      await setConfig({
+        fs,
+        gitdir,
+        path: 'remote.origin.promisor',
+        value: 'true',
+      })
+      await setConfig({ fs, gitdir, path: 'remote.origin.url', value: url })
+      await fs.write(`${dir}/a.txt`, 'loose')
+      await add({ fs, dir, gitdir, filepath: 'a.txt' })
+      await commit({ fs, dir, gitdir, message: 'Add a.txt', author })
+      await fs.write(
+        `${gitdir}/objects/pack/pack-other.idx`,
+        Buffer.from('ff744f6300000002', 'hex')
+      )
+
+      await fs.rm(`${dir}/a.txt`)
+      await checkout({ fs, http, dir, gitdir, force: true })
+      expect(await fs.read(`${dir}/a.txt`, 'utf8')).toBe('loose')
+
+      const { oid } = await hashBlob({ object: 'loose' })
+      await fs.rm(`${dir}/a.txt`)
+      await fs.rm(`${gitdir}/objects/${oid.slice(0, 2)}/${oid.slice(2)}`)
+      await expect(
+        checkout({ fs, http, dir, gitdir, force: true })
+      ).rejects.toThrow('offset')
     })
 
     it('does not repair the pack index of a clone without a filter', async () => {

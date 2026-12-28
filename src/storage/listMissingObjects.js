@@ -14,16 +14,23 @@ import { readPackIndex } from '../storage/readPackIndex.js'
  */
 export async function listMissingObjects({ fs, cache, gitdir, oids }) {
   const names = await readPackList({ fs, cache, gitdir, fresh: true })
+  let error
   const packs = await Promise.all(
-    names.map(name =>
-      readPackIndex({ fs, cache, filename: `${gitdir}/objects/pack/${name}` })
-    )
+    names.map(async name => {
+      const filename = `${gitdir}/objects/pack/${name}`
+      try {
+        return (await readPackIndex({ fs, cache, filename })).offsets
+      } catch (err) {
+        error = err
+        return new Map()
+      }
+    })
   )
   const missing = []
   // The lists in `cache` do not have the objects that were written since
   const looseCache = {}
   for (const oid of new Set(oids)) {
-    if (packs.some(({ offsets }) => offsets.has(oid))) continue
+    if (packs.some(offsets => offsets.has(oid))) continue
     const loose = await listLooseObjects({
       fs,
       cache: looseCache,
@@ -32,5 +39,7 @@ export async function listMissingObjects({ fs, cache, gitdir, oids }) {
     })
     if (!loose.has(oid.slice(2))) missing.push(oid)
   }
+  // They can be in the pack whose index cannot be read
+  if (error && missing.length > 0) throw error
   return missing
 }

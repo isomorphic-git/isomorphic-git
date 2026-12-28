@@ -304,6 +304,7 @@ export class GitPackIndex {
     // Resolve deltas and compute the oids
     lastPercent = null
     let count = 0
+    let resolvedCount = 0
     const objectsByDepth = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     for (let offset in offsetToObject) {
       offset = Number(offset)
@@ -333,6 +334,7 @@ export class GitPackIndex {
           continue
         }
       }
+      resolvedCount++
       // Keep the first copy of an object that the pack holds twice. A later copy
       // can be a ref-delta whose base is that same object, and reading it
       // through the index would then never end.
@@ -343,6 +345,7 @@ export class GitPackIndex {
     }
 
     hashes.sort()
+    p.resolvedCount = resolvedCount
     return p
   }
 
