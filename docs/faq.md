@@ -177,6 +177,7 @@ A slightly more efficient way of telling if you have the full history, would be 
 ## Does it support wire protocol version 2?
 
 Yes. Set `protocolVersion: 2` in [`clone`](/docs/clone.html), [`fetch`](/docs/fetch.html), [`pull`](/docs/pull.html) or [`fastForward`](/docs/fastForward.html). The server then sends only the refs that are needed. This is much less data with `singleBranch`, or if the repository has many pull requests.
+In a browser, version 2 needs a CORS proxy that allows the `Git-Protocol` header. [`@isomorphic-git/cors-proxy`](https://www.npmjs.com/package/@isomorphic-git/cors-proxy) does.
 [`listServerRefs`](/docs/listServerRefs.html) and [`getRemoteInfo2`](/docs/getRemoteInfo2.html) use version 2 by default.
 
 ## How do I use it with an HTTP proxy?
