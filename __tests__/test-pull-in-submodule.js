@@ -183,7 +183,8 @@ describe('pull', () => {
   it('pull sends headers only to the URL of its first request', async () => {
     const { fs, gitdir, dir } = await makeFixtureAsSubmodule('test-empty')
     const url = `http://${localhost}:8888/test-clone.git`
-    const newUrl = `http://127.0.0.1:8888/test-clone.git`
+    const otherHost = localhost === '127.0.0.1' ? 'localhost' : '127.0.0.1'
+    const newUrl = `http://${otherHost}:8888/test-clone.git`
     await clone({
       fs,
       http,
