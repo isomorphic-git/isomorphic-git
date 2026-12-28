@@ -1,3 +1,4 @@
+import { InternalError } from '../errors/InternalError.js'
 import { GitPackIndex } from '../models/GitPackIndex.js'
 import { shasumRange } from '../utils/shasumRange.js'
 
@@ -18,7 +19,7 @@ async function loadPackIndex({
     error = err
   }
   if (!p) p = await rebuildPackIndex({ fs, filename }).catch(() => undefined)
-  if (!p && error) throw error
+  if (!p) throw error || new InternalError(`Unable to read ${filename}`)
   return p
 }
 

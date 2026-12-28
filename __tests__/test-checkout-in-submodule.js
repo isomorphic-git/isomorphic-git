@@ -2123,6 +2123,40 @@ describe('checkout', () => {
       expect(await fs.readdir(dir)).toContain('b.txt')
     })
 
+    it('reads a pack index again after it could not be read', async () => {
+      const { fs, dir, gitdir, gitdirsmfullpath } =
+        await makeFixtureAsSubmodule('test-empty')
+      const cache = {}
+      await clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        ref: 'test',
+        filter: 'blob:none',
+      })
+      const packDir = `${gitdirsmfullpath}/objects/pack`
+      await cutIndexes(fs, packDir, 0)
+      const packs = new Map()
+      for (const name of await fs.readdir(packDir)) {
+        if (!name.endsWith('.pack')) continue
+        packs.set(name, await fs.read(`${packDir}/${name}`))
+        await fs.write(`${packDir}/${name}`, 'damaged')
+      }
+      const checkoutMaster = () =>
+        checkout({ fs, http, dir, gitdir, cache, ref: 'master' })
+
+      await expect(checkoutMaster()).rejects.toMatchObject({
+        code: Errors.InternalError.code,
+      })
+      for (const [name, pack] of packs) {
+        await fs.write(`${packDir}/${name}`, pack)
+      }
+      await checkoutMaster()
+      expect(await fs.readdir(dir)).toContain('b.txt')
+    })
+
     it('works with pack indexes of version 1', async () => {
       const { fs, dir, gitdir, gitdirsmfullpath } =
         await makeFixtureAsSubmodule('test-empty')
