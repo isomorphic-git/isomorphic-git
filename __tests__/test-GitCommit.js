@@ -79,12 +79,38 @@ describe('GitCommit', () => {
       expect(commit.parse()).toEqual(withEmptyMessage)
       expect(commit.withoutSignature()).toEqual(headers + newline)
     }
-    const signed = GitCommit.from(`${headers}\n${signature}\n`)
-    expect(signed.withoutSignature()).toEqual(`${headers}\n`)
-    expect(signed.parse()).toEqual({
-      ...withEmptyMessage,
-      gpgsig: 'signature\ncontinuation',
-    })
+    for (const newline of ['\n', '']) {
+      const signed = GitCommit.from(`${headers}\n${signature}${newline}`)
+      expect(signed.withoutSignature()).toEqual(`${headers}\n`)
+      expect(signed.parse()).toEqual({
+        ...withEmptyMessage,
+        gpgsig: 'signature\ncontinuation',
+      })
+    }
+  })
+
+  it('signs the payload that the signed commit returns', async () => {
+    const headers = `tree ${firstTree}\nauthor Alice <alice@example.com> 1 +0000\ncommitter Alice <alice@example.com> 1 +0000`
+    for (const end of [
+      '',
+      '\n',
+      '\n\n',
+      '\n\nMessage',
+      '\n\nMessage\n',
+      '\n\n\nMessage\r\n\n',
+    ]) {
+      const payloads = []
+      const signed = await GitCommit.sign(
+        GitCommit.from(headers + end),
+        ({ payload }) => {
+          payloads.push(payload)
+          return { signature: 'signature\ncontinuation\n' }
+        },
+        'key'
+      )
+      expect(signed.parse().gpgsig).toEqual('signature\ncontinuation')
+      expect(payloads).toEqual([signed.withoutSignature()])
+    }
   })
 
   it('removes only signature headers regardless of the armor format', () => {
