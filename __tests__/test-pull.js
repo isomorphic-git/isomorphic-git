@@ -155,7 +155,12 @@ describe('pull', () => {
             if (request.method !== 'GET') return response
             const body = Buffer.from(await collect(response.body))
             const refs = body.toString('utf8').replace(base, theirs)
-            return { ...response, body: [Buffer.from(refs)] }
+            return {
+              ...response,
+              body: (async function* () {
+                yield Buffer.from(refs)
+              })(),
+            }
           },
         },
         dir,
@@ -194,8 +199,8 @@ describe('pull', () => {
       fs,
       http: {
         request: async request => {
-          const [repo] = request.url.match(/^.*\.git/)
-          tokens[repo].add(request.headers['x-test'])
+          const repo = request.url.startsWith(newUrl) ? newUrl : url
+          tokens[repo].add(request.headers?.['x-test'])
           await addRemote({
             fs,
             gitdir,
