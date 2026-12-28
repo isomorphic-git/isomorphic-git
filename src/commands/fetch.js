@@ -210,7 +210,10 @@ export async function _fetch({
       if (await hasObject({ fs, cache, gitdir, oid })) {
         haves.push(oid)
       }
-    } catch (err) {}
+    } catch (err) {
+      // `git pack-refs` can move the loose refs to packed-refs during the loop.
+      packedMap = undefined
+    }
   }
   haves = [...new Set(haves)]
   const oids = await GitShallowManager.read({ fs, gitdir })
