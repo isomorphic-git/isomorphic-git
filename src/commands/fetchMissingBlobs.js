@@ -31,7 +31,8 @@ import { writeUploadPackRequest } from '../wire/writeUploadPackRequest.js'
  * @param {string} [args.remote]
  * @param {string} [args.url] - Without it, they come from the partial clone remote in the config
  * @param {string} [args.corsProxy]
- * @param {Object<string, string>} [args.headers] - Sent only to `url`, or to `remote` without one
+ * @param {Object<string, string>} [args.headers] - Sent only to `headersUrl`
+ * @param {string} [args.headersUrl] - The default is `url`, or the URL of `remote` without one
  * @param {() => string[] | Promise<string[]>} args.listOids
  *
  * @returns {Promise<boolean>} Whether some were missing
@@ -49,6 +50,7 @@ export async function _fetchMissingBlobs({
   url: _url,
   corsProxy,
   headers: _headers = {},
+  headersUrl,
   listOids,
 }) {
   const config = await GitConfigManager.get({ fs, gitdir })
@@ -63,7 +65,8 @@ export async function _fetchMissingBlobs({
   if (!http) throw new MissingParameterError('http')
   if (corsProxy === undefined) corsProxy = await config.get('http.corsProxy')
   // They can hold credentials, so another remote must not get them
-  const isForUrl = _url || url === (await config.get(`remote.${remote}.url`))
+  const isForUrl =
+    url === (headersUrl || _url || (await config.get(`remote.${remote}.url`)))
   const headers = isForUrl ? { ..._headers } : {}
 
   const GitRemoteHTTP = GitRemoteManager.getRemoteHelperFor({ url })

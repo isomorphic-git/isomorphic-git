@@ -85,10 +85,12 @@ export async function _pull({
       ref = head
     }
 
+    const config = await GitConfigManager.get({ fs, gitdir })
     if (!remote) {
-      const config = await GitConfigManager.get({ fs, gitdir })
       remote = (await config.get(`branch.${ref}.remote`)) || 'origin'
     }
+    // `remote` can get another URL during the first request
+    const headersUrl = url || (await config.get(`remote.${remote}.url`))
 
     const { fetchHead, fetchHeadDescription } = await _fetch({
       fs,
@@ -124,10 +126,14 @@ export async function _pull({
         url,
         corsProxy,
         headers,
+        headersUrl,
         listOids,
       })
     // If this fails after the merge, the next commit would undo what was pulled
-    await fetchBlobs(() => listBlobs({ fs, cache, gitdir, ref: fetchHead }))
+    await fetchBlobs(async () => [
+      ...(await listBlobs({ fs, cache, gitdir, ref: fetchHead })),
+      ...(await listBlobs({ fs, cache, gitdir, ref })),
+    ])
     // Merge the remote tracking branch into the local one.
     await _merge({
       fs,
