@@ -113,6 +113,29 @@ describe('GitCommit', () => {
     }
   })
 
+  it('replaces the old signature when signing again', async () => {
+    const headers = `tree ${firstTree}\nauthor Alice <alice@example.com> 1 +0000\ncommitter Alice <alice@example.com> 1 +0000`
+    const old = 'gpgsig old\n signature'
+    for (const end of [
+      `\n${old}\n\nMessage\n`,
+      `\n${old}\nencoding UTF-8\ngpgsig-sha256 old\n\nMessage\n`,
+      `\n${old}\n`,
+    ]) {
+      const payloads = []
+      const signed = await GitCommit.sign(
+        GitCommit.from(headers + end),
+        ({ payload }) => {
+          payloads.push(payload)
+          return { signature: 'new\nsignature\n' }
+        },
+        'key'
+      )
+      expect(signed.render().match(/^gpgsig.*/gm)).toEqual(['gpgsig new'])
+      expect(signed.parse().gpgsig).toEqual('new\nsignature')
+      expect(payloads).toEqual([signed.withoutSignature()])
+    }
+  })
+
   it('removes only signature headers regardless of the armor format', () => {
     const headers = `tree ${firstTree}\nauthor Alice <alice@example.com> 1 +0000\ncommitter Alice <alice@example.com> 1 +0000`
     const extra = 'encoding UTF-8\nx-extra metadata\n continued metadata'

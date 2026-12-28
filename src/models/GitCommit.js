@@ -175,12 +175,12 @@ export class GitCommit {
   }
 
   static async sign(commit, sign, secretKey) {
-    const headers = GitCommit.justHeaders(commit._commit)
-    const message = GitCommit.justMessage(commit._commit)
+    // Start without the old signature, so that signing again replaces it.
+    const unsigned = commit.withoutSignature()
+    const headers = GitCommit.justHeaders(unsigned)
+    const message = GitCommit.justMessage(unsigned)
     // Sign the text that `withoutSignature` returns for the signed commit.
-    const payload = GitCommit.from(
-      headers + '\n\n' + message
-    ).withoutSignature()
+    const payload = headers + '\n\n' + message
     let { signature } = await sign({ payload, secretKey })
     // renormalize the line endings to the one true line-ending
     signature = normalizeNewlines(signature)
