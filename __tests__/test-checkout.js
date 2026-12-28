@@ -2062,5 +2062,45 @@ describe('checkout', () => {
       await checkoutMaster(http.request)
       expect(await fs.readdir(dir)).toContain('b.txt')
     })
+
+    const cutIndexes = async (fs, packDir, part) => {
+      for (const name of await fs.readdir(packDir)) {
+        if (!name.endsWith('.idx')) continue
+        const idx = await fs.read(`${packDir}/${name}`)
+        await fs.write(`${packDir}/${name}`, idx.slice(0, idx.length * part))
+      }
+    }
+
+    it('works after interrupted writes of the pack indexes', async () => {
+      const { fs, dir, gitdir } = await makeFixture('test-empty')
+      await clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        ref: 'test',
+        filter: 'blob:none',
+      })
+      const packDir = `${gitdir}/objects/pack`
+
+      await cutIndexes(fs, packDir, 0.5)
+      await checkout({ fs, http, dir, gitdir, ref: 'master' })
+      expect(await fs.readdir(dir)).toContain('b.txt')
+
+      await cutIndexes(fs, packDir, 0)
+      await checkout({ fs, http, dir, gitdir, ref: 'test' })
+      expect(await fs.readdir(dir)).not.toContain('b.txt')
+    })
+
+    it('does not repair the pack index of a clone without a filter', async () => {
+      const { fs, dir, gitdir } = await makeFixture('test-empty')
+      await clone({ fs, http, dir, gitdir, url, ref: 'test' })
+      await cutIndexes(fs, `${gitdir}/objects/pack`, 0.5)
+
+      await expect(
+        checkout({ fs, dir, gitdir, ref: 'master' })
+      ).rejects.toThrow('offset')
+    })
   })
 })

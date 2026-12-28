@@ -1,4 +1,5 @@
 import { GitPackIndex } from '../models/GitPackIndex.js'
+import { shasumRange } from '../utils/shasumRange.js'
 
 const PackfileCache = Symbol('PackfileCache')
 
@@ -10,7 +11,28 @@ async function loadPackIndex({
   emitterPrefix,
 }) {
   const idx = await fs.read(filename)
-  return GitPackIndex.fromIdx({ idx, getExternalRefDelta })
+  let p, error
+  try {
+    p = await GitPackIndex.fromIdx({ idx, getExternalRefDelta })
+  } catch (err) {
+    error = err
+  }
+  if (!p) p = await rebuildPackIndex({ fs, filename }).catch(() => undefined)
+  if (!p && error) throw error
+  return p
+}
+
+/** In a partial clone, an interrupted write can cut the index `filename`, but its pack was written before it. */
+async function rebuildPackIndex({ fs, filename }) {
+  if (!(await fs.exists(filename.replace(/idx$/, 'promisor')))) return
+  const pack = await fs.read(filename.replace(/idx$/, 'pack'))
+  if (!pack || pack.length < 32) return
+  const sha = await shasumRange(pack, { start: 0, end: pack.length - 20 })
+  if (sha !== pack.slice(-20).toString('hex')) return
+  // No `getExternalRefDelta`: to look for a base elsewhere, it would wait for this index
+  const p = await GitPackIndex.fromPack({ pack })
+  // `fromPack` leaves out the objects that it cannot read
+  return p.offsets.size === pack.readUInt32BE(8) ? p : undefined
 }
 
 export function readPackIndex({
