@@ -1,14 +1,8 @@
 /* eslint-env node, browser, jasmine */
-import {
-  commit,
-  listNotes,
-  readTree,
-  resolveRef,
-  writeTree,
-} from 'isomorphic-git'
+import { listNotes, readTree, resolveRef } from 'isomorphic-git'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
-import { fanOutNotes } from './__helpers__/fanOutNotes.js'
+import { commitNotesTree, fanOutNotes } from './__helpers__/fanOutNotes.js'
 
 describe('listNotes', () => {
   it('from default branch', async () => {
@@ -77,25 +71,27 @@ describe('listNotes', () => {
     // Setup
     const { fs, gitdir } = await makeFixture('test-listNotes')
     const notes = await listNotes({ fs, gitdir })
-    const { tree } = await readTree({
+    const oid = await resolveRef({ fs, gitdir, ref: 'refs/notes/commits' })
+    const { tree } = await readTree({ fs, gitdir, oid })
+    tree.push({ ...tree[0], path: 'README' })
+    // a symbolic link
+    tree.push({ ...tree[0], path: '0'.repeat(40), mode: '120000' })
+    await commitNotesTree({ fs, gitdir, tree })
+    // Test
+    expect(await listNotes({ fs, gitdir })).toEqual(notes)
+  })
+  it('lists a note only once if it is at two levels', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-listNotes')
+    const notes = await listNotes({ fs, gitdir })
+    const oid = await resolveRef({ fs, gitdir, ref: 'refs/notes/commits' })
+    const { tree } = await readTree({ fs, gitdir, oid })
+    const fannedOut = await readTree({
       fs,
       gitdir,
-      oid: await resolveRef({ fs, gitdir, ref: 'refs/notes/commits' }),
+      oid: await fanOutNotes({ fs, gitdir }),
     })
-    const readme = { ...tree[0], path: 'README' }
-    await commit({
-      fs,
-      gitdir,
-      ref: 'refs/notes/commits',
-      message: 'Add a file that is not a note',
-      tree: await writeTree({ fs, gitdir, tree: [...tree, readme] }),
-      author: {
-        name: 'William Hilton',
-        email: 'wmhilton@gmail.com',
-        timestamp: 1578937310,
-        timezoneOffset: 300,
-      },
-    })
+    await commitNotesTree({ fs, gitdir, tree: [...tree, ...fannedOut.tree] })
     // Test
     expect(await listNotes({ fs, gitdir })).toEqual(notes)
   })

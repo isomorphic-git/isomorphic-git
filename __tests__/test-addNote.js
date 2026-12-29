@@ -7,10 +7,12 @@ import {
   readNote,
   readTree,
   resolveRef,
+  writeBlob,
+  writeTree,
 } from 'isomorphic-git'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
-import { fanOutNotes } from './__helpers__/fanOutNotes.js'
+import { commitNotesTree, fanOutNotes } from './__helpers__/fanOutNotes.js'
 
 describe('addNote', () => {
   it('to a commit', async () => {
@@ -335,5 +337,43 @@ describe('addNote', () => {
       oid: 'f6d51b1f9a449079f6999be1fb249c359511f164',
     })
     expect(Buffer.from(note).toString('utf8')).toEqual('This is a new note.')
+  })
+  it('does not replace a directory with --force', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-listNotes')
+    const readme = await writeBlob({ fs, gitdir, blob: Buffer.from('Hi') })
+    const directory = await writeTree({
+      fs,
+      gitdir,
+      tree: [{ mode: '100644', path: 'README', oid: readme, type: 'blob' }],
+    })
+    const target = 'f6d51b1f9a449079f6999be1fb249c359511f165'
+    const tree = [
+      { mode: '040000', path: target, oid: directory, type: 'tree' },
+    ]
+    const parent = await commitNotesTree({ fs, gitdir, tree })
+    // Test
+    let error = null
+    try {
+      await addNote({
+        fs,
+        gitdir,
+        author: {
+          name: 'William Hilton',
+          email: 'wmhilton@gmail.com',
+          timestamp: 1578937310,
+          timezoneOffset: 300,
+        },
+        oid: target,
+        note: 'This is a new note.',
+        force: true,
+      })
+    } catch (err) {
+      error = err
+    }
+    expect(error).not.toBeNull()
+    expect(error instanceof Errors.AlreadyExistsError).toBe(true)
+    const oid = await resolveRef({ fs, gitdir, ref: 'refs/notes/commits' })
+    expect(oid).toEqual(parent)
   })
 })

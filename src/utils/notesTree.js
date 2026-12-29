@@ -3,6 +3,7 @@ import '../typedefs.js'
 
 import { _readTree } from '../commands/readTree.js'
 import { _writeTree } from '../commands/writeTree.js'
+import { AlreadyExistsError } from '../errors/AlreadyExistsError.js'
 
 import { compareStrings } from './compareStrings.js'
 
@@ -10,6 +11,8 @@ import { compareStrings } from './compareStrings.js'
 // there are many notes, canonical git splits the paths into directories that
 // are named after the first characters of the oid. The note about 'f6d51b1f…'
 // can be at 'f6d51b1f…', 'f6/d51b1f…', 'f6/d5/1b1f…' and so on.
+
+const isFile = entry => entry.mode === '100644' || entry.mode === '100755'
 
 const isDirectoryOfNotes = entry =>
   entry.type === 'tree' && /^[0-9a-f]{2}$/.test(entry.path)
@@ -35,22 +38,28 @@ const findDirectory = (tree, target) =>
  * @returns {Promise<Array<{target: string, note: string}>>}
  */
 export async function listNotesInTree({ fs, cache, gitdir, oid }) {
-  const notes = []
-  const visit = async (oid, prefix) => {
+  const notes = new Map()
+  const visit = async (oid, prefix, depth) => {
     const { tree } = await _readTree({ fs, cache, gitdir, oid })
     await Promise.all(
       tree.map(async entry => {
         const target = prefix + entry.path
         if (isDirectoryOfNotes(entry) && target.length < 40) {
-          await visit(entry.oid, target)
-        } else if (entry.type === 'blob' && /^[0-9a-f]{40}$/.test(target)) {
-          notes.push({ target, note: entry.oid })
+          await visit(entry.oid, target, depth + 1)
+        } else if (isFile(entry) && /^[0-9a-f]{40}$/.test(target)) {
+          // With notes at two levels, take the same one as findNoteInTree
+          const other = notes.get(target)
+          if (!other || other.depth > depth) {
+            notes.set(target, { depth, note: entry.oid })
+          }
         }
       })
     )
   }
-  await visit(oid, '')
-  return notes.sort((a, b) => compareStrings(a.target, b.target))
+  await visit(oid, '', 0)
+  return [...notes]
+    .map(([target, { note }]) => ({ target, note }))
+    .sort((a, b) => compareStrings(a.target, b.target))
 }
 
 /**
@@ -66,7 +75,7 @@ export async function listNotesInTree({ fs, cache, gitdir, oid }) {
  * @returns {Promise<string|undefined>}
  */
 export async function findNoteInTree({ fs, cache, gitdir, tree, target }) {
-  if (tree.some(entry => entry.path === target)) return target
+  if (tree.some(entry => entry.path === target && isFile(entry))) return target
 
   const directory = findDirectory(tree, target)
   if (directory === undefined) return undefined
@@ -110,7 +119,9 @@ export async function replaceNoteInTree({
   note,
 }) {
   const directory = findDirectory(tree, target)
-  tree = tree.filter(entry => entry !== directory && entry.path !== target)
+  tree = tree.filter(
+    entry => entry !== directory && !(entry.path === target && isFile(entry))
+  )
 
   if (directory !== undefined) {
     const { tree: oldSubtree } = await _readTree({
@@ -133,6 +144,10 @@ export async function replaceNoteInTree({
       tree.push({ ...directory, oid })
     }
   } else if (note !== undefined) {
+    // Don't overwrite something that is not a note
+    if (tree.some(entry => entry.path === target)) {
+      throw new AlreadyExistsError('note', target, false)
+    }
     tree.push({ mode: '100644', path: target, oid: note, type: 'blob' })
   }
   return tree

@@ -1,8 +1,14 @@
 /* eslint-env node, browser, jasmine */
-import { listNotes, readTree, removeNote } from 'isomorphic-git'
+import {
+  listNotes,
+  readTree,
+  removeNote,
+  writeBlob,
+  writeTree,
+} from 'isomorphic-git'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
-import { fanOutNotes } from './__helpers__/fanOutNotes.js'
+import { commitNotesTree, fanOutNotes } from './__helpers__/fanOutNotes.js'
 
 describe('removeNote', () => {
   it('from default branch', async () => {
@@ -86,5 +92,34 @@ describe('removeNote', () => {
     // The directory of the removed note is gone too
     const { tree } = await readTree({ fs, gitdir, oid })
     expect(tree.map(entry => entry.path)).toEqual(['68', 'f6'])
+  })
+  it('keeps a directory that has the name of a note', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-removeNote')
+    const readme = await writeBlob({ fs, gitdir, blob: Buffer.from('Hi') })
+    const directory = await writeTree({
+      fs,
+      gitdir,
+      tree: [{ mode: '100644', path: 'README', oid: readme, type: 'blob' }],
+    })
+    const target = 'f6d51b1f9a449079f6999be1fb249c359511f165'
+    const tree = [
+      { mode: '040000', path: target, oid: directory, type: 'tree' },
+    ]
+    await commitNotesTree({ fs, gitdir, tree })
+    // Test
+    const oid = await removeNote({
+      fs,
+      gitdir,
+      author: {
+        name: 'William Hilton',
+        email: 'wmhilton@gmail.com',
+        timestamp: 1578937310,
+        timezoneOffset: 300,
+      },
+      oid: target,
+    })
+    const result = await readTree({ fs, gitdir, oid })
+    expect(result.tree).toEqual(tree)
   })
 })
