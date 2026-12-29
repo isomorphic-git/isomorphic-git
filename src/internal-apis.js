@@ -54,6 +54,7 @@ export * from './utils/shasum.js'
 export * from './utils/splitLines.js'
 export * from './utils/sleep.js'
 export * from './utils/symbols.js'
+export * from './utils/unionOfIterators.js'
 
 export * from './wire/parseReceivePackResponse.js'
 export * from './wire/parseRefsAdResponse.js'

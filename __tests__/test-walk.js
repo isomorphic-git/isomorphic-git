@@ -8,6 +8,7 @@ import {
   STAGE,
   setConfig,
   add,
+  remove,
   commit,
   hashBlob,
   init,
@@ -1021,5 +1022,56 @@ describe('walk', () => {
       },
     })
     expect(result).toEqual({ content: crlf, oid: crlfOid })
+  })
+
+  it('gives each name once, in the order of git, when only some of the trees have it', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    // Git sorts U+FF08 before the emoji. The `<` operator puts the emoji first.
+    const names = ['\uff08new\uff09.txt', '\u{1f600}.txt']
+    // One folder for every mix of the two names in HEAD, the index and the
+    // working tree
+    const files = []
+    for (let mix = 1; mix < 64; mix++) {
+      const folder = `mix-${String(mix).padStart(2, '0')}`
+      names.forEach((name, i) => {
+        const [head, stage, workdir] = [0, 1, 2].map(
+          tree => ((mix >> (3 * i + tree)) & 1) === 1
+        )
+        if (head || stage || workdir) {
+          files.push({ filepath: `${folder}/${name}`, head, stage, workdir })
+        }
+      })
+    }
+    const { oid } = await hashBlob({ object: 'Hi' })
+    const stageFile = filepath =>
+      updateIndex({ fs, dir, gitdir, filepath, oid, add: true })
+    for (const { filepath, head } of files) {
+      if (head) await stageFile(filepath)
+    }
+    await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'Add the files of HEAD',
+      author: { name: 'Mr. Test', email: 'mrtest@example.com' },
+    })
+    for (const { filepath, head, stage, workdir } of files) {
+      if (head && !stage) await remove({ fs, dir, gitdir, filepath })
+      if (!head && stage) await stageFile(filepath)
+      if (workdir) await fs.write(`${dir}/${filepath}`, 'Hi')
+    }
+    // Test
+    const result = await walk({
+      fs,
+      dir,
+      gitdir,
+      trees: [TREE(), STAGE(), WORKDIR()],
+      map: async (filepath, [head, stage, workdir]) =>
+        filepath.endsWith('.txt')
+          ? { filepath, head: !!head, stage: !!stage, workdir: !!workdir }
+          : undefined,
+    })
+    expect(result).toEqual(files)
   })
 })

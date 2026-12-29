@@ -1,3 +1,5 @@
+import { compareStrings } from '../utils/compareStrings.js'
+
 // This is convenient for computing unions/joins of sorted lists.
 export class RunningMinimum {
   constructor() {
@@ -10,7 +12,8 @@ export class RunningMinimum {
     if (value === null || value === undefined) return
     if (this.value === null) {
       this.value = value
-    } else if (value < this.value) {
+    } else if (compareStrings(value, this.value) < 0) {
+      // The lists are sorted with compareStrings, so the minimum must use it too
       this.value = value
     }
   }

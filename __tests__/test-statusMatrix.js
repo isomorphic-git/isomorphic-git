@@ -5,6 +5,7 @@ import {
   statusMatrix,
   add,
   remove,
+  commit,
   hashBlob,
   updateIndex,
 } from 'isomorphic-git'
@@ -487,5 +488,25 @@ describe('statusMatrix', () => {
     // The stat info is up to date now, so the next walk has nothing to write
     await statusMatrix({ fs, dir, gitdir, filepaths })
     expect(indexWrites).toBe(1)
+  })
+
+  it('statusMatrix lists a file once when a name beside it sorts differently in UTF-16', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    // Git sorts U+FF08 before the emoji. The `<` operator puts the emoji first.
+    const wide = '\uff08new\uff09.txt'
+    const emoji = '\u{1f600}.txt'
+    const author = { name: 'Mr. Test', email: 'mrtest@example.com' }
+    await fs.write(path.join(dir, emoji), 'Hi')
+    await add({ fs, dir, gitdir, filepath: emoji })
+    await commit({ fs, dir, gitdir, message: 'Add the emoji', author })
+    await fs.write(path.join(dir, wide), 'Hi')
+    // Test
+    const filepaths = [wide, emoji]
+    const matrix = await statusMatrix({ fs, dir, gitdir, filepaths })
+    expect(matrix).toEqual([
+      [wide, 0, 2, 0],
+      [emoji, 1, 1, 1],
+    ])
   })
 })

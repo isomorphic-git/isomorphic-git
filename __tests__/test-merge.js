@@ -5,6 +5,9 @@ import {
   Errors,
   merge,
   add,
+  remove,
+  readBlob,
+  readTree,
   resolveRef,
   log,
   statusMatrix,
@@ -1619,4 +1622,56 @@ describe('merge', () => {
     // The text conflict still materialises in the working directory.
     expect(await fs.read(`${dir}/doc.txt`, 'utf8')).toContain('<<<<<<<')
   })
+
+  for (const change of ['edits', 'deletes']) {
+    it(`merge two branches where ours adds a file and theirs ${change} one that UTF-16 sorts before it`, async () => {
+      // Setup
+      const { fs, dir, gitdir } = await makeFixture('test-empty')
+      // Git sorts U+FF08 before the emoji. The `<` operator puts the emoji first.
+      const wide = '\uff08new\uff09.txt'
+      const emoji = '\u{1f600}.txt'
+      const author = {
+        name: 'Mr. Test',
+        email: 'mrtest@example.com',
+        timestamp: 1262356920,
+        timezoneOffset: -0,
+      }
+      const commitTo = (ref, parent) =>
+        gitCommit({ fs, dir, gitdir, ref, parent, message: ref, author })
+      const stage = async (filepath, content) => {
+        await fs.write(`${dir}/${filepath}`, content)
+        await add({ fs, dir, gitdir, filepath })
+      }
+      await stage('a.txt', 'a')
+      await stage(emoji, 'base')
+      const base = await commitTo('master')
+      if (change === 'edits') await stage(emoji, 'theirs')
+      else await remove({ fs, dir, gitdir, filepath: emoji })
+      await commitTo('other', [base])
+      await stage(emoji, 'base')
+      await stage(wide, 'ours')
+      await commitTo('master', [base])
+      // Test
+      await merge({
+        fs,
+        dir,
+        gitdir,
+        ours: 'master',
+        theirs: 'other',
+        author,
+      })
+      const oid = await resolveRef({ fs, gitdir, ref: 'master' })
+      const { tree } = await readTree({ fs, dir, gitdir, oid })
+      const merged = {}
+      for (const { path, oid } of tree) {
+        const { blob } = await readBlob({ fs, dir, gitdir, oid })
+        merged[path] = Buffer.from(blob).toString('utf8')
+      }
+      expect(merged).toEqual({
+        'a.txt': 'a',
+        [wide]: 'ours',
+        ...(change === 'edits' && { [emoji]: 'theirs' }),
+      })
+    })
+  }
 })
