@@ -1,3 +1,4 @@
+import { ParseError } from '../errors/ParseError.js'
 import { GitPktLine } from '../models/GitPktLine.js'
 
 /**
@@ -16,10 +17,12 @@ export async function parseListRefsResponse(stream) {
   const refs = []
 
   let line
+  let isComplete = false
   while (true) {
     line = await read()
     if (line === true) break
-    if (line === null) continue
+    isComplete = line === null
+    if (isComplete) continue
     line = line.toString('utf8').replace(/\n$/, '')
     const [oid, ref, ...attrs] = line.split(' ')
     const r = { ref, oid }
@@ -33,6 +36,9 @@ export async function parseListRefsResponse(stream) {
     }
     refs.push(r)
   }
+  // An incomplete list looks as if the server has fewer refs
+  if (stream.error) throw stream.error
+  if (!isComplete) throw new ParseError('flush-pkt', 'end of the list of refs')
 
   return refs
 }

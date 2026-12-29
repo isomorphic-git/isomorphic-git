@@ -15,6 +15,7 @@ describe('exports', () => {
         "addNote",
         "addRemote",
         "annotatedTag",
+        "blame",
         "branch",
         "checkout",
         "cherryPick",

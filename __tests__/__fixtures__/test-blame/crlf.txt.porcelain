@@ -1,0 +1,28 @@
+f4045d6e2ee53df191e4578e40533105785a153e 1 1 1
+author Alice
+author-mail <alice@example.com>
+author-time 1700086400
+author-tz +0200
+committer Alice
+committer-mail <alice@example.com>
+committer-time 1700090000
+committer-tz +0200
+summary Add files
+boundary
+filename crlf.txt
+	one
+b5ebd2cd298b0d8c2a69566b7dd07998213ec555 2 2 1
+author Carol
+author-mail <carol@example.com>
+author-time 1700259200
+author-tz +0530
+committer Carol
+committer-mail <carol@example.com>
+committer-time 1700262800
+committer-tz +0530
+summary Change and delete lines
+previous 0c7c744d93c00e1c317c06b30766b3002e34b49c crlf.txt
+filename crlf.txt
+	TWO
+f4045d6e2ee53df191e4578e40533105785a153e 3 3 1
+	three

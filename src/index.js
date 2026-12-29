@@ -8,6 +8,7 @@ import { add } from './api/add.js'
 import { addNote } from './api/addNote.js'
 import { addRemote } from './api/addRemote.js'
 import { annotatedTag } from './api/annotatedTag.js'
+import { blame } from './api/blame.js'
 import { branch } from './api/branch.js'
 import { checkout } from './api/checkout.js'
 import { cherryPick } from './api/cherryPick.js'
@@ -83,6 +84,7 @@ export {
   addNote,
   addRemote,
   annotatedTag,
+  blame,
   branch,
   cherryPick,
   checkout,
@@ -158,6 +160,7 @@ export default {
   addNote,
   addRemote,
   annotatedTag,
+  blame,
   branch,
   cherryPick,
   checkout,
