@@ -34,6 +34,7 @@ import { normalizeCommitterObject } from '../utils/normalizeCommitterObject.js'
  * @param {boolean} [args.fastForward = true] -  If false, only create merge commits.
  * @param {boolean} [args.fastForwardOnly = false] - Only perform simple fast-forward merges. (Don't create merge commits.)
  * @param {Object<string, string>} [args.headers] - Additional headers to include in HTTP requests, similar to git's `extraHeader` config
+ * @param {1 | 2} [args.protocolVersion = 1] - Which version of the Git Protocol to use. With version 2, the server sends only the refs that are needed, but it takes one more request. A server without version 2 uses version 1.
  * @param {Object} [args.author] - The details about the author.
  * @param {string} [args.author.name] - Default is `user.name` config.
  * @param {string} [args.author.email] - Default is `user.email` config.
@@ -81,6 +82,7 @@ export async function pull({
   corsProxy,
   singleBranch,
   headers = {},
+  protocolVersion = 1,
   author: _author,
   committer: _committer,
   signingKey,
@@ -128,6 +130,7 @@ export async function pull({
       corsProxy,
       singleBranch,
       headers,
+      protocolVersion,
       author,
       committer,
       signingKey,

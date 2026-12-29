@@ -934,6 +934,29 @@ describe('checkout', () => {
     )
   })
 
+  it('checkout a branch next to a tag directory keeps HEAD attached (#2572)', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-checkout')
+    const oid = await resolveRef({ fs, dir, gitdir, ref: 'HEAD' })
+    await branch({ fs, dir, gitdir, ref: 'release', checkout: false })
+    await writeRef({
+      fs,
+      dir,
+      gitdir,
+      ref: 'refs/tags/release/1.0',
+      value: oid,
+    })
+    // Test
+    await checkout({ fs, dir, gitdir, ref: 'release' })
+    // The tag makes `refs/tags/release` a directory, which comes before
+    // refs/heads/release in the lookup order. A directory is not a ref, so the
+    // lookup must go on to the branch instead of detaching HEAD.
+    expect(await currentBranch({ fs, dir, gitdir })).toEqual('release')
+    expect(await fs.read(path.join(gitdir, 'HEAD'), 'utf8')).toEqual(
+      'ref: refs/heads/release\n'
+    )
+  })
+
   it('writes .git/index once when refreshing the stat info of many files', async () => {
     // Setup
     const { fs, dir, gitdir } = await makeFixture('test-checkout')

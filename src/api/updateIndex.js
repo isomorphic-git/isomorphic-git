@@ -56,7 +56,7 @@ export async function updateIndex({
   cache = {},
   filepath,
   oid,
-  mode,
+  mode = 0o100644,
   add,
   remove,
   force,
