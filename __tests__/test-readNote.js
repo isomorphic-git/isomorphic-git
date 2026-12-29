@@ -1,8 +1,8 @@
 /* eslint-env node, browser, jasmine */
-import { Errors, readNote } from 'isomorphic-git'
+import { Errors, readNote, writeBlob } from 'isomorphic-git'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
-import { fanOutNotes } from './__helpers__/fanOutNotes.js'
+import { commitNotesTree, fanOutNotes } from './__helpers__/fanOutNotes.js'
 
 describe('readNote', () => {
   it('to a commit', async () => {
@@ -84,6 +84,26 @@ describe('readNote', () => {
         gitdir,
         oid: 'f6d51b1f9a449079f6999be1fb249c359511f165',
       })
+    } catch (err) {
+      error = err
+    }
+    expect(error).not.toBeNull()
+    expect(error instanceof Errors.NotFoundError).toBe(true)
+  })
+  it('throws if a symbolic link has the name of the note', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-readNote')
+    const target = 'f6d51b1f9a449079f6999be1fb249c359511f165'
+    const oid = await writeBlob({ fs, gitdir, blob: Buffer.from('a link') })
+    await commitNotesTree({
+      fs,
+      gitdir,
+      tree: [{ mode: '120000', path: target, oid, type: 'blob' }],
+    })
+    // Test
+    let error = null
+    try {
+      await readNote({ fs, gitdir, oid: target })
     } catch (err) {
       error = err
     }
