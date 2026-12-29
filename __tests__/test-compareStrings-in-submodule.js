@@ -54,14 +54,17 @@ describe('comparePath', () => {
     const all = [...names, ...loneSurrogates]
     for (const a of all) {
       for (const b of all) {
+        // Different names with the same bytes need a fixed order too
+        const expected = byBytes(a, b) || (a < b ? -1 : a > b ? 1 : 0)
         expect(Math.sign(comparePath({ path: a }, { path: b }))).toBe(
-          Math.sign(byBytes(a, b))
+          Math.sign(expected)
         )
       }
     }
     expect(comparePath({ path: '\udfff' }, { path: '\ufffe' })).toBe(-1)
     expect(comparePath({ path: '\ufffe' }, { path: '\udfff' })).toBe(1)
-    expect(comparePath({ path: '\ud800' }, { path: '\ufffd' })).toBe(0)
+    expect(comparePath({ path: '\ud800' }, { path: '\ufffd' })).toBe(-1)
+    expect(comparePath({ path: '\ufffd' }, { path: '\ud800' })).toBe(1)
   })
 
   it('puts a character above U+FFFF after U+FF5E', () => {

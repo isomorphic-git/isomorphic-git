@@ -1,5 +1,5 @@
 /* eslint-env node, browser, jasmine */
-import { unionOfIterators } from 'isomorphic-git/internal-apis'
+import { comparePath, unionOfIterators } from 'isomorphic-git/internal-apis'
 
 const union = lists => [
   ...unionOfIterators(lists.map(list => list[Symbol.iterator]())),
@@ -19,5 +19,20 @@ describe('utils/unionOfIterators', () => {
         .map(name => lists.map(list => (list.includes(name) ? name : null)))
       expect(union(lists)).toEqual(expected)
     }
+  })
+
+  it('gives each name once when two names have the same UTF-8 bytes', () => {
+    // The UTF-8 encoding writes a lone surrogate as U+FFFD
+    const sorted = names =>
+      names.sort((a, b) => comparePath({ path: a }, { path: b }))
+    const lists = [
+      ['\ufffd'],
+      sorted(['\ud800', '\ufffd']),
+      sorted(['\ufffd', '\ud800']),
+    ]
+    expect(union(lists)).toEqual([
+      [null, '\ud800', '\ud800'],
+      ['\ufffd', '\ufffd', '\ufffd'],
+    ])
   })
 })

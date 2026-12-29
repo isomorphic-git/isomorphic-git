@@ -18,7 +18,8 @@ function isLoneSurrogate(s, i, unit) {
  * strings, and git sorts paths in that order. The `<` operator compares UTF-16 code units,
  * so it puts a character above U+FFFF (a surrogate pair) before the characters from U+E000
  * to U+FFFF. Git puts it after them. A lone surrogate counts as U+FFFD, because the UTF-8
- * encoding of the path writes it that way.
+ * encoding of the path writes it that way. Two different strings with the same bytes still
+ * get a fixed order, so that every sorted list has them in the same order.
  *
  * @param {string} a
  * @param {string} b
@@ -45,5 +46,7 @@ export function compareStrings(a, b) {
       return x < y ? -1 : 1
     }
   }
-  return a.length < b.length ? -1 : a.length > b.length ? 1 : 0
+  if (a.length !== b.length) return a.length < b.length ? -1 : 1
+  // The bytes are the same. The strings can still differ in a lone surrogate.
+  return a < b ? -1 : a > b ? 1 : 0
 }
