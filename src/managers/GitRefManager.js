@@ -189,6 +189,8 @@ export class GitRefManager {
       actualRefsToWrite.set(translatedRef, value)
     }
     for (const [translatedRef, value] of symrefTranslations) {
+      // Write a symref after the ref it points to
+      actualRefsToWrite.delete(translatedRef)
       actualRefsToWrite.set(translatedRef, value)
     }
     // If `prune` argument is true, clear out the existing local refspec roots,

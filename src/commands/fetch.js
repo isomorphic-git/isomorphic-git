@@ -297,57 +297,6 @@ export async function _fetch({
       added.add(oid)
     }
   }
-  // Update local remote refs
-  if (singleBranch) {
-    const refs = new Map([[fullref, oid]])
-    // But wait, maybe it was a symref, like 'HEAD'!
-    // We need to save all the refs in the symref chain (sigh).
-    const symrefs = new Map()
-    let bail = 10
-    let key = fullref
-    while (bail--) {
-      const value = remoteHTTP.symrefs.get(key)
-      if (value === undefined) break
-      symrefs.set(key, value)
-      key = value
-    }
-    // final value must not be a symref but a real ref
-    const realRef = remoteRefs.get(key)
-    // There may be no ref at all if we've fetched a specific commit hash
-    if (realRef) {
-      refs.set(key, realRef)
-    }
-    const { pruned } = await GitRefManager.updateRemoteRefs({
-      fs,
-      gitdir,
-      remote,
-      refs,
-      serverRefs,
-      symrefs,
-      tags,
-      refspecs,
-      prune,
-    })
-    if (prune) {
-      response.pruned = pruned
-    }
-  } else {
-    const { pruned } = await GitRefManager.updateRemoteRefs({
-      fs,
-      gitdir,
-      remote,
-      refs: remoteRefs,
-      serverRefs,
-      symrefs: remoteHTTP.symrefs,
-      tags,
-      refspecs,
-      prune,
-      pruneTags,
-    })
-    if (prune) {
-      response.pruned = pruned
-    }
-  }
   // We need this value later for the `clone` command.
   response.HEAD = remoteHTTP.symrefs.get('HEAD')
   // AWS CodeCommit doesn't list HEAD as a symref, but we can reverse engineer it
@@ -415,9 +364,6 @@ export async function _fetch({
   }
   if (response.headers) {
     res.headers = response.headers
-  }
-  if (prune) {
-    res.pruned = response.pruned
   }
   // This is a quick fix for the empty .git/objects/pack/pack-.pack file error,
   // which due to the way `git-list-pack` works causes the program to hang when it tries to read it.
@@ -489,6 +435,57 @@ export async function _fetch({
       }
     },
   })
+  // Update local remote refs, now that the objects they point to are readable
+  if (singleBranch) {
+    const refs = new Map([[fullref, oid]])
+    // But wait, maybe it was a symref, like 'HEAD'!
+    // We need to save all the refs in the symref chain (sigh).
+    const symrefs = new Map()
+    let bail = 10
+    let key = fullref
+    while (bail--) {
+      const value = remoteHTTP.symrefs.get(key)
+      if (value === undefined) break
+      symrefs.set(key, value)
+      key = value
+    }
+    // final value must not be a symref but a real ref
+    const realRef = remoteRefs.get(key)
+    // There may be no ref at all if we've fetched a specific commit hash
+    if (realRef) {
+      refs.set(key, realRef)
+    }
+    const { pruned } = await GitRefManager.updateRemoteRefs({
+      fs,
+      gitdir,
+      remote,
+      refs,
+      serverRefs,
+      symrefs,
+      tags,
+      refspecs,
+      prune,
+    })
+    if (prune) {
+      res.pruned = pruned
+    }
+  } else {
+    const { pruned } = await GitRefManager.updateRemoteRefs({
+      fs,
+      gitdir,
+      remote,
+      refs: remoteRefs,
+      serverRefs,
+      symrefs: remoteHTTP.symrefs,
+      tags,
+      refspecs,
+      prune,
+      pruneTags,
+    })
+    if (prune) {
+      res.pruned = pruned
+    }
+  }
   return res
 }
 

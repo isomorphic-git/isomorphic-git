@@ -10,6 +10,7 @@ import {
   addRemote,
   listRefs,
   log,
+  writeRef,
 } from 'isomorphic-git'
 import http from 'isomorphic-git/http'
 import { collect, sleep } from 'isomorphic-git/internal-apis'
@@ -963,6 +964,111 @@ describe('fetch', () => {
       })
       expect(commits.length).toBe(3)
     }
+  })
+
+  describe('that stops part way', () => {
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    const ref = 'refs/remotes/origin/master'
+    // From the nth write of a file that `matches`, every write fails, as when
+    // the tab closes.
+    const stopAt = (fs, nth, matches = _ => true) => {
+      const stopped = Object.create(fs)
+      let writes = 0
+      for (const method of ['write', 'rm']) {
+        stopped[method] = async (filepath, ...rest) => {
+          if (writes < nth && matches(filepath)) writes++
+          if (writes >= nth) throw new Error('stopped')
+          return fs[method](filepath, ...rest)
+        }
+      }
+      return stopped
+    }
+
+    const nothing = async _ => {}
+    for (const { name, prepare, depth, singleBranch } of [
+      { name: 'of a new branch', prepare: nothing, singleBranch: true },
+      { name: 'of all branches', prepare: nothing, singleBranch: false },
+      {
+        name: 'of a new branch with a depth',
+        prepare: nothing,
+        depth: 2,
+        singleBranch: true,
+      },
+      {
+        name: 'of a branch fetched before',
+        prepare: async args => {
+          await fetch({ ...args, ref: 'test' })
+          const value = '5a8905a02e181fe1821068b8c0f48cb6633d5b81'
+          await writeRef({ fs: args.fs, gitdir: args.gitdir, ref, value })
+        },
+        singleBranch: true,
+      },
+      {
+        name: 'that deepens',
+        prepare: async args => {
+          await fetch({ ...args, depth: 1 })
+        },
+        depth: 2,
+        singleBranch: true,
+      },
+    ]) {
+      it(`leaves a repository that works, and that the next fetch completes: ${name}`, async () => {
+        const run = async stopNth => {
+          const { fs, dir, gitdir } = await makeFixture('test-empty')
+          const args = { http, dir, gitdir, url, singleBranch }
+          const read = async () => {
+            // Every ref that is here has its history.
+            const filepath = 'refs/remotes/origin'
+            for (const name of await listRefs({ fs, gitdir, filepath })) {
+              await log({ fs, gitdir, ref: `${filepath}/${name}` })
+            }
+            const oid = await resolveRef({ fs, gitdir, ref }).catch(() => null)
+            const commits = oid ? await log({ fs, gitdir, ref }) : []
+            return { oid, commits: commits.map(({ oid }) => oid) }
+          }
+          await prepare({ ...args, fs })
+          const before = await read()
+          const stopped = await fetch({
+            ...args,
+            fs: stopAt(fs, stopNth),
+            depth,
+          }).then(
+            () => false,
+            () => true
+          )
+          const between = await read()
+          await fetch({ ...args, fs, depth })
+          const shallow = await fs.read(`${gitdir}/shallow`, 'utf8')
+          return { before, stopped, between, after: await read(), shallow }
+        }
+        const complete = await run(Infinity)
+        expect(complete.stopped).toBe(false)
+        expect(complete.after.commits.length).toBe(depth ?? 3)
+        let nth = 1
+        for (; ; nth++) {
+          const { before, stopped, between, after, shallow } = await run(nth)
+          if (!stopped) break
+          // Nothing changed yet, or the fetch had only refs left to write.
+          expect([before, complete.after]).toContainEqual(between)
+          expect(after).toEqual(complete.after)
+          expect(shallow).toEqual(complete.shallow)
+        }
+        // At least the pack, its index and a ref
+        expect(nth).toBeGreaterThan(3)
+      })
+    }
+
+    it('does not cut the history of a later fetch without a depth', async () => {
+      const { fs, dir, gitdir } = await makeFixture('test-empty')
+      const args = { http, dir, gitdir, url, singleBranch: true }
+      const stopped = stopAt(fs, 1, filepath => filepath.endsWith('.idx'))
+      await expect(fetch({ ...args, fs: stopped, depth: 1 })).rejects.toThrow(
+        'stopped'
+      )
+      await fetch({ ...args, fs })
+      expect(await fs.read(`${gitdir}/shallow`, 'utf8')).toBeNull()
+      expect((await log({ fs, gitdir, ref })).length).toBe(3)
+    })
   })
 
   it('a shallow fetch whose reply ends early without an error leaves .git/shallow as it was', async () => {
