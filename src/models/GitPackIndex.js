@@ -203,7 +203,7 @@ export class GitPackIndex {
       hashingBytes = 0
     }
 
-    await listpack([pack], async ({ data, type, reference, offset, num }) => {
+    await listpack(pack, async ({ data, type, reference, offset, num }) => {
       if (totalObjectCount === null) totalObjectCount = num
       const percent = Math.floor(
         ((totalObjectCount - num) * 100) / totalObjectCount
