@@ -1,7 +1,8 @@
 /* eslint-env node, browser, jasmine */
-import { listNotes } from 'isomorphic-git'
+import { listNotes, readTree, resolveRef } from 'isomorphic-git'
 
 import { makeFixtureAsSubmodule } from './__helpers__/FixtureFSSubmodule.js'
+import { commitNotesTree, fanOutNotes } from './__helpers__/fanOutNotes.js'
 
 describe('listNotes', () => {
   it('from default branch', async () => {
@@ -56,5 +57,42 @@ describe('listNotes', () => {
     })
     expect(notes.length).toBe(0)
     expect(notes).toEqual([])
+  })
+  it.each([1, 2])('from %i levels of directories', async depth => {
+    // Setup
+    const { fs, gitdir } = await makeFixtureAsSubmodule('test-listNotes')
+    const notes = await listNotes({ fs, gitdir })
+    await fanOutNotes({ fs, gitdir, depth })
+    // Test
+    expect(notes.length).toBe(3)
+    expect(await listNotes({ fs, gitdir })).toEqual(notes)
+  })
+  it('skips files that are not notes', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixtureAsSubmodule('test-listNotes')
+    const notes = await listNotes({ fs, gitdir })
+    const oid = await resolveRef({ fs, gitdir, ref: 'refs/notes/commits' })
+    const { tree } = await readTree({ fs, gitdir, oid })
+    tree.push({ ...tree[0], path: 'README' })
+    // a symbolic link
+    tree.push({ ...tree[0], path: '0'.repeat(40), mode: '120000' })
+    await commitNotesTree({ fs, gitdir, tree })
+    // Test
+    expect(await listNotes({ fs, gitdir })).toEqual(notes)
+  })
+  it('lists a note only once if it is at two levels', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixtureAsSubmodule('test-listNotes')
+    const notes = await listNotes({ fs, gitdir })
+    const oid = await resolveRef({ fs, gitdir, ref: 'refs/notes/commits' })
+    const { tree } = await readTree({ fs, gitdir, oid })
+    const fannedOut = await readTree({
+      fs,
+      gitdir,
+      oid: await fanOutNotes({ fs, gitdir }),
+    })
+    await commitNotesTree({ fs, gitdir, tree: [...tree, ...fannedOut.tree] })
+    // Test
+    expect(await listNotes({ fs, gitdir })).toEqual(notes)
   })
 })

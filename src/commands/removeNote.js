@@ -4,6 +4,7 @@ import { _readTree } from '../commands/readTree.js'
 import { _writeTree } from '../commands/writeTree.js'
 import { NotFoundError } from '../errors/NotFoundError.js'
 import { GitRefManager } from '../managers/GitRefManager.js'
+import { replaceNoteInTree } from '../utils/notesTree.js'
 
 /**
  * @param {object} args
@@ -57,10 +58,15 @@ export async function _removeNote({
     gitdir,
     oid: parent || '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
   })
-  let tree = result.tree
 
   // Remove the note blob entry from the tree
-  tree = tree.filter(entry => entry.path !== oid)
+  const tree = await replaceNoteInTree({
+    fs,
+    cache,
+    gitdir,
+    tree: result.tree,
+    target: oid,
+  })
 
   // Create the new note tree
   const treeOid = await _writeTree({
