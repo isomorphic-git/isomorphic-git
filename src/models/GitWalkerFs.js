@@ -4,6 +4,7 @@ import { compareStats } from '../utils/compareStats.js'
 import { hasCrlfInIndex } from '../utils/hasCrlfInIndex.js'
 import { join } from '../utils/join.js'
 import { normalizeStats } from '../utils/normalizeStats.js'
+import { posixifyPathBuffer } from '../utils/posixifyPathBuffer.js'
 import { shasum } from '../utils/shasum.js'
 
 import { GitObject } from './GitObject.js'
@@ -121,6 +122,8 @@ export class GitWalkerFs {
         let content
         if ((await entry.mode()) >> 12 === 0b1010) {
           content = await fs.readlink(`${dir}/${entry._fullpath}`)
+          // `add` stores the link text with forward slashes.
+          if (content !== null) content = posixifyPathBuffer(content)
         } else {
           const config = await this._getGitConfig(fs, gitdir)
           const autocrlf = await config.get('core.autocrlf')
@@ -128,6 +131,11 @@ export class GitWalkerFs {
             autocrlf,
             hasCrlfInIndex: () => this._hasCrlfInIndex(entry),
           })
+        }
+        // The entry disappeared after lstat, so there is nothing to hash.
+        if (content === null) {
+          entry._content = undefined
+          return entry._content
         }
         // workaround for a BrowserFS edge case
         entry._actualSize = content.length

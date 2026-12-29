@@ -5,6 +5,7 @@ import { STAGE } from '../commands/STAGE.js'
 import { TREE } from '../commands/TREE.js'
 import { WORKDIR } from '../commands/WORKDIR.js'
 import { _walk } from '../commands/walk.js'
+import { GitConfigManager } from '../managers/GitConfigManager.js'
 import { GitIgnoreManager } from '../managers/GitIgnoreManager.js'
 import { FileSystem } from '../models/FileSystem.js'
 import { assertParameter } from '../utils/assertParameter.js'
@@ -240,7 +241,38 @@ export async function statusMatrix({
         } else if (workdirType === 'blob') {
           workdirOid = await workdir.oid()
         }
-        const entry = [undefined, headOid, workdirOid, stageOid]
+        // Equal content is not enough when the entry type differs: a symlink
+        // and a plain file holding its link text are different entries.
+        const isLink = async walkerEntry =>
+          (await walkerEntry.mode()) >> 12 === 0b1010
+        const headIsLink = headOid !== undefined && (await isLink(head))
+        const stageIsLink = stageOid !== undefined && (await isLink(stage))
+        const key = (oid, link) => (link ? `${oid}:symlink` : oid)
+        let workdirKey = workdirOid
+        if (workdirOid !== undefined && workdirOid !== '42') {
+          if (await isLink(workdir)) {
+            workdirKey = key(workdirOid, true)
+          } else if (headIsLink || stageIsLink) {
+            // With core.symlinks false git checks symlinks out as plain files
+            // that hold the link text, so such a file still matches them.
+            const config = await GitConfigManager.get({
+              fs,
+              gitdir: updatedGitdir,
+            })
+            const plainLinks = (await config.get('core.symlinks')) === false
+            if (stageOid === workdirOid && (!stageIsLink || plainLinks)) {
+              workdirKey = key(workdirOid, stageIsLink)
+            } else if (headOid === workdirOid && headIsLink && plainLinks) {
+              workdirKey = key(workdirOid, true)
+            }
+          }
+        }
+        const entry = [
+          undefined,
+          key(headOid, headIsLink),
+          workdirKey,
+          key(stageOid, stageIsLink),
+        ]
         const result = entry.map(value => entry.indexOf(value))
         result.shift() // remove leading undefined entry
         return [filepath, ...result]
