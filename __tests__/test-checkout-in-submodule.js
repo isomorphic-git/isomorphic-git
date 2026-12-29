@@ -18,6 +18,8 @@ import {
   annotatedTag,
   resolveRef,
   readCommit,
+  writeBlob,
+  writeTree,
   writeTag,
   writeRef,
   init,
@@ -1791,5 +1793,52 @@ describe('checkout', () => {
       force: true,
     })
     expect(await fs.read(`${dir}/d/file`, 'utf8')).toBe('hello')
+  })
+
+  it('bounds concurrent blob reads during a default checkout (#957)', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-init')
+    const repo = { fs, dir, gitdir }
+    await init({ ...repo, defaultBranch: 'main' })
+    const oid = await writeBlob({ ...repo, blob: new Uint8Array([42]) })
+    const files = Array.from({ length: 125 }, (_, i) => `file-${i}`).sort()
+    const tree = await writeTree({
+      ...repo,
+      tree: files.map(path => ({ path, mode: '100644', type: 'blob', oid })),
+    })
+    await commit({
+      ...repo,
+      tree,
+      author: { name: 'Test', email: 'test@example.com' },
+      message: 'Many files sharing one blob',
+    })
+
+    // Measure overlapping reads without changing the process file limit.
+    const read = fs.read.bind(fs)
+    const blobPath = `/objects/${oid.slice(0, 2)}/${oid.slice(2)}`
+    let pending = 0
+    let peak = 0
+    fs.read = async (filepath, ...args) => {
+      if (!filepath.endsWith(blobPath)) return read(filepath, ...args)
+      peak = Math.max(peak, ++pending)
+      try {
+        return await read(filepath, ...args)
+      } finally {
+        pending--
+      }
+    }
+    const progress = []
+    await checkout({
+      ...repo,
+      ref: 'main',
+      onProgress: ({ phase, loaded }) => {
+        if (phase === 'Updating workdir') progress.push(loaded)
+      },
+    })
+
+    expect(peak).toBeGreaterThan(0)
+    expect(peak).toBeLessThanOrEqual(100)
+    expect(progress).toEqual(files.map((_, i) => i + 1))
+    expect(await listFiles(repo)).toEqual(files)
+    expect(await fs.readdir(dir)).toEqual(expect.arrayContaining(files))
   })
 })
