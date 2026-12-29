@@ -63,6 +63,14 @@ export async function _checkout({
   nonBlocking = false,
   batchSize = DEFAULT_BATCH_SIZE,
 }) {
+  if (
+    !noCheckout &&
+    nonBlocking &&
+    (!Number.isInteger(batchSize) || batchSize < 1)
+  ) {
+    throw new RangeError('batchSize must be a positive integer')
+  }
+
   // oldOid is defined only if onPostCheckout hook is attached
   let oldOid
   if (onPostCheckout) {

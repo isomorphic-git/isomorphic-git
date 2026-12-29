@@ -24,7 +24,7 @@ Checkout a branch
 | track                              | boolean = true            | If false, will not set the remote branch tracking information. Defaults to true.                                                                                           |
 | cache                              | object                    | a [cache](cache.md) object                                                                                                                                                 |
 | nonBlocking                        | boolean = false           | If true, will use non-blocking file system operations to allow for better performance in certain environments (For example, in Browsers)                                   |
-| batchSize                          | number = 100              | If args.nonBlocking is true, batchSize is the number of files to process at a time avoid blocking the executing thread. The default value of 100 is a good starting point. |
+| batchSize                          | number = 100              | When nonBlocking is true, this positive integer sets the number of files to process at a time during checkout.                                                             |
 | return                             | Promise\<void\>           | Resolves successfully when filesystem operations are complete                                                                                                              |
 
 If the branch already exists it will check out that branch. Otherwise, it will create a new remote tracking branch set to track the remote branch of that name.

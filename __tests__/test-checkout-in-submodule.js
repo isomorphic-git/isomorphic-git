@@ -1841,4 +1841,24 @@ describe('checkout', () => {
     expect(await listFiles(repo)).toEqual(files)
     expect(await fs.readdir(dir)).toEqual(expect.arrayContaining(files))
   })
+
+  it('rejects an invalid batch size before changing the workdir', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-checkout')
+    const before = await fs.readdir(dir)
+    const branch = await currentBranch({ fs, dir, gitdir })
+    for (const batchSize of [NaN, 0, -1, 1.5, Infinity]) {
+      await expect(
+        checkout({
+          fs,
+          dir,
+          gitdir,
+          ref: 'test-branch',
+          nonBlocking: true,
+          batchSize,
+        })
+      ).rejects.toThrow('batchSize must be a positive integer')
+    }
+    expect(await fs.readdir(dir)).toEqual(before)
+    expect(await currentBranch({ fs, dir, gitdir })).toBe(branch)
+  })
 })
