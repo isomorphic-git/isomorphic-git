@@ -1201,6 +1201,43 @@ describe('stash with the ref in the packed-refs file', () => {
     expect(await hasRef()).toBe(false)
   })
 
+  it('stash drop with an invalid index', async () => {
+    const { fs, dir, gitdir, hasRef, reflogPath } = await setup()
+    await fs.write(reflogPath, '')
+
+    let error = null
+    try {
+      await stash({ fs, dir, gitdir, op: 'drop', refIdx: NaN })
+    } catch (err) {
+      error = err
+    }
+    expect(error.code).toEqual(Errors.InvalidRefNameError.code)
+    expect(await hasRef()).toBe(true)
+  })
+
+  it('stash drop keeps the ref if the stash log cannot be written', async () => {
+    const { fs, dir, gitdir, reflogPath } = await setup()
+    const { write } = fs
+    fs.write = async (path, ...args) => {
+      if (path === reflogPath) throw new Error('no permission')
+      return write.call(fs, path, ...args)
+    }
+
+    let error = null
+    try {
+      await stash({ fs, dir, gitdir, op: 'drop' })
+    } catch (err) {
+      error = err
+    }
+    fs.write = write
+    expect(error.message).toEqual('no permission')
+
+    await stash({ fs, dir, gitdir, op: 'pop' })
+    expect(await fs.read(`${dir}/a.txt`, 'utf8')).toEqual(
+      'stashed changes - two'
+    )
+  })
+
   it('stash clear', async () => {
     const { fs, dir, gitdir, hasRef } = await setup()
 

@@ -141,7 +141,7 @@ export class GitStashManager {
     const stashEntries = await this.readStashReflogs({ parsed: false })
     if (refIdx !== 0) {
       // non-default case, throw exceptions if not valid
-      if (refIdx < 0 || refIdx > stashEntries.length - 1) {
+      if (!(refIdx >= 0 && refIdx < stashEntries.length)) {
         throw new InvalidRefNameError(
           `stash@${refIdx}`,
           'number that is in range of [0, num of stash pushed]'

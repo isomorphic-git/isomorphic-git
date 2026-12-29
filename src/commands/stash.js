@@ -181,13 +181,10 @@ export async function _stashDrop({ fs, dir, gitdir, refIdx = 0 }) {
   if (!stashCommit.commit) {
     return // no stash found
   }
-  // remove stash ref first
-  await stashMgr.deleteStashRef()
-
   // read from stash reflog and list the stash commits
   const reflogEntries = await stashMgr.readStashReflogs({ parsed: false })
   if (!reflogEntries.length) {
-    return // no stash reflog entry
+    return stashMgr.deleteStashRef() // no stash reflog entry, only the ref
   }
 
   // remove the specified stash reflog entry from reflogEntries, then update the stash reflog
@@ -207,6 +204,7 @@ export async function _stashDrop({ fs, dir, gitdir, refIdx = 0 }) {
     } else {
       // remove the stash reflog file if no entry left
       await fs.rm(stashReflogPath)
+      await stashMgr.deleteStashRef()
     }
   })
 }
