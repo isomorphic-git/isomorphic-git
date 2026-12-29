@@ -1004,6 +1004,128 @@ describe('stash list', () => {
       'stash@{0}: test custom message: 3ca31f1 initial commit',
     ])
   })
+
+  it('stash list with a commit message of more than one line', async () => {
+    const { fs, dir, gitdir } = await makeFixtureStash('listMultiline')
+    await addUserConfig(fs, dir, gitdir)
+    await fs.write(`${dir}/a.txt`, 'committed changes - a')
+    await add({ fs, dir, gitdir, filepath: 'a.txt' })
+    const oid = await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'title\n\nfirst line\nsecond line\n',
+    })
+
+    await fs.write(`${dir}/a.txt`, 'stashed changes - a')
+    await stash({ fs, dir, gitdir })
+    await fs.write(`${dir}/a.txt`, 'more stashed changes - a')
+    await stash({ fs, dir, gitdir, message: 'two\nlines' })
+
+    expect(await stash({ fs, dir, gitdir, op: 'list' })).toEqual([
+      `stash@{0}: two lines: ${oid.slice(0, 7)} title`,
+      `stash@{1}: WIP on master: ${oid.slice(0, 7)} title`,
+    ])
+
+    await stash({ fs, dir, gitdir, op: 'pop' })
+    const aContent = await fs.read(`${dir}/a.txt`, 'utf8')
+    expect(aContent).toEqual('more stashed changes - a')
+    expect(await stash({ fs, dir, gitdir, op: 'list' })).toEqual([
+      `stash@{0}: WIP on master: ${oid.slice(0, 7)} title`,
+    ])
+  })
+
+  it('stash list skips lines that are not entries', async () => {
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-stash')
+    await addUserConfig(fs, dir, gitdir)
+    await fs.write(`${dir}/a.txt`, 'stashed changes - a')
+    await stash({ fs, dir, gitdir })
+    // older versions also wrote the body of the commit message
+    const logPath = `${gitdirsmfullpath}/logs/refs/stash`
+    const log = await fs.read(logPath, 'utf8')
+    await fs.write(logPath, `${log}\nbody of the commit message\n\n`)
+
+    expect(await stash({ fs, dir, gitdir, op: 'list' })).toEqual([
+      'stash@{0}: WIP on master: 3ca31f1 initial commit',
+    ])
+    await stash({ fs, dir, gitdir, op: 'pop' })
+    const aContent = await fs.read(`${dir}/a.txt`, 'utf8')
+    expect(aContent).toEqual('stashed changes - a')
+  })
+
+  it('writes a stash log that canonical git can read', async () => {
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-stash')
+    await addUserConfig(fs, dir, gitdir)
+    const oids = []
+    for (const message of ['one', 'two', 'three']) {
+      await fs.write(`${dir}/a.txt`, `stashed changes - ${message}`)
+      oids.push(await stash({ fs, dir, gitdir, message }))
+    }
+    const logPath = `${gitdirsmfullpath}/logs/refs/stash`
+    const readLog = async () => {
+      const log = await fs.read(logPath, 'utf8')
+      expect(log.endsWith('\n')).toBe(true)
+      return log
+        .trimEnd()
+        .split('\n')
+        .map(line => line.replace(/ \d+ [+-]\d{4}\t.*/, ''))
+    }
+    const nullOid = '0'.repeat(40)
+
+    // each entry starts with the oid of the entry before it
+    expect(await readLog()).toEqual([
+      `${nullOid} ${oids[0]} stash tester <test@stash.com>`,
+      `${oids[0]} ${oids[1]} stash tester <test@stash.com>`,
+      `${oids[1]} ${oids[2]} stash tester <test@stash.com>`,
+    ])
+
+    await stash({ fs, dir, gitdir, op: 'drop', refIdx: 1 })
+    expect(await readLog()).toEqual([
+      `${nullOid} ${oids[0]} stash tester <test@stash.com>`,
+      `${oids[0]} ${oids[2]} stash tester <test@stash.com>`,
+    ])
+  })
+
+  it('writes a stash log for a user name with special characters', async () => {
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-stash')
+    await addUserConfig(fs, dir, gitdir)
+    const value = 'stash\ttester <2>'
+    await setConfig({ fs, dir, gitdir, path: 'user.name', value })
+    await fs.write(`${dir}/a.txt`, 'stashed changes - a')
+    await stash({ fs, dir, gitdir })
+
+    const log = await fs.read(`${gitdirsmfullpath}/logs/refs/stash`, 'utf8')
+    expect(log).toContain(' stash tester 2 <test@stash.com> ')
+    expect(await stash({ fs, dir, gitdir, op: 'list' })).toEqual([
+      'stash@{0}: WIP on master: 3ca31f1 initial commit',
+    ])
+  })
+
+  it('repairs the entries of older versions in the stash log', async () => {
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-stash')
+    await addUserConfig(fs, dir, gitdir)
+    const nullOid = '0'.repeat(40)
+    const head = '3ca31f1'.padEnd(40, '0')
+    const logPath = `${gitdirsmfullpath}/logs/refs/stash`
+    await fs.write(
+      logPath,
+      `${nullOid} ${head} stashtester test@stash.com 1700000000 +0000\tone\n\n`
+    )
+    await fs.write(`${dir}/a.txt`, 'stashed changes - a')
+    const oid = await stash({ fs, dir, gitdir, message: 'two' })
+
+    const log = await fs.read(logPath, 'utf8')
+    expect(log.split('\n')[0]).toEqual(
+      `${nullOid} ${head} stashtester <test@stash.com> 1700000000 +0000\tone`
+    )
+    expect(log.split('\n')[1].startsWith(`${head} ${oid} stash tester <`)).toBe(
+      true
+    )
+  })
 })
 
 describe('stash drop', () => {

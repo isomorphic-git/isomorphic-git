@@ -6,6 +6,7 @@ import { readCommit } from '../api/readCommit.js'
 import { NotFoundError } from '../errors/NotFoundError.js'
 import { GitRefManager } from '../managers/GitRefManager.js'
 import { GitStashManager } from '../managers/GitStashManager.js'
+import { GitRefStash } from '../models/GitRefStash.js'
 import {
   writeTreeChanges,
   applyTreeChanges,
@@ -39,7 +40,11 @@ async function _createStashCommit({ fs, dir, gitdir, message = '' }) {
   })
 
   const headCommitObj = await readCommit({ fs, dir, gitdir, oid: headCommit })
+  // like canonical git, only use the subject of the commit message
   const headMsg = headCommitObj.commit.message
+    .trim()
+    .split(/\n\s*\n/)[0]
+    .replace(/\s*\n\s*/g, ' ')
 
   const stashCommitParents = [headCommit]
   let stashCommitTree = null
@@ -203,7 +208,7 @@ export async function _stashDrop({ fs, dir, gitdir, refIdx = 0 }) {
     if (reflogEntries.length) {
       await fs.write(
         stashReflogPath,
-        reflogEntries.reverse().join('\n') + '\n',
+        GitRefStash.renderStashReflog(reflogEntries.reverse()),
         'utf8'
       )
       const lastStashCommit =
