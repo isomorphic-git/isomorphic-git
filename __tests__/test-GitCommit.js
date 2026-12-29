@@ -32,7 +32,7 @@ describe('GitCommit', () => {
   it('removes both hash signature headers while retaining other headers', () => {
     const headers = `tree ${firstTree}\nauthor Alice <alice@example.com> 1 +0000\ncommitter Alice <alice@example.com> 1 +0000`
     const extra =
-      'encoding UTF-8\nx-extra metadata\r\n continued metadata\ngpgsig-sha256-extra retained'
+      'encoding UTF-8\nx-extra metadata\r\n continued metadata\nx-gpgsig-sha256 retained'
     const sha1Signature =
       'gpgsig signature\n continuation\n another continuation'
     const sha256Signature =
@@ -50,6 +50,89 @@ describe('GitCommit', () => {
           `${signedHeaders.join('\n')}\n\n${message}`
         ).withoutSignature()
       ).toEqual(payload)
+    }
+  })
+
+  it('drops every header whose name starts with gpgsig, as git does', () => {
+    const headers = `tree ${firstTree}\nauthor Alice <alice@example.com> 1 +0000\ncommitter Alice <alice@example.com> 1 +0000`
+    const signature = 'gpgsig signature\n continuation'
+    const other = 'gpgsig-sha256-extra dropped\n continuation\ngpgsigx dropped'
+    const message = 'Message\n\ngpgsigx part of the message\n'
+    for (const signedHeaders of [
+      `${headers}\n${signature}\n${other}`,
+      `${headers}\n${other}\n${signature}`,
+    ]) {
+      expect(
+        GitCommit.from(
+          `${signedHeaders}\nencoding UTF-8\n\n${message}`
+        ).withoutSignature()
+      ).toEqual(`${headers}\nencoding UTF-8\n\n${message}`)
+    }
+  })
+
+  it('reads a commit that ends at its headers', () => {
+    const headers = `tree ${firstTree}\nauthor Alice <alice@example.com> 1 +0000\ncommitter Alice <alice@example.com> 1 +0000`
+    const signature = 'gpgsig signature\n continuation'
+    const withEmptyMessage = GitCommit.from(`${headers}\n\n`).parse()
+    for (const newline of ['\n', '']) {
+      const commit = GitCommit.from(headers + newline)
+      expect(commit.parse()).toEqual(withEmptyMessage)
+      expect(commit.withoutSignature()).toEqual(headers + newline)
+    }
+    for (const newline of ['\n', '']) {
+      const signed = GitCommit.from(`${headers}\n${signature}${newline}`)
+      expect(signed.withoutSignature()).toEqual(`${headers}\n`)
+      expect(signed.parse()).toEqual({
+        ...withEmptyMessage,
+        gpgsig: 'signature\ncontinuation',
+      })
+    }
+  })
+
+  it('signs the payload that the signed commit returns', async () => {
+    const headers = `tree ${firstTree}\nauthor Alice <alice@example.com> 1 +0000\ncommitter Alice <alice@example.com> 1 +0000`
+    for (const end of [
+      '',
+      '\n',
+      '\n\n',
+      '\n\nMessage',
+      '\n\nMessage\n',
+      '\n\n\nMessage\r\n\n',
+    ]) {
+      const payloads = []
+      const signed = await GitCommit.sign(
+        GitCommit.from(headers + end),
+        ({ payload }) => {
+          payloads.push(payload)
+          return { signature: 'signature\ncontinuation\n' }
+        },
+        'key'
+      )
+      expect(signed.parse().gpgsig).toEqual('signature\ncontinuation')
+      expect(payloads).toEqual([signed.withoutSignature()])
+    }
+  })
+
+  it('replaces the old signature when signing again', async () => {
+    const headers = `tree ${firstTree}\nauthor Alice <alice@example.com> 1 +0000\ncommitter Alice <alice@example.com> 1 +0000`
+    const old = 'gpgsig old\n signature'
+    for (const end of [
+      `\n${old}\n\nMessage\n`,
+      `\n${old}\nencoding UTF-8\ngpgsig-sha256 old\n\nMessage\n`,
+      `\n${old}\n`,
+    ]) {
+      const payloads = []
+      const signed = await GitCommit.sign(
+        GitCommit.from(headers + end),
+        ({ payload }) => {
+          payloads.push(payload)
+          return { signature: 'new\nsignature\n' }
+        },
+        'key'
+      )
+      expect(signed.render().match(/^gpgsig.*/gm)).toEqual(['gpgsig new'])
+      expect(signed.parse().gpgsig).toEqual('new\nsignature')
+      expect(payloads).toEqual([signed.withoutSignature()])
     }
   })
 

@@ -50,12 +50,15 @@ export class GitCommit {
     return Object.assign({ message: this.message() }, this.headers())
   }
 
+  // A commit without a message can end at its headers, with no blank line.
   static justMessage(commit) {
-    return normalizeNewlines(commit.slice(commit.indexOf('\n\n') + 2))
+    const end = commit.indexOf('\n\n')
+    return normalizeNewlines(end === -1 ? '' : commit.slice(end + 2))
   }
 
   static justHeaders(commit) {
-    return commit.slice(0, commit.indexOf('\n\n'))
+    const end = commit.indexOf('\n\n')
+    return end === -1 ? commit.replace(/\n$/, '') : commit.slice(0, end)
   }
 
   parseHeaders() {
@@ -146,18 +149,20 @@ export class GitCommit {
   /** Return the verification payload without signature headers, preserving the stored content. */
   withoutSignature() {
     const commit = this._commit
+    const blankLine = commit.indexOf('\n\n')
+    const end = blankLine === -1 ? commit.length : blankLine + 1
+    // Keep the newline of each line, so that a dropped line takes only its own.
+    // The last line of a commit that ends at its headers can have none.
+    const lines = commit.slice(0, end).match(/[^\n]*\n|[^\n]+/g) || []
     let inSignature = false
-    const headers = GitCommit.justHeaders(commit)
-      .split('\n')
+    const headers = lines
       .filter(line => {
-        if (!line.startsWith(' ')) {
-          inSignature =
-            line.startsWith('gpgsig ') || line.startsWith('gpgsig-sha256 ')
-        }
+        // Like git, drop every header whose name starts with `gpgsig`.
+        if (!line.startsWith(' ')) inSignature = line.startsWith('gpgsig')
         return !inSignature
       })
-      .join('\n')
-    return headers + '\n\n' + commit.slice(commit.indexOf('\n\n') + 2)
+      .join('')
+    return headers + commit.slice(end)
   }
 
   isolateSignature() {
@@ -170,12 +175,15 @@ export class GitCommit {
   }
 
   static async sign(commit, sign, secretKey) {
-    const payload = commit.withoutSignature()
-    const message = GitCommit.justMessage(commit._commit)
+    // Start without the old signature, so that signing again replaces it.
+    const unsigned = commit.withoutSignature()
+    const headers = GitCommit.justHeaders(unsigned)
+    const message = GitCommit.justMessage(unsigned)
+    // Sign the text that `withoutSignature` returns for the signed commit.
+    const payload = headers + '\n\n' + message
     let { signature } = await sign({ payload, secretKey })
     // renormalize the line endings to the one true line-ending
     signature = normalizeNewlines(signature)
-    const headers = GitCommit.justHeaders(commit._commit)
     const signedCommit =
       headers + '\n' + 'gpgsig' + indent(signature) + '\n' + message
     // return a new commit object
