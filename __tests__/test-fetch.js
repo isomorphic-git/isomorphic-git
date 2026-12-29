@@ -10,6 +10,8 @@ import {
   addRemote,
   listRefs,
   log,
+  readObject,
+  writeObject,
   writeRef,
 } from 'isomorphic-git'
 import http from 'isomorphic-git/http'
@@ -1015,6 +1017,85 @@ describe('fetch', () => {
     expect(await fs.read(`${gitdir}/shallow`, 'utf8')).toBeNull()
     const commits = await log({ fs, gitdir, ref: 'refs/remotes/origin/master' })
     expect(commits.length).toBe(3)
+  })
+
+  it('a fetch does not lose the history below a shallow commit whose pack index cannot be read', async () => {
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    const ref = 'refs/remotes/origin/master'
+    const tip = '97c024f73eaab2781bf3691597bc7c833cb0e22f'
+    const boundary = 'c82587c97be8f9a10088590e06c9d0f767ed5c4a'
+    for (const { name, times, moves, told } of [
+      { name: 'one read fails', times: 1, told: true },
+      {
+        name: 'git gc moves it to another pack',
+        times: 1,
+        moves: true,
+        told: true,
+      },
+      { name: 'every read fails', times: Infinity, told: false },
+    ]) {
+      const { fs, dir, gitdir } = await makeFixture('test-empty')
+      const args = { dir, gitdir, url, singleBranch: true }
+      await fetch({ ...args, fs, http, depth: 2 })
+      // The tip is readable without the index.
+      const { object } = await readObject({
+        fs,
+        gitdir,
+        oid: tip,
+        format: 'content',
+      })
+      await writeObject({
+        fs,
+        gitdir,
+        type: 'commit',
+        object,
+        format: 'content',
+      })
+      const failingFs = Object.create(fs)
+      let failed = 0
+      failingFs.read = async (filepath, ...rest) => {
+        if (filepath.endsWith('.idx') && failed < times) {
+          failed++
+          if (!moves) throw new Error('EIO')
+          const moved = `${gitdir}/objects/pack/pack-${'e'.repeat(40)}`
+          for (const extension of ['.pack', '.idx']) {
+            const old = filepath.replace(/\.idx$/, extension)
+            await fs.write(`${moved}${extension}`, await fs.read(old))
+            await fs.rm(old)
+          }
+        }
+        return fs.read(filepath, ...rest)
+      }
+      let sent = ''
+      const recordingHttp = {
+        async request(request) {
+          if (request.body) {
+            const body = Buffer.from(await collect(request.body))
+            sent += body.toString('utf8')
+            request = { ...request, body: [body] }
+          }
+          return http.request(request)
+        },
+      }
+      await fetch({
+        ...args,
+        fs: failingFs,
+        http: recordingHttp,
+        ref,
+        remoteRef: 'master',
+        cache: {},
+      })
+      expect(failed).toBeGreaterThan(0)
+      // The server leaves out what a `have` covers, so a `have` is safe only
+      // if the server knows where the history here ends.
+      expect({
+        name,
+        shallow: sent.includes(`shallow ${boundary}`),
+        have: sent.includes(`have ${tip}`),
+      }).toEqual({ name, shallow: told, have: told })
+      const commits = await log({ fs, gitdir, ref })
+      expect(commits.length).toBe(2)
+    }
   })
 
   it('a fetch repairs the empty pack index of a fetch that stopped', async () => {

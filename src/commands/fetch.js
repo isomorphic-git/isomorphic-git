@@ -13,6 +13,7 @@ import { GitShallowManager } from '../managers/GitShallowManager.js'
 import { GitCommit } from '../models/GitCommit.js'
 import { GitPackIndex } from '../models/GitPackIndex.js'
 import { hasObject } from '../storage/hasObject.js'
+import { hasObjectLoose } from '../storage/hasObjectLoose.js'
 import { _readObject as readObject } from '../storage/readObject.js'
 import { readPackIndex } from '../storage/readPackIndex.js'
 import { abbreviateRef } from '../utils/abbreviateRef.js'
@@ -254,14 +255,15 @@ export async function _fetch({
   const packsBefore = await fs.readdir(join(gitdir, 'objects/pack'))
   // A fetch that stopped before its objects were readable can leave commits in
   // .git/shallow that are not here. Do not tell the remote that we have those.
-  const oids = new Set()
-  for (const oid of await GitShallowManager.read({ fs, gitdir })) {
-    // The server sends again what we do not tell it about, so when an index
-    // cannot be read, take the commit for missing.
-    if (await hasObject({ fs, cache, gitdir, oid }).catch(() => false)) {
-      oids.add(oid)
-    }
-  }
+  const { found: oids, unsure } = await findShallows({
+    fs,
+    cache,
+    gitdir,
+    oids: await GitShallowManager.read({ fs, gitdir }),
+  })
+  // With a `have`, the server leaves out the history of that commit, and also a
+  // shallow commit in it that we do not tell it about. Without, it sends all.
+  if (unsure) haves = []
   const shallows = remoteHTTP.capabilities.has('shallow') ? [...oids] : []
   const packstream = writeUploadPackRequest({
     capabilities,
@@ -484,6 +486,55 @@ export async function _fetch({
     }
   }
   return res
+}
+
+// Which of the shallow commits are here. `unsure` means that others may be here
+// too, in a pack whose index cannot be read.
+async function findShallows({ fs, cache, gitdir, oids }) {
+  const found = new Set()
+  let unsure = false
+  // A read can fail once, and `git gc` can move the objects to another pack after
+  // the packs were listed, so look again before a commit counts as missing.
+  for (const lastTry of [false, true]) {
+    const missing = new Set([...oids].filter(oid => !found.has(oid)))
+    for (const oid of missing) {
+      if (await hasObjectLoose({ fs, gitdir, oid })) {
+        found.add(oid)
+        missing.delete(oid)
+      }
+    }
+    unsure = false
+    // Listed once for all the commits, because there can be many
+    const filenames = await fs.readdir(join(gitdir, 'objects/pack'))
+    for (const name of filenames.filter(name => name.endsWith('.idx'))) {
+      if (missing.size === 0) return { found, unsure: false }
+      const filename = join(gitdir, 'objects/pack', name)
+      try {
+        const pack = await readPackIndex({
+          fs,
+          cache,
+          filename,
+          getExternalRefDelta: oid => readObject({ fs, cache, gitdir, oid }),
+        })
+        if (pack) {
+          for (const oid of missing) {
+            if (pack.offsets.has(oid)) {
+              found.add(oid)
+              missing.delete(oid)
+            }
+          }
+        } else if (!lastTry || (await fs.lstat(filename))?.size > 0) {
+          // An empty index, which a fetch that stopped can leave, has no commits
+          unsure = true
+        }
+      } catch (err) {
+        unsure = true
+      }
+    }
+    if (missing.size === 0) unsure = false
+    if (!unsure) break
+  }
+  return { found, unsure }
 }
 
 // The indexes of the packs that other fetches stored while this one was running.
