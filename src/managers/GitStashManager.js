@@ -189,10 +189,12 @@ export class GitStashManager {
     const filepath = this.refLogsStashPath
 
     await acquireLock(filepath, async () => {
-      const appendTo = (await this.fs.exists(filepath))
-        ? await this.fs.read(filepath, 'utf8')
-        : ''
-      await this.fs.write(filepath, appendTo + entry, 'utf8')
+      const entries = await this.readStashReflogs({ parsed: false })
+      await this.fs.write(
+        filepath,
+        GitRefStash.renderStashReflog([...entries.reverse(), entry]),
+        'utf8'
+      )
     })
   }
 
