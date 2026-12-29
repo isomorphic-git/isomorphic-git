@@ -14,6 +14,7 @@ original_id: alphabetic
 - [branch](branch)
 - [checkout](checkout)
 - [cherryPick](cherryPick)
+- [clean](clean)
 - [clone](clone)
 - [commit](commit)
 - [currentBranch](currentBranch)

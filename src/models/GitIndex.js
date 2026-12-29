@@ -58,6 +58,8 @@ export class GitIndex {
     this._dirty = false
     this._unmergedPaths = unmergedPaths || new Set()
     this._entries = entries || new Map()
+    // Extensions in the file without which the entries are not all there is.
+    this.unsupportedExtensions = []
   }
 
   _addEntry(entry) {
@@ -171,6 +173,15 @@ export class GitIndex {
       index._addEntry(entry)
 
       i++
+    }
+    // Extensions come after the entries, and a checksum ends the file. One that
+    // does not start with A-Z has to be understood to read the entries right,
+    // like `link` (split index) and `sdir` (sparse index).
+    while (reader.tell() + 8 <= buffer.length - 20) {
+      const signature = reader.toString('utf8', 4)
+      const size = reader.readUInt32BE()
+      if (!/^[A-Z]/.test(signature)) index.unsupportedExtensions.push(signature)
+      reader.seek(reader.tell() + size)
     }
     return index
   }

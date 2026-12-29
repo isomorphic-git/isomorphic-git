@@ -233,7 +233,7 @@ async function gendoc(file, filepath) {
           let name = param.name.replace('_.', '').replace('args.', '')
           const actualName = name
           const shouldLink =
-            actualName.startsWith('on') ||
+            /^on[A-Z]/.test(actualName) ||
             name === 'http' ||
             name === 'fs' ||
             name === 'headers'

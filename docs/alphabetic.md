@@ -12,6 +12,7 @@ sidebar_label: Alphabetical Index
 - [branch](branch)
 - [checkout](checkout)
 - [cherryPick](cherryPick)
+- [clean](clean)
 - [clone](clone)
 - [commit](commit)
 - [currentBranch](currentBranch)
