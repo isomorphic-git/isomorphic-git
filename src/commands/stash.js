@@ -154,24 +154,53 @@ export async function _stashApply({ fs, dir, gitdir, refIdx = 0 }) {
     return // no stash found
   }
 
-  // compare the stash commit tree with its parent commit
-  for (let i = 0; i < stashParents.length - 1; i++) {
-    const applyingCommit = await _readCommit({
-      fs,
-      cache: {},
-      gitdir,
-      oid: stashParents[i + 1],
+  const messages = await Promise.all(
+    stashParents.map(async oid => {
+      const { commit } = await _readCommit({ fs, cache: {}, gitdir, oid })
+      return commit.message
     })
-    const wasStaged = applyingCommit.commit.message.startsWith('stash-Index')
+  )
 
-    await applyTreeChanges({
-      fs,
-      dir,
-      gitdir,
-      stashCommit: stashParents[i + 1],
-      parentCommit: stashParents[i],
-      wasStaged,
-    })
+  // The changes to apply, each one as a commit and its parent commit
+  const changes = []
+  if (stashParents.length > 1 && !messages[1].startsWith('stash-')) {
+    // This stash was made by canonical git. The second parent has the index, and
+    // the tree of the stash commit itself has the working directory. A third
+    // parent has the untracked files, and nothing else.
+    const [headCommit, indexCommit, untrackedCommit] = stashParents
+    changes.push(
+      {
+        stashCommit: indexCommit,
+        parentCommit: headCommit,
+        wasStaged: true,
+        stageDeletions: true,
+      },
+      {
+        stashCommit: stashCommit.oid,
+        parentCommit: indexCommit,
+        wasStaged: false,
+      }
+    )
+    if (untrackedCommit) {
+      changes.push({
+        stashCommit: untrackedCommit,
+        parentCommit: '4b825dc642cb6eb9a060e54bf8d69288fbee4904', // the empty tree
+        wasStaged: false,
+      })
+    }
+  } else {
+    // compare each parent of the stash commit with the parent before it
+    for (let i = 1; i < stashParents.length; i++) {
+      changes.push({
+        stashCommit: stashParents[i],
+        parentCommit: stashParents[i - 1],
+        wasStaged: messages[i].startsWith('stash-Index'),
+      })
+    }
+  }
+
+  for (const change of changes) {
+    await applyTreeChanges({ fs, dir, gitdir, ...change })
   }
 }
 
