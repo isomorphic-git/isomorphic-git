@@ -1205,6 +1205,26 @@ describe('fetch', () => {
       })
     }
 
+    it('leaves a repository that works after a later fetch with a smaller depth', async () => {
+      const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+      const args = { http, dir, gitdir, url, singleBranch: true }
+      // Right after the .idx, which makes the new objects readable. The commit
+      // where they end must be in .git/shallow by then.
+      let stored = false
+      const stopped = Object.create(fs)
+      stopped.write = async (filepath, ...rest) => {
+        if (stored) throw new Error('stopped')
+        await fs.write(filepath, ...rest)
+        stored = filepath.endsWith('.idx')
+      }
+      await expect(fetch({ ...args, fs: stopped, depth: 2 })).rejects.toThrow(
+        'stopped'
+      )
+      expect(stored).toBe(true)
+      await fetch({ ...args, fs, depth: 1 })
+      expect((await log({ fs, gitdir, ref })).length).toBe(2)
+    })
+
     it('does not cut the history of a later fetch without a depth', async () => {
       const { fs, dir, gitdir, gitdirsmfullpath } =
         await makeFixtureAsSubmodule('test-empty')
