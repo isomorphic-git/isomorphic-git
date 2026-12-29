@@ -29,6 +29,7 @@ import { MissingParameterError } from '../errors/MissingParameterError.js'
  * @param {boolean} args.fastForward
  * @param {boolean} args.fastForwardOnly
  * @param {Object<string, string>} [args.headers]
+ * @param {1 | 2} [args.protocolVersion]
  * @param {Object} args.author
  * @param {string} args.author.name
  * @param {string} args.author.email
@@ -66,6 +67,7 @@ export async function _pull({
   corsProxy,
   singleBranch,
   headers,
+  protocolVersion,
   author,
   committer,
   signingKey,
@@ -98,6 +100,7 @@ export async function _pull({
       remoteRef,
       singleBranch,
       headers,
+      protocolVersion,
       prune,
       pruneTags,
     })

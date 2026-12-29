@@ -2,10 +2,11 @@
 import '../typedefs.js'
 
 import { _currentBranch } from '../commands/currentBranch.js'
+import { _listRemoteRefs } from '../commands/listRemoteRefs.js'
 import { MissingParameterError } from '../errors/MissingParameterError.js'
 import { RemoteCapabilityError } from '../errors/RemoteCapabilityError.js'
 import { GitConfigManager } from '../managers/GitConfigManager.js'
-import { GitRefManager } from '../managers/GitRefManager.js'
+import { GitRefManager, refpaths } from '../managers/GitRefManager.js'
 import { GitRemoteManager } from '../managers/GitRemoteManager.js'
 import { GitShallowManager } from '../managers/GitShallowManager.js'
 import { GitCommit } from '../models/GitCommit.js'
@@ -61,6 +62,7 @@ import { writeUploadPackRequest } from '../wire/writeUploadPackRequest.js'
  * @param {Object<string, string>} [args.headers]
  * @param {boolean} [args.prune]
  * @param {boolean} [args.pruneTags]
+ * @param {1 | 2} [args.protocolVersion = 1]
  *
  * @returns {Promise<FetchResult>}
  * @see FetchResult
@@ -86,10 +88,12 @@ export async function _fetch({
   relative = false,
   tags = false,
   singleBranch = false,
-  headers = {},
+  headers: _headers = {},
   prune = false,
   pruneTags = false,
+  protocolVersion = 1,
 }) {
+  const headers = { ..._headers }
   const ref = _ref || (await _currentBranch({ fs, gitdir, test: true }))
   const config = await GitConfigManager.get({ fs, gitdir })
   // Figure out what remote to use.
@@ -130,9 +134,33 @@ export async function _fetch({
     service: 'git-upload-pack',
     url,
     headers,
-    protocolVersion: 1,
+    protocolVersion,
   })
   const auth = remoteHTTP.auth // hack to get new credentials from CredentialManager API
+  if (remoteHTTP.protocolVersion === 2) {
+    const listRefs = prefix =>
+      _listRemoteRefs({
+        http,
+        corsProxy,
+        url,
+        auth,
+        headers,
+        capabilities2: remoteHTTP.capabilities2,
+        prefix,
+      })
+    const prefix = ['HEAD', ...refpaths(remoteRef)]
+    if (!singleBranch) prefix.push('refs/heads/')
+    if (tags && !singleBranch) prefix.push('refs/tags/')
+    let list
+    if (!prune && !pruneTags) list = await listRefs([...new Set(prefix)])
+    // Pruning compares with all refs of the server, and the default branch of a
+    // detached HEAD can be any of them. An empty server has no HEAD at all.
+    if (!list?.symrefs.has('HEAD')) list = await listRefs([])
+    Object.assign(remoteHTTP, list)
+  } else if (protocolVersion === 2) {
+    // The server only knows version 1, so do not ask for version 2 again
+    delete headers['Git-Protocol']
+  }
   const remoteRefs = remoteHTTP.refs
   // For the special case of an empty repository with no refs, return null.
   if (remoteRefs.size === 0) {
@@ -160,13 +188,22 @@ export async function _fetch({
     ref: remoteRef,
     map: remoteRefs,
   })
+  // `prune` and `pruneTags` need to know everything the remote has.
+  const serverRefs = new Map(remoteRefs)
+  // `pruneTags` updates the tags we already have, even without `tags`.
+  const localTags = new Set(
+    pruneTags && !singleBranch
+      ? await GitRefManager.listTags({ fs, gitdir })
+      : []
+  )
   // Filter out refs we want to ignore: only keep ref we're cloning, HEAD, branches, and tags (if we're keeping them)
   for (const remoteRef of remoteRefs.keys()) {
     if (
       remoteRef === fullref ||
       remoteRef === 'HEAD' ||
       remoteRef.startsWith('refs/heads/') ||
-      (tags && remoteRef.startsWith('refs/tags/'))
+      (remoteRef.startsWith('refs/tags/') &&
+        (tags || localTags.has(remoteRef.slice('refs/tags/'.length))))
     ) {
       continue
     }
@@ -226,6 +263,7 @@ export async function _fetch({
     depth,
     since,
     exclude,
+    protocolVersion: remoteHTTP.protocolVersion,
   })
   // CodeCommit will hang up if we don't send a Content-Length header
   // so we can't stream the body.
@@ -296,6 +334,7 @@ export async function _fetch({
       gitdir,
       remote,
       refs,
+      serverRefs,
       symrefs,
       tags,
       refspecs,
@@ -310,6 +349,7 @@ export async function _fetch({
       gitdir,
       remote,
       refs: remoteRefs,
+      serverRefs,
       symrefs: remoteHTTP.symrefs,
       tags,
       refspecs,
@@ -330,9 +370,14 @@ export async function _fetch({
       map: remoteRefs,
     })
     // Use the name of the first branch that's not called HEAD that has
-    // the same SHA as the branch called HEAD.
+    // the same SHA as the branch called HEAD. A tag that is only here for
+    // `pruneTags` doesn't count.
     for (const [key, value] of remoteRefs.entries()) {
-      if (key !== 'HEAD' && value === oid) {
+      if (
+        key !== 'HEAD' &&
+        value === oid &&
+        (tags || key === fullref || !key.startsWith('refs/tags/'))
+      ) {
         response.HEAD = key
         break
       }

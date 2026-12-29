@@ -47,6 +47,34 @@ describe('pull', () => {
       'Initial commit\n',
     ])
   })
+  it('pull with protocol version 2', async () => {
+    const { fs, gitdir, dir } = await makeFixtureAsSubmodule('test-pull')
+    await setConfig({
+      fs,
+      gitdir,
+      path: 'remote.origin.url',
+      value: `http://${localhost}:8888/test-pull-server.git`,
+    })
+    const versions = []
+    await pull({
+      fs,
+      http: {
+        request: request => {
+          versions.push(request.headers?.['Git-Protocol'])
+          return http.request(request)
+        },
+      },
+      dir,
+      gitdir,
+      singleBranch: true,
+      protocolVersion: 2,
+      author: { name: 'Mr. Test', email: 'mrtest@example.com' },
+    })
+    expect(versions).toEqual(['version=2', 'version=2', 'version=2'])
+    expect(
+      (await log({ fs, gitdir })).map(({ commit }) => commit.message)
+    ).toEqual(['Added c.txt\n', 'Added b.txt\n', 'Initial commit\n'])
+  })
   it('pull fast-forward only', async () => {
     // Setup
     const author = {
