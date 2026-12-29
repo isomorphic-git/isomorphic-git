@@ -28,7 +28,7 @@ async function writeRefFile(fs, gitdir, ref, contents) {
 }
 
 // @see https://git-scm.com/docs/git-rev-parse.html#_specifying_revisions
-const refpaths = ref => [
+export const refpaths = ref => [
   `${ref}`,
   `refs/${ref}`,
   `refs/tags/${ref}`,
