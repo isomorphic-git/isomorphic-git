@@ -1134,6 +1134,81 @@ describe('stash clear', () => {
   })
 })
 
+// Canonical git moves the ref of the stash there, for example in `git gc`
+describe('stash with the ref in the packed-refs file', () => {
+  const setup = async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-stash')
+    await addUserConfig(fs, dir, gitdir)
+    for (const message of ['one', 'two']) {
+      await fs.write(`${dir}/a.txt`, `stashed changes - ${message}`)
+      await stash({ fs, dir, gitdir, message })
+    }
+    const refPath = `${gitdir}/refs/stash`
+    const packedRefsPath = `${gitdir}/packed-refs`
+    const oid = await fs.read(refPath, 'utf8')
+    await fs.write(packedRefsPath, `${oid.trim()} refs/stash\n`)
+    await fs.rm(refPath)
+    const hasRef = async () =>
+      (await fs.exists(refPath)) ||
+      (await fs.read(packedRefsPath, 'utf8')).includes('refs/stash')
+    const reflogPath = `${gitdir}/logs/refs/stash`
+    return { fs, dir, gitdir, hasRef, reflogPath }
+  }
+
+  it('stash pop', async () => {
+    const { fs, dir, gitdir, hasRef } = await setup()
+
+    await stash({ fs, dir, gitdir, op: 'pop' })
+    expect(await fs.read(`${dir}/a.txt`, 'utf8')).toEqual(
+      'stashed changes - two'
+    )
+    expect(await stash({ fs, dir, gitdir, op: 'list' })).toEqual([
+      'stash@{0}: one: 3ca31f1 initial commit',
+    ])
+    expect(await hasRef()).toBe(true)
+
+    await stash({ fs, dir, gitdir, op: 'pop' })
+    expect(await fs.read(`${dir}/a.txt`, 'utf8')).toEqual(
+      'stashed changes - one'
+    )
+    expect(await stash({ fs, dir, gitdir, op: 'list' })).toEqual([])
+    expect(await hasRef()).toBe(false)
+  })
+
+  it('stash pop with an empty stash log', async () => {
+    const { fs, dir, gitdir, hasRef, reflogPath } = await setup()
+    await fs.write(reflogPath, '')
+
+    await stash({ fs, dir, gitdir, op: 'pop' })
+    expect(await fs.read(`${dir}/a.txt`, 'utf8')).toEqual(
+      'stashed changes - two'
+    )
+    expect(await hasRef()).toBe(false)
+  })
+
+  it('stash drop', async () => {
+    const { fs, dir, gitdir, hasRef } = await setup()
+
+    await stash({ fs, dir, gitdir, op: 'drop', refIdx: 1 })
+    expect(await stash({ fs, dir, gitdir, op: 'list' })).toEqual([
+      'stash@{0}: two: 3ca31f1 initial commit',
+    ])
+    expect(await hasRef()).toBe(true)
+
+    await stash({ fs, dir, gitdir, op: 'drop' })
+    expect(await stash({ fs, dir, gitdir, op: 'list' })).toEqual([])
+    expect(await hasRef()).toBe(false)
+  })
+
+  it('stash clear', async () => {
+    const { fs, dir, gitdir, hasRef } = await setup()
+
+    await stash({ fs, dir, gitdir, op: 'clear' })
+    expect(await stash({ fs, dir, gitdir, op: 'list' })).toEqual([])
+    expect(await hasRef()).toBe(false)
+  })
+})
+
 describe('stash pop', () => {
   it('stash pop with no stash', async () => {
     const { fs, dir, gitdir } = await makeFixtureStash('popOne')

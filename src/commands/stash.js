@@ -182,12 +182,7 @@ export async function _stashDrop({ fs, dir, gitdir, refIdx = 0 }) {
     return // no stash found
   }
   // remove stash ref first
-  const stashRefPath = stashMgr.refStashPath
-  await acquireLock(stashRefPath, async () => {
-    if (await fs.exists(stashRefPath)) {
-      await fs.rm(stashRefPath)
-    }
-  })
+  await stashMgr.deleteStashRef()
 
   // read from stash reflog and list the stash commits
   const reflogEntries = await stashMgr.readStashReflogs({ parsed: false })
@@ -223,16 +218,13 @@ export async function _stashList({ fs, dir, gitdir }) {
 
 export async function _stashClear({ fs, dir, gitdir }) {
   const stashMgr = new GitStashManager({ fs, dir, gitdir })
-  const stashRefPath = [stashMgr.refStashPath, stashMgr.refLogsStashPath]
+  const stashReflogPath = stashMgr.refLogsStashPath
 
-  await acquireLock(stashRefPath, async () => {
-    await Promise.all(
-      stashRefPath.map(async path => {
-        if (await fs.exists(path)) {
-          return fs.rm(path)
-        }
-      })
-    )
+  await stashMgr.deleteStashRef()
+  await acquireLock(stashReflogPath, async () => {
+    if (await fs.exists(stashReflogPath)) {
+      await fs.rm(stashReflogPath)
+    }
   })
 }
 
