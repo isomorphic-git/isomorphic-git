@@ -33,6 +33,7 @@ import { GitConfigManager } from '../managers/GitConfigManager.js'
  * @param {boolean} args.fastForward
  * @param {boolean} args.fastForwardOnly
  * @param {Object<string, string>} [args.headers]
+ * @param {1 | 2} [args.protocolVersion]
  * @param {Object} args.author
  * @param {string} args.author.name
  * @param {string} args.author.email
@@ -70,6 +71,7 @@ export async function _pull({
   corsProxy,
   singleBranch,
   headers,
+  protocolVersion,
   author,
   committer,
   signingKey,
@@ -109,6 +111,7 @@ export async function _pull({
       remoteRef,
       singleBranch,
       headers,
+      protocolVersion,
       prune,
       pruneTags,
     })
@@ -127,6 +130,7 @@ export async function _pull({
         corsProxy,
         headers,
         headersUrl,
+        protocolVersion,
         listOids,
       })
     // If this fails after the merge, the next commit would undo what was pulled

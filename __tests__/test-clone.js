@@ -300,6 +300,31 @@ describe('clone', () => {
     )
   })
 
+  it.each([
+    [undefined, 3],
+    ['blob:none', 5],
+  ])('clone with protocol version 2 and filter %s', async (filter, count) => {
+    const { fs, dir, gitdir } = await makeFixture('test-clone-karma')
+    const versions = []
+    await clone({
+      fs,
+      http: {
+        request: request => {
+          versions.push(request.headers?.['Git-Protocol'])
+          return http.request(request)
+        },
+      },
+      dir,
+      gitdir,
+      url: `http://${localhost}:8888/test-clone.git`,
+      protocolVersion: 2,
+      filter,
+    })
+    expect(versions).toEqual(Array(count).fill('version=2'))
+    expect(await currentBranch({ fs, gitdir })).toBe('master')
+    expect(await fs.read(`${dir}/a.txt`, 'utf8')).toBe('Hello\n')
+  })
+
   it('clone with noHooks', async () => {
     const { fs, dir, gitdir } = await makeFixture('test-clone-karma')
     await clone({

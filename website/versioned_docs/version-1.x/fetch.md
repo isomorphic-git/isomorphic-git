@@ -33,6 +33,7 @@ Fetch commits from a remote repository
 | filter                           | string                    | Leave out file contents, like a [partial clone](https://git-scm.com/docs/partial-clone) of git: `'blob:none'` for all files, or for example `'blob:limit=1024'` for the files of 1,024 bytes or more. If the `url` is not the one that the config has for the `remote`, git reports these contents as missing. A later `fetch` without a `filter` gets new contents, but not the ones that an earlier `filter` left out, even if a new file has them. A `pull` also gets those that are in the commit it fetches. |
 | corsProxy                        | string                    | Optional [CORS proxy](https://www.npmjs.com/%40isomorphic-git/cors-proxy). Overrides value in repo config.                                                                                                                                                                                                                                                                                                                                                                                                        |
 | [headers](./headers)             | Object\<string, string\>  | Additional headers to include in HTTP requests, similar to git's `extraHeader` config                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| protocolVersion                  | 1  &#124;  2 = 1          | Which version of the Git Protocol to use. With version 2, the server sends only the refs that are needed, but it takes one more request. A server without version 2 uses version 1.                                                                                                                                                                                                                                                                                                                               |
 | cache                            | object                    | a [cache](cache.md) object                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | return                           | Promise\<FetchResult\>    | Resolves successfully when fetch completes                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
@@ -40,11 +41,11 @@ The object returned has the following schema:
 
 ```ts
 type FetchResult = {
-  defaultBranch: string | null // The branch that is cloned if no branch is specified
-  fetchHead: string | null // The SHA-1 object id of the fetched head commit
-  fetchHeadDescription: string | null // a textual description of the branch that was fetched
-  headers?: Object<string, string> // The HTTP response headers returned by the git server
-  pruned?: Array<string> // A list of branches that were pruned, if you provided the `prune` parameter
+  defaultBranch: string | null; // The branch that is cloned if no branch is specified
+  fetchHead: string | null; // The SHA-1 object id of the fetched head commit
+  fetchHeadDescription: string | null; // a textual description of the branch that was fetched
+  headers?: Object<string, string>; // The HTTP response headers returned by the git server
+  pruned?: Array<string>; // A list of branches that were pruned, if you provided the `prune` parameter
 }
 ```
 
@@ -60,10 +61,11 @@ let result = await git.fetch({
   ref: 'main',
   depth: 1,
   singleBranch: true,
-  tags: false,
+  tags: false
 })
 console.log(result)
 ```
+
 
 ---
 
@@ -75,7 +77,6 @@ window.fs = new LightningFS('fs', { wipe: true })
 window.pfs = window.fs.promises
 console.log('done')
 ```
-
 </details>
 
 <script>

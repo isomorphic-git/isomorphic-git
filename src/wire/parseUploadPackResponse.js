@@ -13,6 +13,7 @@ export async function parseUploadPackResponse(stream) {
     // Parse the response
     forAwait(packetlines, data => {
       const line = data.toString('utf8').trim()
+      if (line === 'shallow-info') return
       if (line.startsWith('shallow')) {
         const oid = line.slice(-41).trim()
         if (oid.length !== 40) {

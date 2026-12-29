@@ -36,6 +36,7 @@ import { join } from '../utils/join.js'
  * @param {boolean} [args.relative = false] - Changes the meaning of `depth` to be measured from the current shallow depth rather than from the branch tip.
  * @param {string} [args.filter] - Leave out file contents, like a [partial clone](https://git-scm.com/docs/partial-clone) of git: `'blob:none'` for all files, or for example `'blob:limit=1024'` for the files of 1,024 bytes or more. The contents of the files to check out are then fetched on their own. Give [`checkout`](./checkout.md) an `http` client to fetch others later, and also the `url` if you use `noConfig`.
  * @param {Object<string, string>} [args.headers = {}] - Additional headers to include in HTTP requests, similar to git's `extraHeader` config
+ * @param {1 | 2} [args.protocolVersion = 1] - Which version of the Git Protocol to use. With version 2, the server sends only the refs that are needed, but it takes one more request. A server without version 2 uses version 1.
  * @param {object} [args.cache] - a [cache](cache.md) object
  * @param {boolean} [args.nonBlocking = false] - if true, checkout will happen non-blockingly (useful for long-running operations blocking the thread in browser environments)
  * @param {number} [args.batchSize = 100] - If args.nonBlocking is true, batchSize is the number of files to process at a time avoid blocking the executing thread. The default value of 100 is a good starting point.
@@ -81,6 +82,7 @@ export async function clone({
   noHooks = false,
   noConfig = false,
   headers = {},
+  protocolVersion = 1,
   cache = {},
   nonBlocking = false,
   batchSize = 100,
@@ -123,6 +125,7 @@ export async function clone({
       noHooks,
       noConfig,
       headers,
+      protocolVersion,
       nonBlocking,
       batchSize,
     })

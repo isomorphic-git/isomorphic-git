@@ -46,6 +46,7 @@ import { join } from '../utils/join.js'
  * @param {string} [args.filter] - Leave out file contents, like a [partial clone](https://git-scm.com/docs/partial-clone) of git: `'blob:none'` for all files, or for example `'blob:limit=1024'` for the files of 1,024 bytes or more. If the `url` is not the one that the config has for the `remote`, git reports these contents as missing. A later `fetch` without a `filter` gets new contents, but not the ones that an earlier `filter` left out, even if a new file has them. A `pull` also gets those that are in the commit it fetches.
  * @param {string} [args.corsProxy] - Optional [CORS proxy](https://www.npmjs.com/%40isomorphic-git/cors-proxy). Overrides value in repo config.
  * @param {Object<string, string>} [args.headers] - Additional headers to include in HTTP requests, similar to git's `extraHeader` config
+ * @param {1 | 2} [args.protocolVersion = 1] - Which version of the Git Protocol to use. With version 2, the server sends only the refs that are needed, but it takes one more request. A server without version 2 uses version 1.
  * @param {object} [args.cache] - a [cache](cache.md) object
  *
  * @returns {Promise<FetchResult>} Resolves successfully when fetch completes
@@ -88,6 +89,7 @@ export async function fetch({
   tags = false,
   singleBranch = false,
   headers = {},
+  protocolVersion = 1,
   prune = false,
   pruneTags = false,
   filter,
@@ -122,6 +124,7 @@ export async function fetch({
       tags,
       singleBranch,
       headers,
+      protocolVersion,
       prune,
       pruneTags,
       filter,

@@ -33,6 +33,7 @@ import { writeUploadPackRequest } from '../wire/writeUploadPackRequest.js'
  * @param {string} [args.corsProxy]
  * @param {Object<string, string>} [args.headers] - Sent only to `headersUrl`
  * @param {string} [args.headersUrl] - The default is `url`, or the URL of `remote` without one
+ * @param {1 | 2} [args.protocolVersion = 1]
  * @param {() => string[] | Promise<string[]>} args.listOids
  *
  * @returns {Promise<boolean>} Whether some were missing
@@ -51,6 +52,7 @@ export async function _fetchMissingBlobs({
   corsProxy,
   headers: _headers = {},
   headersUrl,
+  protocolVersion = 1,
   listOids,
 }) {
   const config = await GitConfigManager.get({ fs, gitdir })
@@ -79,14 +81,19 @@ export async function _fetchMissingBlobs({
     service: 'git-upload-pack',
     url,
     headers,
-    protocolVersion: 1,
+    protocolVersion,
   })
+  if (remoteHTTP.protocolVersion !== 2) {
+    // The server only knows version 1, so do not ask for version 2 again
+    delete headers['Git-Protocol']
+  }
   const packstream = writeUploadPackRequest({
     capabilities: filterCapabilities(
-      [...remoteHTTP.capabilities],
+      [...(remoteHTTP.capabilities ?? ['ofs-delta'])],
       ['side-band-64k', 'ofs-delta', `agent=${pkg.agent}`]
     ),
     wants: missing,
+    protocolVersion: remoteHTTP.protocolVersion,
   })
   const raw = await GitRemoteHTTP.connect({
     http,

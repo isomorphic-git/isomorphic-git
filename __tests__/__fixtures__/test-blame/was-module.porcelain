@@ -1,0 +1,12 @@
+5f9ed94e07a457e99b6476f1c93aca611efeb0dc 1 1 1
+author Bob
+author-mail <bob@example.com>
+author-time 1700777600
+author-tz -0500
+committer Bob
+committer-mail <bob@example.com>
+committer-time 1700781200
+committer-tz -0500
+summary Replace a submodule with a file
+filename was-module
+	now a file
