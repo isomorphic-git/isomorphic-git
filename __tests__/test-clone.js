@@ -138,6 +138,62 @@ describe('clone', () => {
     expect(error.caller).toEqual('git.clone')
   })
 
+  it('missing dir argument', async () => {
+    // Setup
+    const { fs } = await makeFixture('test-clone-karma')
+    let error = null
+    // Test
+    try {
+      // @ts-ignore
+      await clone({
+        fs,
+        http,
+        url: `http://${localhost}:8888/test-clone.git`,
+      })
+    } catch (err) {
+      error = err
+    }
+    expect(error).not.toBeNull()
+    expect(error instanceof Errors.MissingParameterError).toBe(true)
+    expect(error.data.parameter).toBe('dir')
+    expect(error.caller).toEqual('git.clone')
+  })
+
+  it('missing dir and gitdir arguments with noCheckout', async () => {
+    // Setup
+    const { fs } = await makeFixture('test-clone-karma')
+    let error = null
+    // Test
+    try {
+      // @ts-ignore
+      await clone({
+        fs,
+        http,
+        noCheckout: true,
+        url: `http://${localhost}:8888/test-clone.git`,
+      })
+    } catch (err) {
+      error = err
+    }
+    expect(error).not.toBeNull()
+    expect(error instanceof Errors.MissingParameterError).toBe(true)
+    expect(error.data.parameter).toBe('gitdir')
+    expect(error.caller).toEqual('git.clone')
+  })
+
+  it('clone with noCheckout and gitdir but without dir', async () => {
+    const { fs, gitdir } = await makeFixture('test-clone-karma')
+    // @ts-ignore
+    await clone({
+      fs,
+      http,
+      gitdir,
+      noCheckout: true,
+      url: `http://${localhost}:8888/test-clone.git`,
+    })
+    expect(await fs.exists(`${gitdir}/refs/heads/master`)).toBe(true)
+  })
+
   it('clone from git-http-mock-server', async () => {
     const { fs, dir, gitdir } = await makeFixture('test-clone-karma')
     await clone({
