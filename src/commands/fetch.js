@@ -255,11 +255,12 @@ export async function _fetch({
   // A fetch that stopped before its objects were readable can leave commits in
   // .git/shallow that are not here. Do not tell the remote that we have those.
   const oids = new Set()
-  const absent = new Set()
   for (const oid of await GitShallowManager.read({ fs, gitdir })) {
-    const stored = await hasObject({ fs, cache, gitdir, oid }).catch(() => true)
-    if (stored) oids.add(oid)
-    else absent.add(oid)
+    // The server sends again what we do not tell it about, so when an index
+    // cannot be read, take the commit for missing.
+    if (await hasObject({ fs, cache, gitdir, oid }).catch(() => false)) {
+      oids.add(oid)
+    }
   }
   const shallows = remoteHTTP.capabilities.has('shallow') ? [...oids] : []
   const packstream = writeUploadPackRequest({
@@ -417,16 +418,12 @@ export async function _fetch({
     gitdir,
     async change(shallows) {
       const packs = added.size > 0 ? await newPacks() : []
-      for (const oid of added) {
-        if (await haveAllParents({ fs, cache, gitdir, oid, packs })) {
-          shallows.delete(oid)
-        }
-      }
-      for (const oid of absent) {
-        if (
-          !added.has(oid) &&
-          (await haveAllParents({ fs, cache, gitdir, oid }))
-        ) {
+      // The server knows about the commits in `oids`. Any other may be complete
+      // now: one that was missing, or one that another fetch added meanwhile.
+      for (const oid of shallows) {
+        if (oids.has(oid)) continue
+        const args = { fs, cache, gitdir, oid }
+        if (await haveAllParents(added.has(oid) ? { ...args, packs } : args)) {
           shallows.delete(oid)
         }
       }

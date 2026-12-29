@@ -874,23 +874,20 @@ describe('fetch', () => {
     await fetch({ fs, http, dir, gitdir, url, depth: 2, singleBranch: true })
     release()
     await a
-    expect(await fs.read(`${gitdirsmfullpath}/shallow`, 'utf8')).toEqual(
-      'c82587c97be8f9a10088590e06c9d0f767ed5c4a\n'
-    )
+    // B replaced 97c024f with c82587c, and A stored the parent of c82587c.
+    expect(await fs.read(`${gitdirsmfullpath}/shallow`, 'utf8')).toBeNull()
+    const commits = await log({ fs, gitdir, ref: 'refs/remotes/origin/master' })
+    expect(commits.length).toBe(3)
   })
 
   it('a shallower fetch keeps the history a deeper fetch stored during its download', async () => {
     const url = `http://${localhost}:8888/test-fetch-server.git`
-    for (const { start, deeper, shallow } of [
+    for (const { start, deeper } of [
       // B deepens a shallow repository further.
-      {
-        start: 1,
-        deeper: 3,
-        shallow: '5a8905a02e181fe1821068b8c0f48cb6633d5b81\n',
-      },
+      { start: 1, deeper: 3 },
       // B fetches the whole history into an empty repository, so it leaves
       // .git/shallow as it was: absent.
-      { start: undefined, deeper: undefined, shallow: null },
+      { start: undefined, deeper: undefined },
     ]) {
       const { fs, dir, gitdir, gitdirsmfullpath } =
         await makeFixtureAsSubmodule('test-empty')
@@ -943,9 +940,7 @@ describe('fetch', () => {
       })
       release()
       await a
-      expect(await fs.read(`${gitdirsmfullpath}/shallow`, 'utf8')).toEqual(
-        shallow
-      )
+      expect(await fs.read(`${gitdirsmfullpath}/shallow`, 'utf8')).toBeNull()
       const commits = await log({
         fs,
         gitdir,
@@ -953,6 +948,60 @@ describe('fetch', () => {
       })
       expect(commits.length).toBe(3)
     }
+  })
+
+  it('a fetch of the whole history is not cut by a shallower fetch during its download', async () => {
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    for (const heldBack of ['.pack', '.idx']) {
+      const { fs, dir, gitdir, gitdirsmfullpath } =
+        await makeFixtureAsSubmodule('test-empty')
+      let reached = () => {}
+      let release = () => {}
+      const atGate = new Promise(resolve => {
+        reached = () => resolve(undefined)
+      })
+      const gate = new Promise(resolve => {
+        release = () => resolve(undefined)
+      })
+      const gatedFs = Object.create(fs)
+      gatedFs.write = async function (filepath, ...rest) {
+        if (filepath.endsWith(heldBack)) {
+          reached()
+          await gate
+        }
+        return fs.write(filepath, ...rest)
+      }
+      const args = { http, dir, gitdir, url, singleBranch: true }
+      const whole = fetch({ ...args, fs: gatedFs })
+      await atGate
+      await fetch({ ...args, fs, depth: 1 })
+      release()
+      await whole
+      expect(await fs.read(`${gitdirsmfullpath}/shallow`, 'utf8')).toBeNull()
+      const commits = await log({
+        fs,
+        gitdir,
+        ref: 'refs/remotes/origin/master',
+      })
+      expect(commits.length).toBe(3)
+    }
+  })
+
+  it('a shallow commit that is missing does not cut a fetch when a pack index is broken', async () => {
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    await fs.write(
+      `${gitdirsmfullpath}/shallow`,
+      '97c024f73eaab2781bf3691597bc7c833cb0e22f\n'
+    )
+    // Left by a fetch that stopped while it wrote the index
+    const broken = `${gitdirsmfullpath}/objects/pack/pack-${'f'.repeat(40)}.idx`
+    await fs.write(broken, Buffer.from('ff74', 'hex'))
+    await fetch({ fs, http, dir, gitdir, url, singleBranch: true })
+    expect(await fs.read(`${gitdirsmfullpath}/shallow`, 'utf8')).toBeNull()
+    const commits = await log({ fs, gitdir, ref: 'refs/remotes/origin/master' })
+    expect(commits.length).toBe(3)
   })
 
   describe('that stops part way', () => {
