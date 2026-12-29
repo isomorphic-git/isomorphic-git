@@ -65,7 +65,7 @@ export async function clone({
   onAuthFailure,
   onPostCheckout,
   dir,
-  gitdir = join(dir, '.git'),
+  gitdir = dir === undefined ? undefined : join(dir, '.git'),
   url,
   corsProxy = undefined,
   ref = undefined,
@@ -88,10 +88,10 @@ export async function clone({
   try {
     assertParameter('fs', fs)
     assertParameter('http', http)
-    assertParameter('gitdir', gitdir)
     if (!noCheckout) {
       assertParameter('dir', dir)
     }
+    assertParameter('gitdir', gitdir)
     assertParameter('url', url)
 
     const fsp = new FileSystem(fs)

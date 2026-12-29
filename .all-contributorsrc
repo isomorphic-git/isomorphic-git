@@ -1110,6 +1110,15 @@
       "contributions": [
         "code"
       ]
+    },
+    {
+      "login": "d0ubleMM",
+      "name": "beyondAI",
+      "avatar_url": "https://avatars.githubusercontent.com/u/253313655?v=4",
+      "profile": "https://github.com/d0ubleMM",
+      "contributions": [
+        "code"
+      ]
     }
   ],
   "commitConvention": "angular"
