@@ -1,7 +1,7 @@
 // @ts-check
-import { _readTree } from '../commands/readTree.js'
 import { NotFoundError } from '../errors/NotFoundError.js'
 import { GitRefManager } from '../managers/GitRefManager.js'
+import { listNotesInTree } from '../utils/notesTree.js'
 
 /**
  * List all the object notes
@@ -27,18 +27,5 @@ export async function _listNotes({ fs, cache, gitdir, ref }) {
     throw err
   }
 
-  // Create the current note tree
-  const result = await _readTree({
-    fs,
-    cache,
-    gitdir,
-    oid: parent,
-  })
-
-  // Format the tree entries
-  const notes = result.tree.map(entry => ({
-    target: entry.path,
-    note: entry.oid,
-  }))
-  return notes
+  return listNotesInTree({ fs, cache, gitdir, oid: parent })
 }

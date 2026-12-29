@@ -1,7 +1,14 @@
 /* eslint-env node, browser, jasmine */
-import { listNotes } from 'isomorphic-git'
+import {
+  commit,
+  listNotes,
+  readTree,
+  resolveRef,
+  writeTree,
+} from 'isomorphic-git'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
+import { fanOutNotes } from './__helpers__/fanOutNotes.js'
 
 describe('listNotes', () => {
   it('from default branch', async () => {
@@ -56,5 +63,40 @@ describe('listNotes', () => {
     })
     expect(notes.length).toBe(0)
     expect(notes).toEqual([])
+  })
+  it.each([1, 2])('from %i levels of directories', async depth => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-listNotes')
+    const notes = await listNotes({ fs, gitdir })
+    await fanOutNotes({ fs, gitdir, depth })
+    // Test
+    expect(notes.length).toBe(3)
+    expect(await listNotes({ fs, gitdir })).toEqual(notes)
+  })
+  it('skips files that are not notes', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-listNotes')
+    const notes = await listNotes({ fs, gitdir })
+    const { tree } = await readTree({
+      fs,
+      gitdir,
+      oid: await resolveRef({ fs, gitdir, ref: 'refs/notes/commits' }),
+    })
+    const readme = { ...tree[0], path: 'README' }
+    await commit({
+      fs,
+      gitdir,
+      ref: 'refs/notes/commits',
+      message: 'Add a file that is not a note',
+      tree: await writeTree({ fs, gitdir, tree: [...tree, readme] }),
+      author: {
+        name: 'William Hilton',
+        email: 'wmhilton@gmail.com',
+        timestamp: 1578937310,
+        timezoneOffset: 300,
+      },
+    })
+    // Test
+    expect(await listNotes({ fs, gitdir })).toEqual(notes)
   })
 })

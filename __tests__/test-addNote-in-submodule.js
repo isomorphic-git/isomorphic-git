@@ -1,7 +1,16 @@
 /* eslint-env node, browser, jasmine */
-import { Errors, addNote, readBlob, resolveRef, readTree } from 'isomorphic-git'
+import {
+  Errors,
+  addNote,
+  listNotes,
+  readBlob,
+  readNote,
+  readTree,
+  resolveRef,
+} from 'isomorphic-git'
 
 import { makeFixtureAsSubmodule } from './__helpers__/FixtureFSSubmodule.js'
+import { fanOutNotes } from './__helpers__/fanOutNotes.js'
 
 describe('addNote', () => {
   it('to a commit', async () => {
@@ -248,5 +257,83 @@ describe('addNote', () => {
     expect(Buffer.from(blob).toString('utf8')).toEqual(
       'This is the newer note about a commit.'
     )
+  })
+  it.each([1, 2])('adds a note to %i levels of directories', async depth => {
+    // Setup
+    const { fs, gitdir } = await makeFixtureAsSubmodule('test-listNotes')
+    await fanOutNotes({ fs, gitdir, depth })
+    // Test
+    const oid = await addNote({
+      fs,
+      gitdir,
+      author: {
+        name: 'William Hilton',
+        email: 'wmhilton@gmail.com',
+        timestamp: 1578937310,
+        timezoneOffset: 300,
+      },
+      oid: 'f6d51b1f9a449079f6999be1fb249c359511f165',
+      note: 'This is a new note.',
+    })
+    expect((await listNotes({ fs, gitdir })).length).toBe(4)
+    const note = await readNote({
+      fs,
+      gitdir,
+      oid: 'f6d51b1f9a449079f6999be1fb249c359511f165',
+    })
+    expect(Buffer.from(note).toString('utf8')).toEqual('This is a new note.')
+    const { tree } = await readTree({ fs, gitdir, oid })
+    expect(tree.map(entry => entry.path)).toEqual(['19', '68', 'f6'])
+  })
+  it('throws if the note already exists in a directory', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixtureAsSubmodule('test-listNotes')
+    await fanOutNotes({ fs, gitdir })
+    // Test
+    let error = null
+    try {
+      await addNote({
+        fs,
+        gitdir,
+        author: {
+          name: 'William Hilton',
+          email: 'wmhilton@gmail.com',
+          timestamp: 1578937310,
+          timezoneOffset: 300,
+        },
+        oid: 'f6d51b1f9a449079f6999be1fb249c359511f164',
+        note: 'This is a new note.',
+      })
+    } catch (err) {
+      error = err
+    }
+    expect(error).not.toBeNull()
+    expect(error instanceof Errors.AlreadyExistsError).toBe(true)
+  })
+  it('replaces a note in a directory with --force', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixtureAsSubmodule('test-listNotes')
+    await fanOutNotes({ fs, gitdir })
+    // Test
+    await addNote({
+      fs,
+      gitdir,
+      author: {
+        name: 'William Hilton',
+        email: 'wmhilton@gmail.com',
+        timestamp: 1578937310,
+        timezoneOffset: 300,
+      },
+      oid: 'f6d51b1f9a449079f6999be1fb249c359511f164',
+      note: 'This is a new note.',
+      force: true,
+    })
+    expect((await listNotes({ fs, gitdir })).length).toBe(3)
+    const note = await readNote({
+      fs,
+      gitdir,
+      oid: 'f6d51b1f9a449079f6999be1fb249c359511f164',
+    })
+    expect(Buffer.from(note).toString('utf8')).toEqual('This is a new note.')
   })
 })

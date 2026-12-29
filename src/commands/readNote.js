@@ -1,7 +1,9 @@
 // @ts-check
 import { GitRefManager } from '../managers/GitRefManager.js'
+import { findNoteInTree } from '../utils/notesTree.js'
 
 import { _readBlob } from './readBlob.js'
+import { _readTree } from './readTree.js'
 
 /**
  * Read the contents of a note
@@ -24,12 +26,15 @@ export async function _readNote({
   oid,
 }) {
   const parent = await GitRefManager.resolve({ gitdir, fs, ref })
+  const { tree } = await _readTree({ fs, cache, gitdir, oid: parent })
+  const path = await findNoteInTree({ fs, cache, gitdir, tree, target: oid })
   const { blob } = await _readBlob({
     fs,
     cache,
     gitdir,
     oid: parent,
-    filepath: oid,
+    // If there is no note, this throws the NotFoundError
+    filepath: path || oid,
   })
 
   return blob

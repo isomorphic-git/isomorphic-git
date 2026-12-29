@@ -8,6 +8,7 @@ import { AlreadyExistsError } from '../errors/AlreadyExistsError.js'
 import { NotFoundError } from '../errors/NotFoundError.js'
 import { GitRefManager } from '../managers/GitRefManager.js'
 import { _writeObject as writeObject } from '../storage/writeObject.js'
+import { findNoteInTree, replaceNoteInTree } from '../utils/notesTree.js'
 
 /**
  * @param {object} args
@@ -64,16 +65,18 @@ export async function _addNote({
     gitdir,
     oid: parent || '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
   })
-  let tree = result.tree
 
   // Handle the case where a note already exists
-  if (force) {
-    tree = tree.filter(entry => entry.path !== oid)
-  } else {
-    for (const entry of tree) {
-      if (entry.path === oid) {
-        throw new AlreadyExistsError('note', oid)
-      }
+  if (!force) {
+    const path = await findNoteInTree({
+      fs,
+      cache,
+      gitdir,
+      tree: result.tree,
+      target: oid,
+    })
+    if (path !== undefined) {
+      throw new AlreadyExistsError('note', oid)
     }
   }
 
@@ -90,7 +93,14 @@ export async function _addNote({
   })
 
   // Create the new note tree
-  tree.push({ mode: '100644', path: oid, oid: noteOid, type: 'blob' })
+  const tree = await replaceNoteInTree({
+    fs,
+    cache,
+    gitdir,
+    tree: result.tree,
+    target: oid,
+    note: noteOid,
+  })
   const treeOid = await _writeTree({
     fs,
     gitdir,
