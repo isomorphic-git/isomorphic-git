@@ -1110,6 +1110,16 @@
       "contributions": [
         "code"
       ]
+    },
+    {
+      "login": "leaneiro",
+      "name": "Leandro Carneiro",
+      "avatar_url": "https://avatars.githubusercontent.com/u/41238633?v=4",
+      "profile": "https://github.com/leaneiro",
+      "contributions": [
+        "code",
+        "test"
+      ]
     }
   ],
   "commitConvention": "angular"
