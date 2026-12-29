@@ -10,6 +10,8 @@ async function loadPackIndex({
   emitterPrefix,
 }) {
   const idx = await fs.read(filename)
+  // The file can be removed after it was listed, as by `git gc`
+  if (!idx) return undefined
   return GitPackIndex.fromIdx({ idx, getExternalRefDelta })
 }
 
