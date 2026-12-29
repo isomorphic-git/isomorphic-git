@@ -1086,6 +1086,21 @@ describe('stash list', () => {
     ])
   })
 
+  it('writes a stash log for a user name with special characters', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-stash')
+    await addUserConfig(fs, dir, gitdir)
+    const value = 'stash\ttester <2>'
+    await setConfig({ fs, dir, gitdir, path: 'user.name', value })
+    await fs.write(`${dir}/a.txt`, 'stashed changes - a')
+    await stash({ fs, dir, gitdir })
+
+    const log = await fs.read(`${gitdir}/logs/refs/stash`, 'utf8')
+    expect(log).toContain(' stash tester 2 <test@stash.com> ')
+    expect(await stash({ fs, dir, gitdir, op: 'list' })).toEqual([
+      'stash@{0}: WIP on master: 3ca31f1 initial commit',
+    ])
+  })
+
   it('repairs the entries of older versions in the stash log', async () => {
     const { fs, dir, gitdir } = await makeFixture('test-stash')
     await addUserConfig(fs, dir, gitdir)

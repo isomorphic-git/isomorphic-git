@@ -6,9 +6,12 @@ export class GitRefStash {
   // constructor removed
 
   static createStashReflogEntry(author, stashCommit, message) {
-    // An entry is one line, so line breaks in the message become spaces
-    const oneLine = message.replace(/\s+/g, ' ').trim()
-    return `${NULL_OID} ${stashCommit} ${formatAuthor(author)}\t${oneLine}`
+    // An entry is one line, with a tab before the message. Canonical git also
+    // leaves out `<` and `>` in a name, because they mark the email address.
+    const oneLine = text => text.replace(/\s+/g, ' ').trim()
+    const name = oneLine(author.name.replace(/[<>]/g, ''))
+    const who = formatAuthor({ ...author, name })
+    return `${NULL_OID} ${stashCommit} ${who}\t${oneLine(message)}`
   }
 
   /**
