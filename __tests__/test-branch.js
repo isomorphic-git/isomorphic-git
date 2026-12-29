@@ -314,6 +314,17 @@ describe('branch', () => {
     expect(file).toBe(`ref: refs/heads/feature\n`)
   })
 
+  it('create a branch where a deleted deeply nested branch left directories (#2572)', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-branch')
+    await branch({ fs, dir, gitdir, ref: 'feature/x/y' })
+    await deleteBranch({ fs, dir, gitdir, ref: 'feature/x/y' })
+    // Test
+    // refs/heads/feature/x is left behind inside refs/heads/feature.
+    await branch({ fs, dir, gitdir, ref: 'feature' })
+    expect(await listBranches({ fs, dir, gitdir })).toContain('feature')
+  })
+
   it('refuse to create a branch over an existing nested branch', async () => {
     // Setup
     const { fs, dir, gitdir } = await makeFixture('test-branch')

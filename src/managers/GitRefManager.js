@@ -17,13 +17,43 @@ import { acquireLock } from '../utils/lock.js'
 
 import { GitConfigManager } from './GitConfigManager.js'
 
-// Deleting `a/b` leaves the directory `a` behind, and a loose ref cannot be
-// written over a directory. Remove it first, as git does. A non-empty one still
-// holds refs, so rmdir throws ENOTEMPTY instead of letting them be overwritten.
+// Deleting `a/b/c` leaves the directories `a/b` and `a` behind, and a loose ref
+// cannot be written over a directory. Remove them first, as git does. Returns
+// false if a file is found inside, because those are still refs.
+async function removeEmptyDirectories(fs, dirpath) {
+  for (const name of (await fs.readdir(dirpath)) || []) {
+    const child = join(dirpath, name)
+    const stat = await fs.lstat(child)
+    if (!stat || !stat.isDirectory()) return false
+    if (!(await removeEmptyDirectories(fs, child))) return false
+  }
+  await fs.rmdir(dirpath)
+  return true
+}
+
+// True if a file exists anywhere below dirpath. Directories left behind by
+// deleted refs (`a/b/c` removed leaves `a/b`) do not count.
+async function containsRefFile(fs, dirpath) {
+  for (const name of (await fs.readdir(dirpath)) || []) {
+    const stat = await fs.lstat(join(dirpath, name))
+    if (!stat || !stat.isDirectory()) return true
+    if (await containsRefFile(fs, join(dirpath, name))) return true
+  }
+  return false
+}
+
+// A directory that still holds refs makes rmdir throw ENOTEMPTY instead of
+// letting them be overwritten.
 async function writeRefFile(fs, gitdir, ref, contents) {
   const filepath = join(gitdir, ref)
   const stat = await fs.lstat(filepath)
-  if (stat && stat.isDirectory()) await fs.rmdir(filepath)
+  if (
+    stat &&
+    stat.isDirectory() &&
+    !(await removeEmptyDirectories(fs, filepath))
+  ) {
+    await fs.rmdir(filepath)
+  }
   await fs.write(filepath, contents, 'utf8')
 }
 
@@ -161,9 +191,19 @@ export class GitRefManager {
       })
     }
     // Add all tags if the fetch tags argument is true.
+    const packedMap = tagRefsToWrite.length
+      ? await GitRefManager.packedRefs({ fs, gitdir })
+      : new Map()
     for (const serverRef of tagRefsToWrite) {
       // Git's behavior is to only fetch tags that do not conflict with tags already present.
-      if (!(await GitRefManager.exists({ fs, gitdir, ref: serverRef }))) {
+      // A packed tag `a/b` blocks creating `a`, just like a loose one does.
+      const blockedByPacked = [...packedMap.keys()].some(key =>
+        key.startsWith(`${serverRef}/`)
+      )
+      if (
+        !blockedByPacked &&
+        !(await GitRefManager.exists({ fs, gitdir, ref: serverRef }))
+      ) {
         // Always use the object id of the tag itself, and not the peeled object id.
         const oid = refs.get(serverRef)
         actualRefsToWrite.set(serverRef, oid)
@@ -423,9 +463,8 @@ export class GitRefManager {
       if (!(err instanceof NotFoundError)) throw err
     }
     // A directory is not a ref, but one that holds refs (`a/b`) still blocks
-    // creating `a`.
-    const entries = await fs.readdir(join(gitdir, ref))
-    return entries !== null && entries.length > 0
+    // creating `a`. Empty leftovers such as `a/b/` do not.
+    return containsRefFile(fs, join(gitdir, ref))
   }
 
   /**
