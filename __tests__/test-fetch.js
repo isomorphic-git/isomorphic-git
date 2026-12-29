@@ -1015,6 +1015,29 @@ describe('fetch', () => {
     expect(commits.length).toBe(3)
   })
 
+  it('a fetch repairs the empty pack index of a fetch that stopped', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    const args = { fs, http, dir, gitdir, url, singleBranch: true }
+    await fetch(args)
+    const packs = await fs.readdir(`${gitdir}/objects/pack`)
+    const index = packs.find(name => name.endsWith('.idx'))
+    await fs.write(`${gitdir}/objects/pack/${index}`, '')
+    await fs.rm(`${gitdir}/refs/remotes/origin/master`)
+    // Left by another fetch that stopped
+    await fs.write(
+      `${gitdir}/shallow`,
+      '97c024f73eaab2781bf3691597bc7c833cb0e22f\n'
+    )
+    const cache = {}
+    await fetch({ ...args, cache })
+    // It is the same pack again.
+    expect(await fs.readdir(`${gitdir}/objects/pack`)).toEqual(packs)
+    expect(await fs.read(`${gitdir}/shallow`, 'utf8')).toBeNull()
+    const ref = 'refs/remotes/origin/master'
+    expect((await log({ fs, gitdir, ref, cache })).length).toBe(3)
+  })
+
   describe('that stops part way', () => {
     const url = `http://${localhost}:8888/test-fetch-server.git`
     const ref = 'refs/remotes/origin/master'

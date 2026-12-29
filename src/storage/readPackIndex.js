@@ -33,12 +33,16 @@ export function readPackIndex({
       emitterPrefix,
     })
     cache[PackfileCache].set(filename, p)
-    // Let the next call retry a failed load instead of reusing it.
-    p.catch(() => {
+    // Let the next call retry a failed load instead of reusing it. A file that is
+    // not an index, like the empty one of a fetch that stopped, loads as undefined.
+    const forget = () => {
       if (cache[PackfileCache].get(filename) === p) {
         cache[PackfileCache].delete(filename)
       }
-    })
+    }
+    p.then(idx => {
+      if (!idx) forget()
+    }, forget)
   }
   return p
 }
