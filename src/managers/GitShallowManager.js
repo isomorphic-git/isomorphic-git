@@ -71,10 +71,11 @@ export class GitShallowManager {
       const oids = new Set(text && text.trim() ? text.trim().split('\n') : [])
       await change(oids)
       if (oids.size > 0) {
-        await fs.write(filepath, [...oids].join('\n') + '\n', {
-          encoding: 'utf8',
-        })
-      } else {
+        const newText = [...oids].join('\n') + '\n'
+        if (newText !== text) {
+          await fs.write(filepath, newText, { encoding: 'utf8' })
+        }
+      } else if (text !== null) {
         await fs.rm(filepath)
       }
     })
