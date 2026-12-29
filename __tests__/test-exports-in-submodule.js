@@ -27,6 +27,7 @@ describe('exports', () => {
         "deleteRef",
         "deleteRemote",
         "deleteTag",
+        "describe",
         "expandOid",
         "expandRef",
         "fastForward",

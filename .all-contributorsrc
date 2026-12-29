@@ -1110,6 +1110,17 @@
       "contributions": [
         "code"
       ]
+    },
+    {
+      "login": "ore-codes",
+      "name": "Ore Adeleye",
+      "avatar_url": "https://avatars.githubusercontent.com/u/55947046?v=4&s=60",
+      "profile": "https://github.com/ore-codes",
+      "contributions": [
+        "code",
+        "test",
+        "doc"
+      ]
     }
   ],
   "commitConvention": "angular"
