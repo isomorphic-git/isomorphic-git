@@ -1238,6 +1238,32 @@ describe('stash with the ref in the packed-refs file', () => {
     )
   })
 
+  it('stash drop again after the ref cannot be written', async () => {
+    const { fs, dir, gitdir, hasRef } = await setup()
+    const { write } = fs
+    fs.write = async (path, ...args) => {
+      if (path.endsWith('refs/stash') && !path.includes('logs')) {
+        throw new Error('no permission')
+      }
+      return write.call(fs, path, ...args)
+    }
+
+    let error = null
+    try {
+      await stash({ fs, dir, gitdir, op: 'drop' })
+    } catch (err) {
+      error = err
+    }
+    fs.write = write
+    expect(error.message).toEqual('no permission')
+
+    await stash({ fs, dir, gitdir, op: 'drop' })
+    expect(await stash({ fs, dir, gitdir, op: 'list' })).toEqual([
+      'stash@{0}: one: 3ca31f1 initial commit',
+    ])
+    expect(await hasRef()).toBe(true)
+  })
+
   it('stash clear', async () => {
     const { fs, dir, gitdir, hasRef } = await setup()
 

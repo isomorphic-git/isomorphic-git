@@ -193,14 +193,14 @@ export async function _stashDrop({ fs, dir, gitdir, refIdx = 0 }) {
   const stashReflogPath = stashMgr.refLogsStashPath
   await acquireLock(stashReflogPath, async () => {
     if (reflogEntries.length) {
+      // write the ref first: if the stash reflog can't be written, it still lists
+      // the dropped stash, and dropping it again does not drop another one
+      await stashMgr.writeStashRef(reflogEntries[0].split(' ')[1])
       await fs.write(
         stashReflogPath,
         reflogEntries.reverse().join('\n') + '\n',
         'utf8'
       )
-      const lastStashCommit =
-        reflogEntries[reflogEntries.length - 1].split(' ')[1]
-      await stashMgr.writeStashRef(lastStashCommit)
     } else {
       // remove the stash reflog file if no entry left
       await fs.rm(stashReflogPath)
@@ -218,8 +218,8 @@ export async function _stashClear({ fs, dir, gitdir }) {
   const stashMgr = new GitStashManager({ fs, dir, gitdir })
   const stashReflogPath = stashMgr.refLogsStashPath
 
-  await stashMgr.deleteStashRef()
   await acquireLock(stashReflogPath, async () => {
+    await stashMgr.deleteStashRef()
     if (await fs.exists(stashReflogPath)) {
       await fs.rm(stashReflogPath)
     }
