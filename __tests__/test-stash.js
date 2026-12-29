@@ -4,6 +4,7 @@
 import {
   stash,
   statusMatrix,
+  readBlob,
   Errors,
   setConfig,
   add,
@@ -1000,6 +1001,19 @@ describe('stash of canonical git', () => {
       ['old.txt', 1, 0, 1],
       ['untracked/u.txt', 0, 2, 0],
     ])
+
+    // b.txt has another content in the index than in the working directory
+    const oid = await commit({
+      fs,
+      dir,
+      gitdir,
+      author: { name: 'stash tester', email: 'test@stash.com' },
+      message: 'commit the index',
+    })
+    const { blob } = await readBlob({ fs, dir, gitdir, oid, filepath: 'b.txt' })
+    expect(Buffer.from(blob).toString('utf8')).toEqual(
+      'staged change - b.txt\n'
+    )
 
     // the other stash is still there
     const stashes = await stash({ fs, dir, gitdir, op: 'list' })
