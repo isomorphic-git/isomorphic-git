@@ -50,7 +50,7 @@ import './typedefs-http.js'
  * @property {number} tagger.timestamp UTC Unix timestamp in seconds
  * @property {number} tagger.timezoneOffset timezone difference from UTC in minutes
  * @property {string} message tag message
- * @property {string} [gpgsig] PGP signature (if present)
+ * @property {string} [gpgsig] PGP, SSH or X.509 signature (if present)
  */
 
 /**

@@ -3,6 +3,14 @@ import { formatAuthor } from '../utils/formatAuthor.js'
 import { normalizeNewlines } from '../utils/normalizeNewlines.js'
 import { parseAuthor } from '../utils/parseAuthor.js'
 
+// The lines git accepts as the start of a signature: OpenPGP, X.509 and SSH.
+const SIGNATURE_STARTS = [
+  '-----BEGIN PGP SIGNATURE-----',
+  '-----BEGIN PGP MESSAGE-----',
+  '-----BEGIN SIGNED MESSAGE-----',
+  '-----BEGIN SSH SIGNATURE-----',
+]
+
 export class GitAnnotatedTag {
   constructor(tag) {
     if (typeof tag === 'string') {
@@ -11,6 +19,8 @@ export class GitAnnotatedTag {
       this._tag = tag.toString('utf8')
     } else if (typeof tag === 'object') {
       this._tag = GitAnnotatedTag.render(tag)
+      // Without a gpgsig, a signature in the message is only a quote.
+      this._unsigned = !tag.gpgsig
     } else {
       throw new InternalError(
         'invalid type passed to GitAnnotatedTag constructor'
@@ -38,7 +48,9 @@ ${obj.gpgsig ? obj.gpgsig : ''}`
 
   message() {
     const tag = this.withoutSignature()
-    return tag.slice(tag.indexOf('\n\n') + 2)
+    const end = tag.indexOf('\n\n')
+    // With an empty message, no blank line is left after the headers.
+    return end === -1 ? '' : tag.slice(end + 2)
   }
 
   parse() {
@@ -86,24 +98,34 @@ ${obj.gpgsig ? obj.gpgsig : ''}`
     return obj
   }
 
+  /**
+   * Index of the newline before the signature, or -1 if the tag isn't signed.
+   * Like git, use the last match, because the message can quote a signature.
+   */
+  signatureIndex() {
+    if (this._unsigned) return -1
+    return Math.max(
+      ...SIGNATURE_STARTS.map(start => this._tag.lastIndexOf('\n' + start))
+    )
+  }
+
   withoutSignature() {
-    const tag = normalizeNewlines(this._tag)
-    if (tag.indexOf('\n-----BEGIN PGP SIGNATURE-----') === -1) return tag
-    return tag.slice(0, tag.lastIndexOf('\n-----BEGIN PGP SIGNATURE-----'))
+    const index = this.signatureIndex()
+    if (index === -1) return normalizeNewlines(this._tag)
+    return this._tag.slice(0, index).replace(/\r/g, '')
   }
 
   gpgsig() {
-    if (this._tag.indexOf('\n-----BEGIN PGP SIGNATURE-----') === -1) return
-    const signature = this._tag.slice(
-      this._tag.indexOf('-----BEGIN PGP SIGNATURE-----'),
-      this._tag.indexOf('-----END PGP SIGNATURE-----') +
-        '-----END PGP SIGNATURE-----'.length
-    )
-    return normalizeNewlines(signature)
+    const index = this.signatureIndex()
+    if (index === -1) return
+    return normalizeNewlines(this._tag.slice(index + 1))
   }
 
   payload() {
-    return this.withoutSignature() + '\n'
+    const index = this.signatureIndex()
+    if (index === -1) return this.withoutSignature() + '\n'
+    // The signature covers the stored bytes, so don't normalize them.
+    return this._tag.slice(0, index + 1)
   }
 
   toObject() {
