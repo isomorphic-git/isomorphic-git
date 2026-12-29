@@ -995,9 +995,11 @@ describe('fetch', () => {
       `${gitdirsmfullpath}/shallow`,
       '97c024f73eaab2781bf3691597bc7c833cb0e22f\n'
     )
-    // Left by a fetch that stopped while it wrote the index
-    const broken = `${gitdirsmfullpath}/objects/pack/pack-${'f'.repeat(40)}.idx`
-    await fs.write(broken, Buffer.from('ff74', 'hex'))
+    // Left by fetches that stopped while they wrote the index
+    const packs = `${gitdirsmfullpath}/objects/pack`
+    await fs.write(`${packs}/pack-${'0'.repeat(40)}.idx`, '')
+    const cutOff = Buffer.from('ff744f6300000002', 'hex')
+    await fs.write(`${packs}/pack-${'f'.repeat(40)}.idx`, cutOff)
     await fetch({ fs, http, dir, gitdir, url, singleBranch: true })
     expect(await fs.read(`${gitdirsmfullpath}/shallow`, 'utf8')).toBeNull()
     const commits = await log({ fs, gitdir, ref: 'refs/remotes/origin/master' })

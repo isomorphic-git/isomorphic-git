@@ -21,6 +21,8 @@ export async function expandOidPacked({
       filename: indexFile,
       getExternalRefDelta,
     })
+    // Like canonical git, skip a file that is not an index, such as an empty one
+    if (!p) continue
     if (p.error) throw new InternalError(p.error)
     // Search through the list of oids in the packfile
     for (const oid of p.offsets.keys()) {
