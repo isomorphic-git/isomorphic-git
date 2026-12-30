@@ -69,6 +69,8 @@ export class GitIgnoreManager {
    * @param {string} args.filepath - The path of the file to check.
    * @param {boolean} [args.strict = false] - For callers that may delete an ignored file (like checkout overwriting an untracked file in its way): answer `true` only when the rules are of a kind matched like git, so git ignores the file too. The answer is `false` unless the path is printable ASCII without `\` and without an empty or dots-only name, every rule file that applies can be read, is not a symbolic link (for a `.gitignore`) and is under 100 MiB (git skips larger ones), no `.gitignore` missing from the working tree is marked skip-worktree in the index (git reads those from the index), no index entry has the same path ignoring case (on a case-insensitive file system it is the same, tracked file), every rule that applies (in the `.gitignore` files and `.git/info/exclude`) is printable ASCII without `!`, `[`, `\`, or `**` (except a `**` and slash that start the rule), and the file is ignored both with and without regard to case (so `core.ignorecase`, from any config file, cannot change the answer). Rules from `core.excludesFile` are not read; git gives them the lowest priority, so they cannot un-ignore a file.
    * @param {Object} [args.cache = {}] - Strict mode only: an object shared by calls made while the index does not change, so that it is read once.
+   * @param {boolean} [args.ignorecase=true] - Whether patterns match in any case (never in strict mode).
+   * @param {boolean} [args.followSymlinks=true] - Whether a `.gitignore` that is a symlink is read (git does not follow one; nor does strict mode).
    * @returns {Promise<boolean>} - `true` if the file is ignored, `false` otherwise.
    */
   static async isIgnored({
@@ -78,6 +80,8 @@ export class GitIgnoreManager {
     filepath,
     strict = false,
     cache = {},
+    ignorecase = true,
+    followSymlinks = true,
   }) {
     // ALWAYS ignore ".git" folders (but never delete one in strict mode).
     if (basename(filepath) === '.git') return !strict
@@ -155,11 +159,19 @@ export class GitIgnoreManager {
     }
     let ignoredStatus = false
     for (const [index, p] of pairs.entries()) {
-      const file = strict ? files[index] : await fs.read(p.gitignore, 'utf8')
+      const link =
+        !strict &&
+        !followSymlinks &&
+        (await fs.lstat(p.gitignore))?.isSymbolicLink()
+      const file = strict
+        ? files[index]
+        : link
+          ? ''
+          : await fs.read(p.gitignore, 'utf8')
       // Strict mode matches case-sensitively. Its rules have no negation, so
       // a file ignored this way is also ignored without regard to case: the
       // answer is the same whatever core.ignorecase is, in any config file.
-      const ign = ignore({ ignorecase: !strict })
+      const ign = ignore({ ignorecase: ignorecase && !strict })
       // The patterns in .git/info/exclude are relative to the working directory,
       // so only the first pair, which holds the full filepath, can use them.
       if (index === 0) ign.add(excludes)
