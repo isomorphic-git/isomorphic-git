@@ -165,9 +165,8 @@ export async function _stashApply({ fs, dir, gitdir, refIdx = 0 }) {
       oid: stashParents[i + 1],
     })
     const wasStaged = applyingCommit.commit.message.startsWith('stash-Index')
-    const applyModes = applyingCommit.commit.message.includes(
-      STASH_MODES_MARKER
-    )
+    const applyModes =
+      applyingCommit.commit.message.includes(STASH_MODES_MARKER)
 
     await applyTreeChanges({
       fs,
