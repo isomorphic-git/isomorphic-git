@@ -10,7 +10,10 @@ import {
   statusMatrix,
   commit as gitCommit,
   annotatedTag,
+  updateIndex,
+  writeBlob,
 } from 'isomorphic-git'
+import { GitIndexManager } from 'isomorphic-git/internal-apis'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
 
@@ -1618,5 +1621,139 @@ describe('merge', () => {
 
     // The text conflict still materialises in the working directory.
     expect(await fs.read(`${dir}/doc.txt`, 'utf8')).toContain('<<<<<<<')
+  })
+
+  it('merge keeps our symlink and reports a conflict when both branches change its target', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    try {
+      await fs.writelink(`${dir}/probe`, Buffer.from('target'))
+      await fs.rm(`${dir}/probe`)
+    } catch (e) {
+      // Windows refuses symlinks without Developer Mode or admin rights.
+      return
+    }
+    const author = {
+      name: 'Mr. Test',
+      email: 'mrtest@example.com',
+      timestamp: 1262356920,
+      timezoneOffset: -0,
+    }
+    // Commit `link` as a symlink to `target`.
+    const commitLink = async (target, ref, parent) => {
+      const oid = await writeBlob({ fs, gitdir, blob: Buffer.from(target) })
+      await updateIndex({
+        fs,
+        dir,
+        gitdir,
+        filepath: 'link',
+        oid,
+        mode: 0o120000,
+        add: true,
+      })
+      const commit = await gitCommit({
+        fs,
+        dir,
+        gitdir,
+        ref,
+        parent,
+        message: `link to ${target}`,
+        author,
+      })
+      return { oid, commit }
+    }
+    const base = await commitLink('base', 'master')
+    const ours = await commitLink('ours', 'master')
+    const theirs = await commitLink('theirs', 'other', [base.commit])
+
+    // Test
+    let error = null
+    try {
+      await merge({
+        fs,
+        dir,
+        gitdir,
+        ours: 'master',
+        theirs: 'other',
+        abortOnConflict: false,
+        author,
+      })
+    } catch (e) {
+      error = e
+    }
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.MergeConflictError.code)
+    expect(error.data.bothModified).toEqual(['link'])
+    // Like git, the link targets are not merged as text: the link keeps
+    // pointing at our target.
+    expect((await fs.readlink(`${dir}/link`)).toString('utf8')).toBe('ours')
+    await GitIndexManager.acquire(
+      { fs, gitdir, cache: {} },
+      async function (index) {
+        const stages = index.entriesMap.get('link').stages
+        expect(stages[1].oid).toBe(base.oid)
+        expect(stages[2].oid).toBe(ours.oid)
+        expect(stages[3].oid).toBe(theirs.oid)
+      }
+    )
+  })
+
+  it('merge never calls the merge driver for a symlink changed on both branches', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    const author = {
+      name: 'Mr. Test',
+      email: 'mrtest@example.com',
+      timestamp: 1262356920,
+      timezoneOffset: -0,
+    }
+    // Commit `link` as a symlink to `target`.
+    const commitLink = async (target, ref, parent) => {
+      const oid = await writeBlob({ fs, gitdir, blob: Buffer.from(target) })
+      await updateIndex({
+        fs,
+        dir,
+        gitdir,
+        filepath: 'link',
+        oid,
+        mode: 0o120000,
+        add: true,
+      })
+      return gitCommit({
+        fs,
+        dir,
+        gitdir,
+        ref,
+        parent,
+        message: `link to ${target}`,
+        author,
+      })
+    }
+    const base = await commitLink('base', 'master')
+    await commitLink('ours', 'master')
+    await commitLink('theirs', 'other', [base])
+    const calls = []
+
+    // Test
+    let error = null
+    try {
+      await merge({
+        fs,
+        gitdir,
+        ours: 'master',
+        theirs: 'other',
+        author,
+        mergeDriver: ({ path, contents }) => {
+          calls.push(path)
+          return { cleanMerge: true, mergedText: contents[2] }
+        },
+      })
+    } catch (e) {
+      error = e
+    }
+    expect(calls).toEqual([])
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.MergeConflictError.code)
+    expect(error.data.bothModified).toEqual(['link'])
   })
 })

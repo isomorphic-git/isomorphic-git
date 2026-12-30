@@ -406,6 +406,14 @@ async function mergeBlobs({
       mergeResult: { mode, path, oid: await ours.oid(), type },
     }
   }
+  // Like git, never merge the targets of a symlink changed on both sides:
+  // keep ours and report a conflict.
+  if ((await ours.mode()) === 0o120000 && (await theirs.mode()) === 0o120000) {
+    return {
+      cleanMerge: false,
+      mergeResult: { mode: 0o120000, path, oid: await ours.oid(), type },
+    }
+  }
   // if both sides made changes do a merge
   const ourContent = Buffer.from(await ours.content()).toString('utf8')
   const theirContent = Buffer.from(await theirs.content()).toString('utf8')
