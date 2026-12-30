@@ -39,7 +39,16 @@ const SENTINEL = 'outside\n'
 
 async function setup(name, wrapFs) {
   const { _fs: rawFs, dir, gitdir } = await makeFixture(name)
-  const fs = wrapFs(rawFs, dir)
+  const { promises } = wrapFs(rawFs, dir)
+  let refusal
+  // `EEXIST` acts like systems that look for the file before the permission.
+  const symlink = async (target, path) => {
+    if (!refusal) return promises.symlink(target, path)
+    const exists = await promises.lstat(path).catch(() => null)
+    const code = exists ? refusal : 'EPERM'
+    throw Object.assign(new Error('symlink refused'), { code })
+  }
+  const fs = { promises: { ...promises, symlink } }
   const victim = `${dir}-victim`
   await fsp.writeFile(victim, SENTINEL)
   await git.init({ fs, dir, gitdir })
@@ -58,7 +67,7 @@ async function setup(name, wrapFs) {
         committer: author,
       },
     })
-  const checkout = async (value, nonBlocking) => {
+  const checkout = async (value, nonBlocking, force = true) => {
     await git.writeRef({
       fs,
       dir,
@@ -72,8 +81,18 @@ async function setup(name, wrapFs) {
       dir,
       gitdir,
       ref: 'master',
-      force: true,
+      force,
       nonBlocking,
+    })
+  }
+  const refuseSymlinks = async code => {
+    refusal = code
+    await git.setConfig({
+      fs,
+      dir,
+      gitdir,
+      path: 'core.symlinks',
+      value: false,
     })
   }
   const link = async name => ({
@@ -92,7 +111,18 @@ async function setup(name, wrapFs) {
   const disk = fs.promises
   const lstat = name => disk.lstat(`${dir}/${name}`)
   const read = name => disk.readFile(`${dir}/${name}`, 'utf8')
-  return { dir, disk, victim, commit, checkout, link, file, lstat, read }
+  return {
+    dir,
+    disk,
+    victim,
+    commit,
+    checkout,
+    link,
+    file,
+    lstat,
+    read,
+    refuseSymlinks,
+  }
 }
 
 const filesystems = [
@@ -146,6 +176,84 @@ for (const [label, enabled, wrapFs] of filesystems) {
           expect((await lstat(name)).isSymbolicLink()).toBe(false)
           expect(await read(name)).toBe(PAYLOAD)
         }
+      })
+
+      it(`does not write through a symlink when symlink creation is refused (nonBlocking: ${nonBlocking})`, async () => {
+        const { victim, commit, checkout, link, file, refuseSymlinks } =
+          await setup('test-checkout-symlink-case-collision', wrapFs)
+        const first = await commit([await link('X')], [])
+        await checkout(first, nonBlocking)
+
+        await refuseSymlinks('EPERM')
+        const payloadLink = { ...(await file('x')), mode: '120000' }
+        await expect(
+          checkout(
+            await commit([await link('X'), payloadLink], [first]),
+            nonBlocking
+          )
+        ).rejects.toMatchObject({ code: 'MultipleGitError' })
+        expect(await fsp.readFile(victim, 'utf8')).toBe(SENTINEL)
+      })
+
+      it(`does not replace a colliding regular file when symlink creation is refused (nonBlocking: ${nonBlocking})`, async () => {
+        const {
+          dir,
+          disk,
+          commit,
+          checkout,
+          link,
+          file,
+          read,
+          refuseSymlinks,
+        } = await setup('test-checkout-symlink-case-collision', wrapFs)
+        const first = await commit([await file('a')], [])
+        const withLink = await commit(
+          [await file('a'), await link('x')],
+          [first]
+        )
+        const retargeted = await commit(
+          [await file('a'), { ...(await file('x')), mode: '120000' }],
+          [withLink]
+        )
+        const collides = await commit(
+          [await link('Y'), await file('y')],
+          [first]
+        )
+        await refuseSymlinks('EPERM')
+
+        // Written by the same checkout.
+        await expect(checkout(collides, nonBlocking)).rejects.toMatchObject({
+          code: 'MultipleGitError',
+        })
+        expect(await read('y')).toBe(PAYLOAD)
+
+        // Untracked, for a new symlink and for one that is missing on disk.
+        for (const [from, to] of [
+          [first, withLink],
+          [withLink, retargeted],
+        ]) {
+          await checkout(from, nonBlocking)
+          await disk.rm(`${dir}/x`, { force: true })
+          await disk.writeFile(`${dir}/X`, SENTINEL)
+          await expect(checkout(to, nonBlocking, false)).rejects.toMatchObject({
+            code: 'MultipleGitError',
+          })
+          expect(await read('X')).toBe(SENTINEL)
+          await disk.rm(`${dir}/X`)
+        }
+      })
+
+      it(`changes the target of a symlink that is a regular file on disk (nonBlocking: ${nonBlocking})`, async () => {
+        const { commit, checkout, link, file, lstat, read, refuseSymlinks } =
+          await setup('test-checkout-symlink-case-collision', wrapFs)
+        await refuseSymlinks('EEXIST')
+        const first = await commit([await link('x')], [])
+        await checkout(first, nonBlocking)
+        expect((await lstat('x')).isSymbolicLink()).toBe(false)
+
+        const second = { ...(await file('x')), mode: '120000' }
+        await checkout(await commit([second], [first]), nonBlocking, false)
+        expect(await read('x')).toBe(PAYLOAD)
       })
 
       it(`does not delete a regular file written in the same checkout when force-replacing a colliding symlink (nonBlocking: ${nonBlocking})`, async () => {

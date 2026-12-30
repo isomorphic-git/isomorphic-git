@@ -764,86 +764,6 @@ describeIf(
         })
         expect(stagedMode).toBe(0o120000)
       })
-
-      it(`checkout symlink fallback refuses to write through an existing symlink (nonBlocking=${nonBlocking})`, async () => {
-        const {
-          _fs: rawFs,
-          fs,
-          dir,
-          gitdir,
-        } = await makeFixture(
-          `test-checkout-symlink-fallback-guard-${nonBlocking}`
-        )
-        const outsideFile = join(
-          dir,
-          '..',
-          `outside-${nonBlocking}-${Date.now()}.txt`
-        )
-        await fsp.writeFile(outsideFile, 'safe\n')
-        try {
-          await git.init({ fs, dir, gitdir })
-          await git.setConfig({
-            fs,
-            dir,
-            gitdir,
-            path: 'core.symlinks',
-            value: false,
-          })
-          await fsp.writeFile(join(dir, 'a.txt'), 'a\n')
-          await git.add({ fs, dir, gitdir, filepath: 'a.txt' })
-          await git.commit({ fs, dir, gitdir, message: 'base', author })
-
-          await git.branch({ fs, dir, gitdir, ref: 'with-link', checkout: true })
-          const linkOid = await git.writeBlob({
-            fs,
-            dir,
-            gitdir,
-            blob: Buffer.from('pwned\n'),
-          })
-          await git.updateIndex({
-            fs,
-            dir,
-            gitdir,
-            filepath: 'link',
-            oid: linkOid,
-            mode: 0o120000,
-            add: true,
-          })
-          await git.commit({ fs, dir, gitdir, message: 'add link', author })
-
-          await git.checkout({ fs, dir, gitdir, ref: 'master', force: true })
-          await fsp.symlink(outsideFile, join(dir, 'link'))
-
-          const noSymlinkFs = {
-            promises: {
-              ...rawFs.promises,
-              symlink: async () => {
-                throw Object.assign(new Error('Operation not permitted'), {
-                  code: 'EPERM',
-                })
-              },
-            },
-          }
-
-          let err = null
-          try {
-            await git.checkout({
-              fs: noSymlinkFs,
-              dir,
-              gitdir,
-              ref: 'with-link',
-              force: true,
-              nonBlocking,
-            })
-          } catch (e) {
-            err = e
-          }
-          expect(err).not.toBeNull()
-          expect(await fsp.readFile(outsideFile, 'utf8')).toBe('safe\n')
-        } finally {
-          await fsp.rm(outsideFile, { force: true })
-        }
-      })
     }
 
     it('recreated symlink with same target stays a symlink on stash push and pop when lstat reports mode 0', async () => {
@@ -902,6 +822,53 @@ describeIf(
       expect(await fsp.readFile(join(dir, 'a.txt'), 'utf8')).toBe('two\n')
       expect((await fsp.lstat(join(dir, 'link'))).isSymbolicLink()).toBe(true)
       expect(await fsp.readlink(join(dir, 'link'))).toBe('a.txt')
+    })
+
+    it('popping a staged mode change keeps later edits visible and conflicts unresolved', async () => {
+      const { fs, dir, gitdir } = await makeFixture('test-stash-mode-index')
+      const repo = { fs, dir, gitdir }
+      const filepath = 'run.sh'
+      const file = join(dir, filepath)
+      const commit = async (content, message) => {
+        await fsp.writeFile(file, content)
+        await git.add({ ...repo, filepath })
+        return git.commit({ ...repo, message, author })
+      }
+      const stashModeChange = async () => {
+        const oid = await git.hashBlob({ object: 'base\n' })
+        await git.updateIndex({
+          ...repo,
+          filepath,
+          oid: oid.oid,
+          mode: 0o100755,
+          add: true,
+        })
+        await git.stash({ ...repo, op: 'push' })
+      }
+      await git.init({ ...repo, defaultBranch: 'main' })
+      await git.setConfig({ ...repo, path: 'user.name', value: 't' })
+      await git.setConfig({ ...repo, path: 'user.email', value: 't@t' })
+      await commit('base\n', 'init')
+
+      await stashModeChange()
+      await fsp.writeFile(file, 'edit\n')
+      await git.stash({ ...repo, op: 'pop' })
+      expect(await fsp.readFile(file, 'utf8')).toBe('edit\n')
+      expect(await git.statusMatrix(repo)).toEqual([[filepath, 1, 2, 1]])
+
+      await git.checkout({ ...repo, ref: 'main', force: true })
+      await stashModeChange()
+      await git.branch({ ...repo, ref: 'other', checkout: true })
+      await commit('theirs\n', 'theirs')
+      await git.checkout({ ...repo, ref: 'main' })
+      await commit('ours\n', 'ours')
+      await expect(
+        git.merge({ ...repo, theirs: 'other', author, abortOnConflict: false })
+      ).rejects.toMatchObject({ code: 'MergeConflictError' })
+      await git.stash({ ...repo, op: 'pop' })
+      await expect(
+        git.commit({ ...repo, message: 'merge', author })
+      ).rejects.toMatchObject({ code: 'UnmergedPathsError' })
     })
   }
 )

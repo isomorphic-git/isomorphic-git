@@ -313,15 +313,17 @@ export async function applyTreeChanges({
     },
   })
 
-  // Snapshot indexed OIDs before chmod updates so mode-only changes compare
-  // against the index entry OID (which is unaffected by core.autocrlf).
-  const indexedOids = new Map()
+  // Snapshot index entries before chmod updates. A mode-only change keeps the
+  // entry's oid and stats, so later edits on disk still show as modified.
+  const indexedEntries = new Map()
   if (wasStaged && ops.some(op => op.method === 'chmod')) {
     await GitIndexManager.acquire({ fs, gitdir, cache: {} }, async index => {
       for (const op of ops) {
         if (op.method === 'chmod') {
           const entry = index.entriesMap.get(op.filepath)
-          if (entry) indexedOids.set(op.filepath, entry.oid)
+          if (entry && entry.flags.stage === 0) {
+            indexedEntries.set(op.filepath, entry)
+          }
         }
       }
     })
@@ -432,15 +434,12 @@ export async function applyTreeChanges({
               content: currentContent,
               fallbackToRegularFile: !symlinks,
             })
-            if (wasStaged && indexedOids.get(op.filepath) === op.oid) {
-              const updatedLstats = await fs.lstat(currentFilepath)
+            const indexed = indexedEntries.get(op.filepath)
+            if (indexed && indexed.oid === op.oid) {
               stageUpdated.push({
                 filepath: op.filepath,
                 oid: op.oid,
-                stats: {
-                  ...(updatedLstats ? normalizeStats(updatedLstats) : {}),
-                  mode: op.mode,
-                },
+                stats: { ...indexed, mode: op.mode },
               })
             }
           }

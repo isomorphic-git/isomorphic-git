@@ -803,7 +803,8 @@ async function analyze({
                   fullpath,
                   await commit.oid(),
                   await commit.mode(),
-                  false,
+                  // Replace the regular file that stands in for a symlink.
+                  workdir && commitIsLink && !workdirIsLink,
                 ]
               } else {
                 return
@@ -1085,20 +1086,7 @@ async function writeEntry(
             err.code === 'ENOSYS' ||
             err.code === 'EACCES')
         ) {
-          const dest = await fs.lstat(filepath)
-          if (
-            (dest && dest.isSymbolicLink()) ||
-            (collidingRegularPaths &&
-              collidingRegularPaths.length > 0 &&
-              (await sharesDestinationOnDisk(
-                fs,
-                dir,
-                fullpath,
-                collidingRegularPaths
-              )))
-          ) {
-            throw err
-          }
+          if (await fs.lstat(filepath)) throw err
           await fs.write(filepath, object)
         } else {
           throw err
