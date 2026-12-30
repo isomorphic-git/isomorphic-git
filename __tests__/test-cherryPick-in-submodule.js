@@ -21,8 +21,39 @@ import {
 } from 'isomorphic-git'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
+import { makeFixtureAsSubmodule } from './__helpers__/FixtureFSSubmodule.js'
 
 describe('cherryPick in submodule', () => {
+  it('prevent cherry-pick if index has unmerged paths', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixtureAsSubmodule(
+      'test-GitIndex-unmerged'
+    )
+    const oid = await resolveRef({ fs, gitdir, ref: 'refs/heads/b' })
+    // Test
+    let error = null
+    try {
+      await cherryPick({
+        fs,
+        gitdir,
+        oid,
+        committer: {
+          name: 'Mr. Test',
+          email: 'mrtest@example.com',
+          timestamp: 1262356920,
+          timezoneOffset: -0,
+        },
+      })
+    } catch (e) {
+      error = e
+    }
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.UnmergedPathsError.code)
+    expect(error.data.filepaths).toEqual(['a', 'b'])
+    expect(error.message).toBe(
+      "Modifying the index is not possible because you have unmerged files: a, b. Fix them up in the work tree, and then use 'git add/rm <file>' as appropriate to mark resolution and make a commit."
+    )
+  })
   it('simple cherry-pick without conflicts', async () => {
     // Setup - create a tiny repository programmatically inside a faux submodule
     const { fs: fssp, dir: dirsp } = await makeFixture('superproject-test')
