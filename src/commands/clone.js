@@ -34,6 +34,7 @@ import { GitConfigManager } from '../managers/GitConfigManager.js'
  * @param {string[]} args.exclude
  * @param {boolean} args.relative
  * @param {Object<string, string>} args.headers
+ * @param {1 | 2} [args.protocolVersion]
  * @param {boolean} [args.nonBlocking]
  * @param {number} [args.batchSize]
  *
@@ -66,6 +67,7 @@ export async function _clone({
   noHooks,
   noConfig,
   headers,
+  protocolVersion,
   nonBlocking,
   batchSize = 100,
 }) {
@@ -99,6 +101,7 @@ export async function _clone({
       relative,
       singleBranch,
       headers,
+      protocolVersion,
       tags: !noTags,
     })
     if (fetchHead === null) return

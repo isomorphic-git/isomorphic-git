@@ -336,6 +336,24 @@ access it.
 00000009done
 `)
   })
+  it('writeUploadPackRequest with protocol version 2', async () => {
+    const result = writeUploadPackRequest({
+      protocolVersion: 2,
+      capabilities: ['ofs-delta'],
+      wants: ['fb74ea1a9b6a9601df18c38d3de751c51f064bf7'],
+      haves: ['5faa96fe725306e060386975a70e4b6eacb576ed'],
+      depth: 1,
+    })
+    const text = Buffer.from(await collect(result)).toString('utf8')
+    expect(text.replace(/....agent=.*\n/, '')).toEqual(`0012command=fetch
+0001000eofs-delta
+0032want fb74ea1a9b6a9601df18c38d3de751c51f064bf7
+000ddeepen 1
+0032have 5faa96fe725306e060386975a70e4b6eacb576ed
+0009done
+0000`)
+  })
+
   it('parseUploadPackRequest', async () => {
     const req = [
       Buffer.from(`008awant fb74ea1a9b6a9601df18c38d3de751c51f064bf7 multi_ack_detailed no-done side-band-64k thin-pack ofs-delta agent=git/2.10.1.windows.1

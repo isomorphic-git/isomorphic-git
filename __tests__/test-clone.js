@@ -162,6 +162,27 @@ describe('clone', () => {
     expect(await fs.exists(`${gitdir}/hooks`)).toBe(true)
   })
 
+  it('clone with protocol version 2', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-clone-karma')
+    const versions = []
+    await clone({
+      fs,
+      http: {
+        request: request => {
+          versions.push(request.headers?.['Git-Protocol'])
+          return http.request(request)
+        },
+      },
+      dir,
+      gitdir,
+      url: `http://${localhost}:8888/test-clone.git`,
+      protocolVersion: 2,
+    })
+    expect(versions).toEqual(['version=2', 'version=2', 'version=2'])
+    expect(await currentBranch({ fs, gitdir })).toBe('master')
+    expect(await fs.read(`${dir}/a.txt`, 'utf8')).toBe('Hello\n')
+  })
+
   it('clone with noHooks', async () => {
     const { fs, dir, gitdir } = await makeFixture('test-clone-karma')
     await clone({
@@ -178,6 +199,30 @@ describe('clone', () => {
     expect(await fs.exists(`${gitdir}/config`)).toBe(true)
     expect(await fs.exists(`${gitdir}/refs/remotes/origin/master`)).toBe(true)
     expect(await fs.exists(`${dir}/a.txt`)).toBe(true)
+  })
+
+  it('clone keeps an ignored file that is already in the directory', async () => {
+    for (const ref of ['master', 'test']) {
+      const { fs, dir, gitdir } = await makeFixture('test-clone-karma')
+      await fs.write(`${dir}/.gitignore`, 'a.txt\n')
+      await fs.write(`${dir}/a.txt`, 'mine\n')
+      let error = null
+      try {
+        await clone({
+          fs,
+          http,
+          dir,
+          gitdir,
+          ref,
+          url: `http://${localhost}:8888/test-clone.git`,
+        })
+      } catch (err) {
+        error = err
+      }
+      expect(error && error.code).toBe(Errors.CheckoutConflictError.code)
+      expect(error.data.filepaths).toEqual(['a.txt'])
+      expect(await fs.read(`${dir}/a.txt`, 'utf8')).toBe('mine\n')
+    }
   })
 
   it('clone with noHooks when the browser refuses to create .git/hooks', async () => {

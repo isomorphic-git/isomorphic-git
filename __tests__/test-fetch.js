@@ -5,10 +5,14 @@ import {
   fetch,
   init,
   listBranches,
+  listTags,
   resolveRef,
+  addRemote,
+  listRefs,
+  log,
 } from 'isomorphic-git'
 import http from 'isomorphic-git/http'
-import { sleep } from 'isomorphic-git/internal-apis'
+import { collect, sleep } from 'isomorphic-git/internal-apis'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
 
@@ -450,6 +454,40 @@ describe('fetch', () => {
     )
   })
 
+  it('fetch --prune keeps the refs that the remote has', async () => {
+    for (const singleBranch of [true, false]) {
+      const { fs, dir, gitdir } = await makeFixture('test-fetch-client')
+      await setConfig({
+        fs,
+        gitdir,
+        path: 'remote.origin.url',
+        value: `http://${localhost}:8888/test-fetch-server.git`,
+      })
+      await setConfig({
+        fs,
+        gitdir,
+        path: 'remote.origin.fetch',
+        value: '+refs/tags/*:refs/tags/*',
+        append: true,
+      })
+      const { pruned } = await fetch({
+        fs,
+        http,
+        dir,
+        gitdir,
+        depth: 1,
+        singleBranch,
+        prune: true,
+      })
+      expect(pruned).toEqual([
+        'refs/remotes/origin/test-prune',
+        'refs/tags/v1.0.0-beta1',
+      ])
+      expect(await fs.exists(`${gitdir}/refs/remotes/origin/test`)).toBe(true)
+      expect(await fs.exists(`${gitdir}/refs/tags/v1.0.0`)).toBe(true)
+    }
+  })
+
   it('fetch --prune-tags from git-http-mock-server', async () => {
     const { fs, dir, gitdir } = await makeFixture('test-fetch-client')
     await setConfig({
@@ -478,6 +516,76 @@ describe('fetch', () => {
     // assert that tags was force-updated
     const newValue = await fs.read(`${gitdir}/refs/tags/v1.0.0`, 'utf8')
     expect(oldValue).not.toEqual(newValue)
+  })
+
+  it('fetch --prune-tags without tags updates the tags that the remote has', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-fetch-client')
+    await setConfig({
+      fs,
+      gitdir,
+      path: 'remote.origin.url',
+      value: `http://${localhost}:8888/test-fetch-server.git`,
+    })
+    await fetch({
+      fs,
+      http,
+      dir,
+      gitdir,
+      depth: 1,
+      pruneTags: true,
+    })
+    expect(await listTags({ fs, gitdir })).toEqual(['v1.0.0'])
+    expect(await resolveRef({ fs, gitdir, ref: 'refs/tags/v1.0.0' })).toEqual(
+      '97c024f73eaab2781bf3691597bc7c833cb0e22f'
+    )
+  })
+
+  it('fetch --prune-tags takes only a tag that was asked for as the default branch', async () => {
+    // The server has a detached HEAD, on the commit of the tag v1.0.0.
+    const tagged = '97c024f73eaab2781bf3691597bc7c833cb0e22f'
+    const other = '5a8905a02e181fe1821068b8c0f48cb6633d5b81'
+    for (const { master, tags, ref, defaultBranch } of [
+      { master: tagged, ref: 'test', defaultBranch: 'refs/heads/master' },
+      { master: other, defaultBranch: undefined },
+      { master: other, tags: true, defaultBranch: 'refs/tags/v1.0.0' },
+      { master: other, ref: 'v1.0.0', defaultBranch: 'refs/tags/v1.0.0' },
+    ]) {
+      const { fs, dir, gitdir } = await makeFixture('test-fetch-client')
+      await setConfig({
+        fs,
+        gitdir,
+        path: 'remote.origin.url',
+        value: `http://${localhost}:8888/test-fetch-server.git`,
+      })
+      const detachedHttp = {
+        request: async request => {
+          const response = await http.request(request)
+          if (request.method !== 'GET') return response
+          const refs = Buffer.from(await collect(response.body))
+            .toString()
+            .replace('symref=', 'unused=')
+            .replace(
+              `${tagged} refs/heads/master`,
+              `${master} refs/heads/master`
+            )
+          const body = async function* () {
+            yield Buffer.from(refs)
+          }
+          return { ...response, body: body() }
+        },
+      }
+      const result = await fetch({
+        fs,
+        http: detachedHttp,
+        dir,
+        gitdir,
+        depth: 1,
+        ref,
+        tags,
+        pruneTags: true,
+      })
+      expect(result.defaultBranch).toBe(defaultBranch)
+    }
   })
 
   it('fetch leaves credentials in the remote URL out of fetchHeadDescription', async () => {
@@ -519,5 +627,172 @@ describe('fetch', () => {
       expect(fetchHeadDescription).not.toContain('testtoken')
       expect(fetchHeadDescription).not.toContain('testpassword')
     }
+  })
+
+  describe('with protocol version 2', () => {
+    const url = `http://${localhost}:8888/test-listServerRefs.git`
+
+    const fetchWith = async ({
+      request = http.request,
+      remoteUrl = url,
+      fetchedBefore = false,
+      ...options
+    }) => {
+      const { fs, gitdir } = await makeFixture('test-empty')
+      await init({ fs, gitdir, bare: true })
+      await addRemote({ fs, gitdir, remote: 'origin', url: remoteUrl })
+      if (fetchedBefore) await fetch({ fs, http, gitdir, tags: true })
+      const sent = []
+      let received = ''
+      const { defaultBranch, fetchHead, fetchHeadDescription, pruned } =
+        await fetch({
+          fs,
+          http: /** @type {any} */ ({
+            request: async args => {
+              sent.push(args.headers['Git-Protocol'])
+              const response = await request(args)
+              const chunks = []
+              for await (const chunk of response.body ?? []) chunks.push(chunk)
+              received += Buffer.concat(chunks).toString('utf8')
+              return { ...response, body: chunks }
+            },
+          }),
+          gitdir,
+          ...options,
+        })
+      const refs = {}
+      for (const filepath of ['refs/remotes', 'refs/tags']) {
+        for (const name of await listRefs({ fs, gitdir, filepath })) {
+          const ref = `${filepath}/${name}`
+          refs[ref] = await fs.read(`${gitdir}/${ref}`, 'utf8')
+        }
+      }
+      return {
+        sent,
+        received,
+        result: {
+          defaultBranch,
+          fetchHead,
+          fetchHeadDescription,
+          pruned,
+          refs,
+        },
+        commits: await log({ fs, gitdir, ref: String(fetchHead) }),
+      }
+    }
+
+    it.each([
+      {},
+      { tags: true },
+      { singleBranch: true },
+      { ref: 'test', singleBranch: true },
+      { ref: 'symbol', depth: 1 },
+    ])('fetches the same as with version 1: %j', async options => {
+      const v1 = await fetchWith({ ...options, protocolVersion: 1 })
+      const v2 = await fetchWith({ ...options, protocolVersion: 2 })
+      expect(v2.sent).toEqual(['version=2', 'version=2', 'version=2'])
+      expect(v2.result).toEqual(v1.result)
+      expect(v2.commits).toEqual(v1.commits)
+    })
+
+    it.each([
+      [{ ref: 'test', singleBranch: true }, 'refs/heads/symbol'],
+      [{ tags: true, singleBranch: true }, 'refs/tags/test'],
+    ])('gets only the refs that it needs: %j', async (options, other) => {
+      const v1 = await fetchWith({ ...options, protocolVersion: 1 })
+      expect(v1.received).toContain(other)
+      const v2 = await fetchWith({ ...options, protocolVersion: 2 })
+      expect(v2.received).not.toContain(other)
+    })
+
+    it.each([
+      [{ prune: true, singleBranch: true }, 'refs/heads/test'],
+      [{ pruneTags: true }, 'refs/tags/test'],
+    ])('compares with all refs of the server: %j', async (options, other) => {
+      const repeated = { ...options, fetchedBefore: true }
+      const v1 = await fetchWith({ ...repeated, protocolVersion: 1 })
+      const v2 = await fetchWith({ ...repeated, protocolVersion: 2 })
+      expect(v2.received).toContain(other)
+      expect(v2.result).toEqual(v1.result)
+    })
+
+    it('finds the default branch if the server has a detached HEAD', async () => {
+      const { result } = await fetchWith({
+        remoteUrl: `http://${localhost}:8888/test-detachedHead.git`,
+        singleBranch: true,
+        protocolVersion: 2,
+      })
+      expect(result.defaultBranch).toBe('refs/heads/master')
+    })
+
+    it('errors if the ref is missing and no other ref matches', async () => {
+      const request = args => {
+        const body = args.body?.map(line =>
+          Buffer.from(
+            Buffer.from(line).toString().replace('prefix HEAD', 'prefix NONE')
+          )
+        )
+        return http.request({ ...args, body })
+      }
+      await expect(
+        fetchWith({
+          ref: 'missing',
+          singleBranch: true,
+          protocolVersion: 2,
+          request,
+        })
+      ).rejects.toThrow('Could not find missing')
+    })
+
+    it.each([
+      ['breaks', 'aborted'],
+      ['ends early', 'flush-pkt'],
+    ])('does not prune if the list of refs %s', async (end, message) => {
+      const { fs, gitdir } = await makeFixture('test-empty')
+      await init({ fs, gitdir, bare: true })
+      await addRemote({ fs, gitdir, remote: 'origin', url })
+      const prune = http =>
+        fetch({ fs, http, gitdir, prune: true, protocolVersion: 2 })
+      await prune(http)
+      const filepath = 'refs/remotes/origin'
+      const refs = await listRefs({ fs, gitdir, filepath })
+
+      let requests = 0
+      const request = async args => {
+        const response = await http.request(args)
+        requests += 1
+        if (requests !== 2) return response
+        const chunks = []
+        for await (const chunk of response.body ?? []) chunks.push(chunk)
+        const list = Buffer.concat(chunks)
+        const body = (async function* () {
+          yield list.subarray(0, list.indexOf('\n') + 1)
+          if (end === 'breaks') throw new Error(message)
+        })()
+        return { ...response, body }
+      }
+      await expect(prune({ request })).rejects.toThrow(message)
+      expect(await listRefs({ fs, gitdir, filepath })).toEqual(refs)
+    })
+
+    it('does not change the headers object of the caller', async () => {
+      const headers = { 'X-Test': '1' }
+      await fetchWith({ headers, protocolVersion: 2 })
+      expect(headers).toEqual({ 'X-Test': '1' })
+    })
+
+    it('uses version 1 if the server does not know version 2', async () => {
+      const v1 = await fetchWith({ protocolVersion: 1 })
+      const fallback = await fetchWith({
+        protocolVersion: 2,
+        request: ({ headers, ...args }) => {
+          const others = { ...headers }
+          delete others['Git-Protocol']
+          return http.request({ ...args, headers: others })
+        },
+      })
+      expect(fallback.sent).toEqual(['version=2', undefined])
+      expect(fallback.result).toEqual(v1.result)
+    })
   })
 })
