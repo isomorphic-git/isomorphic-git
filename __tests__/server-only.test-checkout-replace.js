@@ -58,6 +58,57 @@ describe('checkout replace', () => {
       ])
     })
 
+    it(`does not change a hard link to a selected unmerged file${suffix}`, async () => {
+      const { fs, dir, gitdir } = await makeFixture('test-checkout-replace')
+      const file = join(dir, 'a.txt')
+      const commit = async content => {
+        await fsp.writeFile(file, content)
+        await git.add({ fs, dir, gitdir, filepath: 'a.txt' })
+        await git.commit({ fs, dir, gitdir, message: content, author })
+      }
+      await git.init({ fs, dir, gitdir, defaultBranch: 'master' })
+      await commit('base\n')
+      await git.branch({ fs, dir, gitdir, ref: 'feature', checkout: true })
+      await commit('theirs\n')
+      await git.checkout({ fs, dir, gitdir, ref: 'master' })
+      await commit('ours\n')
+      let error = null
+      try {
+        await git.merge({
+          fs,
+          dir,
+          gitdir,
+          ours: 'master',
+          theirs: 'feature',
+          abortOnConflict: false,
+          author,
+        })
+      } catch (e) {
+        error = e
+      }
+      expect(error && error.code).toBe(git.Errors.MergeConflictError.code)
+      const conflict = await fsp.readFile(file, 'utf8')
+      expect(conflict).toContain('<<<<<<<')
+      await fsp.link(file, join(dir, 'other.txt'))
+
+      await git.checkout({
+        fs,
+        dir,
+        gitdir,
+        ref: 'feature',
+        filepaths: ['a.txt'],
+        noUpdateHead: true,
+        nonBlocking,
+      })
+
+      expect(await fsp.readFile(file, 'utf8')).toBe('theirs\n')
+      expect(await fsp.readFile(join(dir, 'other.txt'), 'utf8')).toBe(conflict)
+      expect((await fsp.readdir(dir)).filter(name => name !== '.git')).toEqual([
+        'a.txt',
+        'other.txt',
+      ])
+    })
+
     /** @type {Array<[string, (file: string) => Promise<void>]>} */
     const kinds = [
       ['file', file => fsp.writeFile(file, 'theirs\n')],

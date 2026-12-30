@@ -778,7 +778,8 @@ async function analyze({
                   fullpath,
                   await commit.oid(),
                   await commit.mode(),
-                  !!workdir && (await commit.mode()) !== (await workdir.mode()),
+                  // Replace the file, like git, so a hard link to it is kept.
+                  true,
                 ]
               }
               // If the file hasn't changed, there is no need to do anything.
