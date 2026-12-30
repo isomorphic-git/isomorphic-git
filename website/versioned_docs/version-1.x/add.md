@@ -21,7 +21,7 @@ Add a file to the git index (aka staging area)
 Example Code:
 
 ```js live
-await git.init({ fs, dir: '/tutorial' })
+await git.init({ fs, dir: '/tutorial', noHooks: true, noConfig: true })
 await fs.promises.writeFile('/tutorial/README.md', `# TEST`)
 await git.add({ fs, dir: '/tutorial', filepath: 'README.md' })
 console.log('done')

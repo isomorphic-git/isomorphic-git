@@ -29,7 +29,7 @@ import { posixifyPathBuffer } from '../utils/posixifyPathBuffer.js'
  * @returns {Promise<void>} Resolves successfully once the git index has been updated
  *
  * @example
- * await git.init({ fs, dir: '/tutorial' })
+ * await git.init({ fs, dir: '/tutorial', noHooks: true, noConfig: true })
  * await fs.promises.writeFile('/tutorial/README.md', `# TEST`)
  * await git.add({ fs, dir: '/tutorial', filepath: 'README.md' })
  * console.log('done')
