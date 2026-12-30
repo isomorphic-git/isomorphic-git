@@ -870,5 +870,58 @@ describeIf(
         git.commit({ ...repo, message: 'merge', author })
       ).rejects.toMatchObject({ code: 'UnmergedPathsError' })
     })
+
+    it('popping staged and unstaged edits of the same size keeps the unstaged edit visible', async () => {
+      const { fs, dir, gitdir } = await makeFixture('test-stash-same-tick')
+      const repo = { fs, dir, gitdir }
+      const file = join(dir, 'a.txt')
+      await git.init(repo)
+      await git.setConfig({ ...repo, path: 'user.name', value: 't' })
+      await git.setConfig({ ...repo, path: 'user.email', value: 't@t' })
+      await fsp.writeFile(file, 'v1\n')
+      await git.add({ ...repo, filepath: 'a.txt' })
+      await git.commit({ ...repo, message: 'init', author })
+      await fsp.writeFile(file, 'v2\n')
+      await git.add({ ...repo, filepath: 'a.txt' })
+      await fsp.writeFile(file, 'v3\n')
+      await git.stash({ ...repo, op: 'push' })
+
+      // Both writes of the pop land in one timestamp tick and reuse the inode.
+      const sameTick = Object.create(fs)
+      sameTick.lstat = async filepath => {
+        const stats = await fs.lstat(filepath)
+        return stats && Object.assign(stats, { mtimeMs: 1, ctimeMs: 1, ino: 1 })
+      }
+      await git.stash({ ...repo, fs: sameTick, op: 'pop' })
+
+      expect(await fsp.readFile(file, 'utf8')).toBe('v3\n')
+      expect(await git.statusMatrix({ ...repo, fs: sameTick })).toEqual([
+        ['a.txt', 1, 2, 3],
+      ])
+    })
+
+    it('stash keeps the index mode of a symlink to a missing file', async () => {
+      const { fs, dir, gitdir } = await makeFixture('test-stash-broken-link')
+      const repo = { fs, dir, gitdir }
+      await git.init(repo)
+      await git.setConfig({ ...repo, path: 'core.symlinks', value: true })
+      await git.setConfig({ ...repo, path: 'user.name', value: 't' })
+      await git.setConfig({ ...repo, path: 'user.email', value: 't@t' })
+      await fsp.writeFile(join(dir, 'a.txt'), 'one\n')
+      await fsp.symlink('missing', join(dir, 'link'))
+      await git.add({ ...repo, filepath: ['a.txt', 'link'] })
+      await git.commit({ ...repo, message: 'init', author })
+      await fsp.writeFile(join(dir, 'a.txt'), 'two\n')
+      await git.add({ ...repo, filepath: 'a.txt' })
+
+      await git.stash({ ...repo, op: 'push' })
+      await git.stash({ ...repo, op: 'pop' })
+
+      expect(await fsp.readlink(join(dir, 'link'))).toBe('missing')
+      expect(await git.statusMatrix(repo)).toEqual([
+        ['a.txt', 1, 2, 2],
+        ['link', 1, 1, 1],
+      ])
+    })
   }
 )

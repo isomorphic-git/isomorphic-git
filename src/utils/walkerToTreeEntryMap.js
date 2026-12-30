@@ -16,7 +16,6 @@ import { assertNoSymlinkInLeadingPath } from './assertNoSymlinkInLeadingPath.js'
 import { join } from './join.js'
 // Re-exported so existing importers (e.g. commands/stash.js) keep working.
 import { acquireLock } from './lock.js'
-import { normalizeStats } from './normalizeStats.js'
 import { posixifyPathBuffer } from './posixifyPathBuffer.js'
 import { writeWorkingTreeEntry } from './writeWorkingTreeEntry.js'
 
@@ -172,7 +171,8 @@ export async function writeTreeChanges({
       if (isStage) {
         if (stage) {
           // for deleted file in work dir, it also needs to be added on stage
-          if (await fs.exists(`${dir}/${stage.toString()}`)) {
+          // lstat, not exists: a symlink to a missing file is not a deletion
+          if (await fs.lstat(`${dir}/${stage.toString()}`)) {
             filtered.push(child)
           } else {
             changedEntries.push([null, stage]) // record the change (deletion) while stop the iteration
@@ -282,7 +282,10 @@ export async function applyTreeChanges({
 
       const oid = await stash.oid()
       const oidChanged = !parent || (await parent.oid()) !== oid
-      const parentMode = parent ? await parent.mode() : undefined
+      const parentMode =
+        parent && (await parent.type()) === 'blob'
+          ? await parent.mode()
+          : undefined
       const stashMode = await stash.mode()
       const modeChanged =
         applyModes && type === 'blob' && parent && parentMode !== stashMode
@@ -379,13 +382,21 @@ export async function applyTreeChanges({
               fallbackToRegularFile: !symlinks,
             })
             if (wasStaged) {
-              const lstats = await fs.lstat(currentFilepath)
+              // The working tree commit may rewrite this file within the same
+              // timestamp tick. Stats taken here could then match the later
+              // content and hide it, so leave them empty to force a comparison.
               stageUpdated.push({
                 filepath: op.filepath,
                 oid: op.oid,
                 stats: {
-                  ...(lstats ? normalizeStats(lstats) : {}),
+                  ctime: new Date(0),
+                  mtime: new Date(0),
+                  dev: 0,
+                  ino: 0,
                   mode: op.indexMode,
+                  uid: 0,
+                  gid: 0,
+                  size: 0,
                 },
               })
             }
