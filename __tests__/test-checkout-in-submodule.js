@@ -2608,14 +2608,24 @@ describe('checkout', () => {
       })
     })
 
-    it('forced without a ref, restores both from the index', async () => {
+    it('forced with filepaths and without a ref, restores both from the index', async () => {
       const repo = await makeBranches()
       const { fs, dir } = repo
+      for (const filepath of ['file', 'd/sub/a']) {
+        await fs.write(`${dir}/${filepath}`, 'staged')
+        await add({ ...repo, filepath })
+      }
       await replaceWithDirectory(repo, 'file')
       await replaceWithFile(repo, 'd')
-      await checkout({ ...repo, force: true })
-      expect(await fs.read(`${dir}/file`, 'utf8')).toBe('main')
-      expect(await fs.read(`${dir}/d/sub/a`, 'utf8')).toBe('main')
+      await checkout({ ...repo, filepaths: ['file', 'd'], force: true })
+      expect(await fs.read(`${dir}/file`, 'utf8')).toBe('staged')
+      expect(await fs.read(`${dir}/d/sub/a`, 'utf8')).toBe('staged')
+      expect(await statusMatrix(repo)).toEqual([
+        ['d/b', 1, 1, 1],
+        ['d/sub/a', 1, 2, 2],
+        ['file', 1, 2, 2],
+        ['old-file', 1, 1, 1],
+      ])
       expect(await currentBranch(repo)).toBe('main')
     })
 
