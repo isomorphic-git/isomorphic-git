@@ -352,14 +352,13 @@ export async function applyTreeChanges({
             // destination that is itself a symlink is removed rather than
             // written through; fs.exists follows symlinks, so a symlink to a
             // missing file would otherwise escape the working tree.
-            const effectiveMode =
-              !symlinks && op.mode === 0o120000 ? 0o100644 : op.mode
             await writeWorkingTreeEntry({
               fs,
               dir,
               filepath: op.filepath,
-              mode: effectiveMode,
+              mode: op.mode,
               content: object,
+              fallbackToRegularFile: !symlinks,
             })
             if (wasStaged) {
               const lstats = await fs.lstat(currentFilepath)
@@ -407,14 +406,13 @@ export async function applyTreeChanges({
             if (!isTypeChange && isSymlink) {
               break
             }
-            const effectiveMode =
-              !symlinks && op.mode === 0o120000 ? 0o100644 : op.mode
             await writeWorkingTreeEntry({
               fs,
               dir,
               filepath: op.filepath,
-              mode: effectiveMode,
+              mode: op.mode,
               content: currentContent,
+              fallbackToRegularFile: !symlinks,
             })
             if (wasStaged && matchesBase) {
               const updatedLstats = await fs.lstat(currentFilepath)

@@ -498,6 +498,12 @@ describeIf(
         value: legacyStash,
         force: true,
       })
+      const zero = '0000000000000000000000000000000000000000'
+      await fsp.mkdir(join(gitdir, 'logs', 'refs'), { recursive: true })
+      await fsp.writeFile(
+        join(gitdir, 'logs', 'refs', 'stash'),
+        `${zero} ${legacyStash} ${author.name} <${author.email}> ${author.timestamp} +0000\tWIP on master: legacy\n`
+      )
 
       // Edit run.sh after the legacy stash was created.
       await fsp.writeFile(join(dir, 'run.sh'), '#!/bin/sh\necho new\n')

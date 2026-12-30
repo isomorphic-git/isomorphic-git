@@ -312,6 +312,8 @@ export async function _checkout({
       const fileOps = eligibleOps.filter(([, , , mode]) => mode !== 0o120000)
       const symlinkOps = eligibleOps.filter(([, , , mode]) => mode === 0o120000)
 
+      const config = await GitConfigManager.get({ fs, gitdir })
+      const coreSymlinks = (await config.get('core.symlinks')) !== false
       const updateWorkingDirResults = await batchAllSettled(
         'Update Working Dir',
         [...fileOps, ...symlinkOps].map(
@@ -324,6 +326,7 @@ export async function _checkout({
                 mode,
                 chmod,
                 getCollidingRegularPaths(fullpath, mode),
+                !coreSymlinks,
               ])
         ),
         onProgress,
@@ -347,6 +350,8 @@ export async function _checkout({
         }
       )
     } else {
+      const config = await GitConfigManager.get({ fs, gitdir })
+      const coreSymlinks = (await config.get('core.symlinks')) !== false
       await GitIndexManager.acquire(
         { fs, gitdir, cache, allowUnmerged: true },
         async function (index) {
@@ -391,6 +396,7 @@ export async function _checkout({
                           fullpath,
                           mode
                         ),
+                        fallbackToRegularFile: !coreSymlinks,
                       })
                     }
 
@@ -952,7 +958,15 @@ async function updateIndex({ index, fullpath, stats, oid }) {
 }
 async function updateWorkingDir(
   { fs, cache, gitdir, dir },
-  [method, fullpath, oid, mode, chmod, collidingRegularPaths]
+  [
+    method,
+    fullpath,
+    oid,
+    mode,
+    chmod,
+    collidingRegularPaths,
+    fallbackToRegularFile,
+  ]
 ) {
   const filepath = `${dir}/${fullpath}`
   if (method !== 'create-index' && method !== 'mkdir-index') {
@@ -966,6 +980,7 @@ async function updateWorkingDir(
       mode,
       chmod,
       collidingRegularPaths,
+      fallbackToRegularFile,
     })
   }
   const stats = await fs.lstat(filepath)
@@ -1034,7 +1049,16 @@ async function writeEntry(
   fs,
   filepath,
   object,
-  { dir, fullpath, method, oid, mode, chmod, collidingRegularPaths }
+  {
+    dir,
+    fullpath,
+    method,
+    oid,
+    mode,
+    chmod,
+    collidingRegularPaths,
+    fallbackToRegularFile,
+  }
 ) {
   const write = async () => {
     if (mode === 0o100644) {
@@ -1045,7 +1069,21 @@ async function writeEntry(
       await fs.write(filepath, object, { mode: 0o777 })
     } else if (mode === 0o120000) {
       // symlink
-      await fs.writelink(filepath, object)
+      try {
+        await fs.writelink(filepath, object)
+      } catch (err) {
+        if (
+          fallbackToRegularFile &&
+          (err.code === 'EPERM' ||
+            err.code === 'ENOTSUP' ||
+            err.code === 'ENOSYS' ||
+            err.code === 'EACCES')
+        ) {
+          await fs.write(filepath, object)
+        } else {
+          throw err
+        }
+      }
     } else {
       throw new InternalError(
         `Invalid mode 0o${mode.toString(8)} detected in blob ${oid}`
