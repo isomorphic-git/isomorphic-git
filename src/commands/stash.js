@@ -17,6 +17,8 @@ import { TREE } from './TREE.js'
 import { _currentBranch } from './currentBranch.js'
 import { _readCommit } from './readCommit.js'
 
+const STASH_MODES_MARKER = 'isomorphic-git-modes: 1'
+
 /**
  * Common logic for creating a stash commit
  * @private
@@ -55,7 +57,7 @@ async function _createStashCommit({ fs, dir, gitdir, message = '' }) {
     // this indexTree will be the tree of the stash commit
     // create a commit from the index tree, which has one parent, the current branch HEAD
     const stashCommitOne = await stashMgr.writeStashCommit({
-      message: `stash-Index: WIP on ${branch} - ${new Date().toISOString()}`,
+      message: `stash-Index: WIP on ${branch} - ${new Date().toISOString()}\n\n${STASH_MODES_MARKER}`,
       tree: indexTree,
       parent: stashCommitParents,
     })
@@ -73,7 +75,7 @@ async function _createStashCommit({ fs, dir, gitdir, message = '' }) {
   if (workingTree) {
     // create a commit from the working directory tree, which has one parent, either the one we just had, or the headCommit
     const workingHeadCommit = await stashMgr.writeStashCommit({
-      message: `stash-WorkDir: WIP on ${branch} - ${new Date().toISOString()}`,
+      message: `stash-WorkDir: WIP on ${branch} - ${new Date().toISOString()}\n\n${STASH_MODES_MARKER}`,
       tree: workingTree,
       parent: [stashCommitParents[stashCommitParents.length - 1]],
     })
@@ -163,6 +165,9 @@ export async function _stashApply({ fs, dir, gitdir, refIdx = 0 }) {
       oid: stashParents[i + 1],
     })
     const wasStaged = applyingCommit.commit.message.startsWith('stash-Index')
+    const applyModes = applyingCommit.commit.message.includes(
+      STASH_MODES_MARKER
+    )
 
     await applyTreeChanges({
       fs,
@@ -171,6 +176,7 @@ export async function _stashApply({ fs, dir, gitdir, refIdx = 0 }) {
       stashCommit: stashParents[i + 1],
       parentCommit: stashParents[i],
       wasStaged,
+      applyModes,
     })
   }
 }

@@ -393,5 +393,311 @@ describeIf(
       expect((await fsp.lstat(join(dir, 'link'))).isSymbolicLink()).toBe(false)
       expect(await fsp.readFile(join(dir, 'link'), 'utf8')).toBe('key=value\n')
     })
+
+    it('legacy stashes without the modes marker do not overwrite untouched executables or symlinks', async () => {
+      const { fs, dir, gitdir } = await makeFixture('test-stash-legacy-modes')
+      await git.init({ fs, dir, gitdir })
+      await git.setConfig({ fs, dir, gitdir, path: 'user.name', value: 't' })
+      await git.setConfig({
+        fs,
+        dir,
+        gitdir,
+        path: 'user.email',
+        value: 't@t',
+      })
+
+      await fsp.writeFile(join(dir, 'a.txt'), 'base\n')
+      await fsp.writeFile(join(dir, 'run.sh'), '#!/bin/sh\necho old\n')
+      await fsp.symlink('a.txt', join(dir, 'link'))
+      await git.add({ fs, dir, gitdir, filepath: 'a.txt' })
+      const runOid = await git.writeBlob({
+        fs,
+        dir,
+        gitdir,
+        blob: Buffer.from('#!/bin/sh\necho old\n'),
+      })
+      await git.updateIndex({
+        fs,
+        dir,
+        gitdir,
+        filepath: 'run.sh',
+        oid: runOid,
+        mode: 0o100755,
+        add: true,
+      })
+      const linkOid = await git.writeBlob({
+        fs,
+        dir,
+        gitdir,
+        blob: Buffer.from('a.txt'),
+      })
+      await git.updateIndex({
+        fs,
+        dir,
+        gitdir,
+        filepath: 'link',
+        oid: linkOid,
+        mode: 0o120000,
+        add: true,
+      })
+      const headOid = await git.commit({
+        fs,
+        dir,
+        gitdir,
+        message: 'init',
+        author,
+      })
+
+      // Build a legacy stash (no modes marker) where untouched run.sh and link are stored as 100644,
+      // matching what `main` previously wrote.
+      const newAOid = await git.writeBlob({
+        fs,
+        dir,
+        gitdir,
+        blob: Buffer.from('stashed\n'),
+      })
+      const legacyTree = await git.writeTree({
+        fs,
+        dir,
+        gitdir,
+        tree: [
+          { mode: '100644', path: 'a.txt', oid: newAOid, type: 'blob' },
+          { mode: '100644', path: 'run.sh', oid: runOid, type: 'blob' },
+          { mode: '100644', path: 'link', oid: linkOid, type: 'blob' },
+        ],
+      })
+      const legacyIndexCommit = await git.writeCommit({
+        fs,
+        dir,
+        gitdir,
+        commit: {
+          message: 'stash-Index: WIP on master - 2026-01-01T00:00:00.000Z',
+          tree: legacyTree,
+          parent: [headOid],
+          author,
+          committer: author,
+        },
+      })
+      const legacyStash = await git.writeCommit({
+        fs,
+        dir,
+        gitdir,
+        commit: {
+          message: 'WIP on master: legacy',
+          tree: legacyTree,
+          parent: [headOid, legacyIndexCommit],
+          author,
+          committer: author,
+        },
+      })
+      await git.writeRef({
+        fs,
+        dir,
+        gitdir,
+        ref: 'refs/stash',
+        value: legacyStash,
+        force: true,
+      })
+
+      // Edit run.sh after the legacy stash was created.
+      await fsp.writeFile(join(dir, 'run.sh'), '#!/bin/sh\necho new\n')
+
+      await git.stash({ fs, dir, gitdir, op: 'pop' })
+
+      expect(await fsp.readFile(join(dir, 'a.txt'), 'utf8')).toBe('stashed\n')
+      expect(await fsp.readFile(join(dir, 'run.sh'), 'utf8')).toBe(
+        '#!/bin/sh\necho new\n'
+      )
+      expect((await fsp.lstat(join(dir, 'link'))).isSymbolicLink()).toBe(true)
+      expect(await fsp.readlink(join(dir, 'link'))).toBe('a.txt')
+
+      const modes = {}
+      await git.walk({
+        fs,
+        dir,
+        gitdir,
+        trees: [git.STAGE()],
+        map: async (filepath, [stage]) => {
+          if (stage && filepath !== '.') {
+            modes[filepath] = await stage.mode()
+          }
+        },
+      })
+      expect(modes['run.sh']).toBe(0o100755)
+      expect(modes.link).toBe(0o120000)
+    })
+
+    if (process.platform !== 'win32') {
+      it('mode-only stash pop preserves later content edits instead of restoring old blob', async () => {
+        const { fs, dir, gitdir } = await makeFixture('test-stash-mode-only')
+        await git.init({ fs, dir, gitdir })
+        await git.setConfig({ fs, dir, gitdir, path: 'user.name', value: 't' })
+        await git.setConfig({
+          fs,
+          dir,
+          gitdir,
+          path: 'user.email',
+          value: 't@t',
+        })
+        await git.setConfig({
+          fs,
+          dir,
+          gitdir,
+          path: 'core.filemode',
+          value: true,
+        })
+
+        await fsp.writeFile(join(dir, 'run.sh'), '#!/bin/sh\necho old\n', {
+          mode: 0o644,
+        })
+        await git.add({ fs, dir, gitdir, filepath: 'run.sh' })
+        await git.commit({ fs, dir, gitdir, message: 'init', author })
+
+        await fsp.chmod(join(dir, 'run.sh'), 0o755)
+        await git.stash({ fs, dir, gitdir, op: 'push' })
+
+        // Edit the file after stashing the mode-only change.
+        await fsp.writeFile(join(dir, 'run.sh'), '#!/bin/sh\necho later\n', {
+          mode: 0o644,
+        })
+
+        await git.stash({ fs, dir, gitdir, op: 'pop' })
+
+        expect(await fsp.readFile(join(dir, 'run.sh'), 'utf8')).toBe(
+          '#!/bin/sh\necho later\n'
+        )
+        expect((await fsp.lstat(join(dir, 'run.sh'))).mode & 0o100).toBe(0o100)
+      })
+    }
+
+    it('preserves untouched symlinks on stash push and pop when lstat reports mode 0', async () => {
+      const { fs, dir, gitdir } = await makeFixture('test-stash-mode-zero-link')
+      await git.init({ fs, dir, gitdir })
+      await git.setConfig({ fs, dir, gitdir, path: 'user.name', value: 't' })
+      await git.setConfig({
+        fs,
+        dir,
+        gitdir,
+        path: 'user.email',
+        value: 't@t',
+      })
+      await git.setConfig({
+        fs,
+        dir,
+        gitdir,
+        path: 'core.symlinks',
+        value: true,
+      })
+
+      await fsp.writeFile(join(dir, 'a.txt'), 'one\n')
+      await fsp.symlink('a.txt', join(dir, 'link'))
+      await git.add({ fs, dir, gitdir, filepath: '.' })
+      await git.commit({ fs, dir, gitdir, message: 'init', author })
+
+      const fsModeZero = Object.create(fs)
+      fsModeZero.lstat = async filepath => {
+        const stats = await fs.lstat(filepath)
+        if (!stats) return stats
+        return {
+          ctimeMs: stats.ctimeMs,
+          mtimeMs: stats.mtimeMs,
+          dev: stats.dev,
+          ino: stats.ino,
+          uid: stats.uid,
+          gid: stats.gid,
+          size: stats.size,
+          mode: 0,
+          isFile: () => stats.isFile(),
+          isDirectory: () => stats.isDirectory(),
+          isSymbolicLink: () => stats.isSymbolicLink(),
+        }
+      }
+
+      await fsp.writeFile(join(dir, 'a.txt'), 'two\n')
+      await git.stash({ fs: fsModeZero, dir, gitdir, op: 'push' })
+      await git.stash({ fs: fsModeZero, dir, gitdir, op: 'pop' })
+
+      expect(await fsp.readFile(join(dir, 'a.txt'), 'utf8')).toBe('two\n')
+      expect((await fsp.lstat(join(dir, 'link'))).isSymbolicLink()).toBe(true)
+      expect(await fsp.readlink(join(dir, 'link'))).toBe('a.txt')
+    })
+
+    it('restores staged symlink edits as a regular file on pop when core.symlinks is false and symlink throws EPERM', async () => {
+      const {
+        _fs: rawFs,
+        fs,
+        dir,
+        gitdir,
+      } = await makeFixture('test-stash-staged-symlink-eperm')
+      await git.init({ fs, dir, gitdir })
+      await git.setConfig({ fs, dir, gitdir, path: 'user.name', value: 't' })
+      await git.setConfig({
+        fs,
+        dir,
+        gitdir,
+        path: 'user.email',
+        value: 't@t',
+      })
+      await git.setConfig({
+        fs,
+        dir,
+        gitdir,
+        path: 'core.symlinks',
+        value: false,
+      })
+
+      await fsp.writeFile(join(dir, 'link'), 'old.txt')
+      const oldOid = await git.writeBlob({
+        fs,
+        dir,
+        gitdir,
+        blob: Buffer.from('old.txt'),
+      })
+      await git.updateIndex({
+        fs,
+        dir,
+        gitdir,
+        filepath: 'link',
+        oid: oldOid,
+        mode: 0o120000,
+        add: true,
+      })
+      await git.commit({ fs, dir, gitdir, message: 'init', author })
+
+      // Stage an edited symlink target as 120000.
+      await fsp.writeFile(join(dir, 'link'), 'new.txt')
+      const newOid = await git.writeBlob({
+        fs,
+        dir,
+        gitdir,
+        blob: Buffer.from('new.txt'),
+      })
+      await git.updateIndex({
+        fs,
+        dir,
+        gitdir,
+        filepath: 'link',
+        oid: newOid,
+        mode: 0o120000,
+        add: true,
+      })
+
+      const noSymlinkFs = {
+        promises: {
+          ...rawFs.promises,
+          symlink: async () => {
+            throw Object.assign(new Error('Operation not permitted'), {
+              code: 'EPERM',
+            })
+          },
+        },
+      }
+
+      await git.stash({ fs: noSymlinkFs, dir, gitdir, op: 'push' })
+      await git.stash({ fs: noSymlinkFs, dir, gitdir, op: 'pop' })
+
+      expect((await fsp.lstat(join(dir, 'link'))).isSymbolicLink()).toBe(false)
+      expect(await fsp.readFile(join(dir, 'link'), 'utf8')).toBe('new.txt')
+    })
   }
 )
