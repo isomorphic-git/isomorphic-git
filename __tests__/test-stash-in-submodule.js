@@ -1236,6 +1236,25 @@ describe('stash pop', () => {
     const bContent = await fs.read(`${dir}/b.js`)
     expect(bContent.toString()).toEqual(bNewContent) // make sure the 2nd staged changes are applied
   })
+
+  it('stash pop keeps an unchanged file when an untracked name beside it sorts differently in UTF-16', async () => {
+    const { fs, dir, gitdir } = await makeFixtureStash('testPopUnicode')
+    await addUserConfig(fs, dir, gitdir)
+    // Git sorts U+FF08 before the emoji. The `<` operator puts the emoji first.
+    const wide = '\uff08new\uff09.txt'
+    const emoji = '\u{1f600}.txt'
+    await fs.write(`${dir}/${emoji}`, 'unchanged')
+    await add({ fs, dir, gitdir, filepath: emoji })
+    await commit({ fs, dir, gitdir, message: 'Add the emoji' })
+    await fs.write(`${dir}/${wide}`, 'untracked')
+    await fs.write(`${dir}/a.txt`, 'changed')
+
+    await stash({ fs, dir, gitdir, op: 'push' })
+    await stash({ fs, dir, gitdir, op: 'pop' })
+
+    expect(await fs.read(`${dir}/${emoji}`, 'utf8')).toBe('unchanged')
+    expect(await fs.read(`${dir}/a.txt`, 'utf8')).toBe('changed')
+  })
 })
 
 describe('stash regression #2138', () => {
