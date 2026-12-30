@@ -274,6 +274,33 @@ describe('statusMatrix', () => {
     ])
   })
 
+  it('does not return untracked files listed in info/exclude of the submodule', async () => {
+    // Setup
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-statusMatrix')
+    // b.txt is tracked, so the list does not hide it
+    await fs.write(
+      path.join(gitdirsmfullpath, 'info', 'exclude'),
+      'b.txt\nd.txt\n'
+    )
+    // Test
+    const a = await statusMatrix({ fs, dir, gitdir })
+    expect(a).toEqual([
+      ['a.txt', 1, 1, 1],
+      ['b.txt', 1, 2, 1],
+      ['c.txt', 1, 0, 1],
+    ])
+    // Test
+    const b = await statusMatrix({ fs, dir, gitdir, ignored: true })
+    expect(b).toEqual([
+      ['.git', 0, 2, 0],
+      ['a.txt', 1, 1, 1],
+      ['b.txt', 1, 2, 1],
+      ['c.txt', 1, 0, 1],
+      ['d.txt', 0, 2, 0],
+    ])
+  })
+
   it('statusMatrix with filepaths', async () => {
     // Setup
     const { fs, dir, gitdir } = await makeFixtureAsSubmodule(
