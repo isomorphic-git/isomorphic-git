@@ -406,6 +406,10 @@ export async function _checkout({
                     // TODO: Figure out how git handles this internally.
                     if (mode === 0o100755) {
                       stats.mode = 0o755
+                    } else if (mode === 0o120000 && !coreSymlinks) {
+                      // When core.symlinks is false, symlink fallback writes a
+                      // regular file; keep the tree's 120000 mode in the index.
+                      stats.mode = mode
                     } else if (!(stats.mode > 0)) {
                       // A file system without modes cannot say the bit is gone,
                       // or that the file is a symbolic link.
@@ -986,6 +990,8 @@ async function updateWorkingDir(
   const stats = await fs.lstat(filepath)
   if (mode === 0o100755) {
     stats.mode = 0o755
+  } else if (mode === 0o120000 && fallbackToRegularFile) {
+    stats.mode = mode
   } else if (!(stats.mode > 0)) {
     // A file system without modes cannot say the bit is gone, or that the
     // file is a symbolic link.
@@ -1079,6 +1085,20 @@ async function writeEntry(
             err.code === 'ENOSYS' ||
             err.code === 'EACCES')
         ) {
+          const dest = await fs.lstat(filepath)
+          if (
+            (dest && dest.isSymbolicLink()) ||
+            (collidingRegularPaths &&
+              collidingRegularPaths.length > 0 &&
+              (await sharesDestinationOnDisk(
+                fs,
+                dir,
+                fullpath,
+                collidingRegularPaths
+              )))
+          ) {
+            throw err
+          }
           await fs.write(filepath, object)
         } else {
           throw err

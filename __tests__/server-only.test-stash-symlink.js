@@ -705,5 +705,203 @@ describeIf(
       expect((await fsp.lstat(join(dir, 'link'))).isSymbolicLink()).toBe(false)
       expect(await fsp.readFile(join(dir, 'link'), 'utf8')).toBe('new.txt')
     })
+
+    for (const nonBlocking of [false, true]) {
+      it(`checkout symlink fallback keeps mode 120000 in index when core.symlinks is false (nonBlocking=${nonBlocking})`, async () => {
+        const {
+          _fs: rawFs,
+          fs,
+          dir,
+          gitdir,
+        } = await makeFixture(
+          `test-checkout-symlink-fallback-index-${nonBlocking}`
+        )
+        await git.init({ fs, dir, gitdir })
+        await git.setConfig({
+          fs,
+          dir,
+          gitdir,
+          path: 'core.symlinks',
+          value: false,
+        })
+        await fsp.writeFile(join(dir, 'target.txt'), 'hello\n')
+        await fsp.symlink('target.txt', join(dir, 'link'))
+        await git.add({ fs, dir, gitdir, filepath: '.' })
+        await git.commit({ fs, dir, gitdir, message: 'init', author })
+        await fsp.rm(join(dir, 'link'))
+
+        const noSymlinkFs = {
+          promises: {
+            ...rawFs.promises,
+            symlink: async () => {
+              throw Object.assign(new Error('Operation not permitted'), {
+                code: 'EPERM',
+              })
+            },
+          },
+        }
+
+        await git.checkout({
+          fs: noSymlinkFs,
+          dir,
+          gitdir,
+          ref: 'master',
+          force: true,
+          nonBlocking,
+        })
+
+        expect((await fsp.lstat(join(dir, 'link'))).isSymbolicLink()).toBe(
+          false
+        )
+        expect(await fsp.readFile(join(dir, 'link'), 'utf8')).toBe('target.txt')
+        const [stagedMode] = await git.walk({
+          fs,
+          dir,
+          gitdir,
+          trees: [git.STAGE()],
+          map: async (filepath, [stage]) =>
+            filepath === 'link' && stage ? stage.mode() : undefined,
+        })
+        expect(stagedMode).toBe(0o120000)
+      })
+
+      it(`checkout symlink fallback refuses to write through an existing symlink (nonBlocking=${nonBlocking})`, async () => {
+        const {
+          _fs: rawFs,
+          fs,
+          dir,
+          gitdir,
+        } = await makeFixture(
+          `test-checkout-symlink-fallback-guard-${nonBlocking}`
+        )
+        const outsideFile = join(
+          dir,
+          '..',
+          `outside-${nonBlocking}-${Date.now()}.txt`
+        )
+        await fsp.writeFile(outsideFile, 'safe\n')
+        try {
+          await git.init({ fs, dir, gitdir })
+          await git.setConfig({
+            fs,
+            dir,
+            gitdir,
+            path: 'core.symlinks',
+            value: false,
+          })
+          await fsp.writeFile(join(dir, 'a.txt'), 'a\n')
+          await git.add({ fs, dir, gitdir, filepath: 'a.txt' })
+          await git.commit({ fs, dir, gitdir, message: 'base', author })
+
+          await git.branch({ fs, dir, gitdir, ref: 'with-link', checkout: true })
+          const linkOid = await git.writeBlob({
+            fs,
+            dir,
+            gitdir,
+            blob: Buffer.from('pwned\n'),
+          })
+          await git.updateIndex({
+            fs,
+            dir,
+            gitdir,
+            filepath: 'link',
+            oid: linkOid,
+            mode: 0o120000,
+            add: true,
+          })
+          await git.commit({ fs, dir, gitdir, message: 'add link', author })
+
+          await git.checkout({ fs, dir, gitdir, ref: 'master', force: true })
+          await fsp.symlink(outsideFile, join(dir, 'link'))
+
+          const noSymlinkFs = {
+            promises: {
+              ...rawFs.promises,
+              symlink: async () => {
+                throw Object.assign(new Error('Operation not permitted'), {
+                  code: 'EPERM',
+                })
+              },
+            },
+          }
+
+          let err = null
+          try {
+            await git.checkout({
+              fs: noSymlinkFs,
+              dir,
+              gitdir,
+              ref: 'with-link',
+              force: true,
+              nonBlocking,
+            })
+          } catch (e) {
+            err = e
+          }
+          expect(err).not.toBeNull()
+          expect(await fsp.readFile(outsideFile, 'utf8')).toBe('safe\n')
+        } finally {
+          await fsp.rm(outsideFile, { force: true })
+        }
+      })
+    }
+
+    it('recreated symlink with same target stays a symlink on stash push and pop when lstat reports mode 0', async () => {
+      const { fs, dir, gitdir } = await makeFixture(
+        'test-stash-mode-zero-recreated-link'
+      )
+      await git.init({ fs, dir, gitdir })
+      await git.setConfig({ fs, dir, gitdir, path: 'user.name', value: 't' })
+      await git.setConfig({
+        fs,
+        dir,
+        gitdir,
+        path: 'user.email',
+        value: 't@t',
+      })
+      await git.setConfig({
+        fs,
+        dir,
+        gitdir,
+        path: 'core.symlinks',
+        value: true,
+      })
+
+      await fsp.writeFile(join(dir, 'a.txt'), 'one\n')
+      await fsp.symlink('a.txt', join(dir, 'link'))
+      await git.add({ fs, dir, gitdir, filepath: '.' })
+      await git.commit({ fs, dir, gitdir, message: 'init', author })
+
+      // Recreate symlink with the same target so mtime/ino changes and forces content() read.
+      await fsp.rm(join(dir, 'link'))
+      await fsp.symlink('a.txt', join(dir, 'link'))
+      await fsp.writeFile(join(dir, 'a.txt'), 'two\n')
+
+      const fsModeZero = Object.create(fs)
+      fsModeZero.lstat = async filepath => {
+        const stats = await fs.lstat(filepath)
+        if (!stats) return stats
+        return {
+          ctimeMs: stats.ctimeMs,
+          mtimeMs: stats.mtimeMs,
+          dev: stats.dev,
+          ino: stats.ino,
+          uid: stats.uid,
+          gid: stats.gid,
+          size: stats.size,
+          mode: 0,
+          isFile: () => stats.isFile(),
+          isDirectory: () => stats.isDirectory(),
+          isSymbolicLink: () => stats.isSymbolicLink(),
+        }
+      }
+
+      await git.stash({ fs: fsModeZero, dir, gitdir, op: 'push' })
+      await git.stash({ fs: fsModeZero, dir, gitdir, op: 'pop' })
+
+      expect(await fsp.readFile(join(dir, 'a.txt'), 'utf8')).toBe('two\n')
+      expect((await fsp.lstat(join(dir, 'link'))).isSymbolicLink()).toBe(true)
+      expect(await fsp.readlink(join(dir, 'link'))).toBe('a.txt')
+    })
   }
 )

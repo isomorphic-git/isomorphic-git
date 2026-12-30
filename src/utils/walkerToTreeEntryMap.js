@@ -296,6 +296,8 @@ export async function applyTreeChanges({
             filepath,
             oid,
             mode: stashMode,
+            indexMode:
+              !applyModes && parentMode !== undefined ? parentMode : stashMode,
           }
         }
       } else if (modeChanged) {
@@ -310,6 +312,20 @@ export async function applyTreeChanges({
       }
     },
   })
+
+  // Snapshot indexed OIDs before chmod updates so mode-only changes compare
+  // against the index entry OID (which is unaffected by core.autocrlf).
+  const indexedOids = new Map()
+  if (wasStaged && ops.some(op => op.method === 'chmod')) {
+    await GitIndexManager.acquire({ fs, gitdir, cache: {} }, async index => {
+      for (const op of ops) {
+        if (op.method === 'chmod') {
+          const entry = index.entriesMap.get(op.filepath)
+          if (entry) indexedOids.set(op.filepath, entry.oid)
+        }
+      }
+    })
+  }
 
   // apply the changes to work dir
   await acquireLock(gitdir, async () => {
@@ -367,7 +383,7 @@ export async function applyTreeChanges({
                 oid: op.oid,
                 stats: {
                   ...(lstats ? normalizeStats(lstats) : {}),
-                  mode: op.mode,
+                  mode: op.indexMode,
                 },
               })
             }
@@ -387,21 +403,23 @@ export async function applyTreeChanges({
               ? await fs.readlink(currentFilepath).then(posixifyPathBuffer)
               : await fs.read(currentFilepath)
             if (currentContent === null) break
-            const { object: baseObject } = await _readObject({
-              fs,
-              cache: {},
-              gitdir,
-              oid: op.oid,
-            })
-            const curBuf = Buffer.from(currentContent)
-            const baseBuf = Buffer.from(baseObject)
-            const matchesBase =
-              curBuf.length === baseBuf.length &&
-              curBuf.every((byte, i) => byte === baseBuf[i])
             const isTypeChange =
               op.mode === 0o120000 || op.parentMode === 0o120000
-            if (isTypeChange && !matchesBase) {
-              break
+            if (isTypeChange) {
+              const { object: baseObject } = await _readObject({
+                fs,
+                cache: {},
+                gitdir,
+                oid: op.oid,
+              })
+              const curBuf = Buffer.from(currentContent)
+              const baseBuf = Buffer.from(baseObject)
+              const matchesBase =
+                curBuf.length === baseBuf.length &&
+                curBuf.every((byte, i) => byte === baseBuf[i])
+              if (!matchesBase) {
+                break
+              }
             }
             if (!isTypeChange && isSymlink) {
               break
@@ -414,7 +432,7 @@ export async function applyTreeChanges({
               content: currentContent,
               fallbackToRegularFile: !symlinks,
             })
-            if (wasStaged && matchesBase) {
+            if (wasStaged && indexedOids.get(op.filepath) === op.oid) {
               const updatedLstats = await fs.lstat(currentFilepath)
               stageUpdated.push({
                 filepath: op.filepath,
