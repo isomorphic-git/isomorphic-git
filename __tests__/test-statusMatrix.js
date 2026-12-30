@@ -6,6 +6,7 @@ import {
   add,
   remove,
   hashBlob,
+  init,
   updateIndex,
 } from 'isomorphic-git'
 
@@ -265,6 +266,55 @@ describe('statusMatrix', () => {
     expect(b).toEqual([
       ['.gitignore', 0, 2, 2],
       ['ignoreme.txt', 0, 2, 2],
+    ])
+  })
+
+  it('does not return untracked files listed in info/exclude of a gitdir outside dir', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-statusMatrix')
+    // b.txt is tracked, so the list does not hide it
+    await fs.write(path.join(gitdir, 'info', 'exclude'), 'b.txt\nd.txt\n')
+    // Test
+    const a = await statusMatrix({ fs, dir, gitdir })
+    expect(a).toEqual([
+      ['a.txt', 1, 1, 1],
+      ['b.txt', 1, 2, 1],
+      ['c.txt', 1, 0, 1],
+    ])
+    // Test
+    const b = await statusMatrix({ fs, dir, gitdir, ignored: true })
+    expect(b).toEqual([
+      ['a.txt', 1, 1, 1],
+      ['b.txt', 1, 2, 1],
+      ['c.txt', 1, 0, 1],
+      ['d.txt', 0, 2, 0],
+    ])
+  })
+
+  it('does not return untracked files listed in info/exclude when .git is a file', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixture('test-statusMatrix')
+    await fs.write(path.join(dir, '.git'), `gitdir: ${gitdir}\n`)
+    await fs.write(path.join(gitdir, 'info', 'exclude'), 'd.txt\n')
+    // Test
+    const a = await statusMatrix({ fs, dir })
+    expect(a).toEqual([
+      ['a.txt', 1, 1, 1],
+      ['b.txt', 1, 2, 1],
+      ['c.txt', 1, 0, 1],
+    ])
+  })
+
+  it('does not return untracked files listed in info/exclude when .git is a folder', async () => {
+    // Setup
+    const { fs, dir } = await makeFixture('test-statusMatrix')
+    await init({ fs, dir })
+    await fs.write(path.join(dir, '.git', 'info', 'exclude'), 'd.txt\n')
+    // Test
+    const a = await statusMatrix({ fs, dir })
+    expect(a).toEqual([
+      ['a.txt', 0, 2, 0],
+      ['b.txt', 0, 2, 0],
     ])
   })
 
