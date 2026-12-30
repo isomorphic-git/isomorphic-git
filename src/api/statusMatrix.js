@@ -198,10 +198,8 @@ export async function statusMatrix({
             }
           }
         }
-        // match against base paths
-        if (!filepaths.some(base => worthWalking(filepath, base))) {
-          return null
-        }
+        // `iterate` matches everything below the root against the base paths
+        if (filepaths.length === 0) return null
         // Late filter against file names
         if (filter) {
           if (!filter(filepath)) return
@@ -245,6 +243,17 @@ export async function statusMatrix({
         result.shift() // remove leading undefined entry
         return [filepath, ...result]
       },
+      // Match against base paths here and not in `map`: by the time `map` gets
+      // an entry, `_walk` has already listed its children.
+      iterate: (walk, children) =>
+        Promise.all(
+          [...children]
+            .filter(entries => {
+              const filepath = entries.find(Boolean)
+              return filepaths.some(base => worthWalking(filepath, base))
+            })
+            .map(walk)
+        ),
     })
   } catch (err) {
     err.caller = 'git.statusMatrix'
