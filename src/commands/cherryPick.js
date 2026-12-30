@@ -104,6 +104,7 @@ export async function _cherryPick({
       baseTree: cherryParent.tree,
       theirTree: cherryCommit.tree,
       allTracked: !abortOnConflict,
+      refresh: !dryRun,
     })
     if (filepaths.length > 0) {
       throw new CherryPickLocalChangesError(filepaths)
@@ -188,6 +189,8 @@ export async function _cherryPick({
  * @param {string} args.baseTree
  * @param {string} args.theirTree
  * @param {boolean} args.allTracked
+ * @param {boolean} args.refresh - Whether the walk may refresh the stats
+ *   cached in the index (a dry run writes nothing)
  *
  * @returns {Promise<string[]>}
  */
@@ -200,6 +203,7 @@ async function findLocalChanges({
   baseTree,
   theirTree,
   allTracked,
+  refresh,
 }) {
   /** @type {string[]} */
   const changed = await _walk({
@@ -227,7 +231,7 @@ async function findLocalChanges({
     cache,
     dir,
     gitdir,
-    trees: [TREE({ ref: headTree }), STAGE(), WORKDIR()],
+    trees: [TREE({ ref: headTree }), STAGE(), WORKDIR({ refresh })],
     map: async (filepath, [head, stage, workdir]) => {
       if (filepath === '.') return
       if (!allTracked && !changed.some(path => worthWalking(filepath, path))) {

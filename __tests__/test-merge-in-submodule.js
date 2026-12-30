@@ -5,6 +5,8 @@ import {
   Errors,
   merge,
   add,
+  hashBlob,
+  readBlob,
   resolveRef,
   log,
   statusMatrix,
@@ -473,6 +475,209 @@ describe('merge', () => {
         )}/${report.oid.slice(2)}`
       )
     ).toBe(false)
+  })
+
+  it('merge --dryRun writes no blob when both branches changed a file (clean merge)', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+    const author = {
+      name: 'Mr. Test',
+      email: 'mrtest@example.com',
+      timestamp: 1262356920,
+      timezoneOffset: -0,
+    }
+    await fs.write(`${dir}/o.txt`, 'one\ntwo\nthree\nfour\nfive\n')
+    await add({ fs, dir, gitdir, filepath: 'o.txt' })
+    const base = await gitCommit({
+      fs,
+      dir,
+      gitdir,
+      ref: 'master',
+      message: 'base',
+      author,
+    })
+    await fs.write(`${dir}/o.txt`, 'ONE\ntwo\nthree\nfour\nfive\n')
+    await add({ fs, dir, gitdir, filepath: 'o.txt' })
+    await gitCommit({
+      fs,
+      dir,
+      gitdir,
+      ref: 'master',
+      message: 'ours',
+      author,
+    })
+    await fs.write(`${dir}/o.txt`, 'one\ntwo\nthree\nfour\nFIVE\n')
+    await add({ fs, dir, gitdir, filepath: 'o.txt' })
+    await gitCommit({
+      fs,
+      dir,
+      gitdir,
+      ref: 'other',
+      parent: [base],
+      message: 'theirs',
+      author,
+    })
+    const { oid: mergedOid } = await hashBlob({
+      object: 'ONE\ntwo\nthree\nfour\nFIVE\n',
+    })
+    // Test
+    await merge({
+      fs,
+      gitdir,
+      ours: 'master',
+      theirs: 'other',
+      author,
+      dryRun: true,
+    })
+    let error = null
+    try {
+      await readBlob({ fs, gitdir, oid: mergedOid })
+    } catch (e) {
+      error = e
+    }
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.NotFoundError.code)
+    // Nor with abortOnConflict: false, which must not stage that blob either
+    const status = await statusMatrix({ fs, dir, gitdir, filepaths: ['o.txt'] })
+    await merge({
+      fs,
+      dir,
+      gitdir,
+      ours: 'master',
+      theirs: 'other',
+      author,
+      dryRun: true,
+      abortOnConflict: false,
+    })
+    expect(
+      await statusMatrix({ fs, dir, gitdir, filepaths: ['o.txt'] })
+    ).toEqual(status)
+    error = null
+    try {
+      await readBlob({ fs, gitdir, oid: mergedOid })
+    } catch (e) {
+      error = e
+    }
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.NotFoundError.code)
+    // A real merge does write that blob
+    await merge({ fs, gitdir, ours: 'master', theirs: 'other', author })
+    const { blob } = await readBlob({ fs, gitdir, oid: mergedOid })
+    expect(Buffer.from(blob).toString('utf8')).toBe(
+      'ONE\ntwo\nthree\nfour\nFIVE\n'
+    )
+  })
+
+  it('merge --dryRun writes no blob when both branches changed a file (conflict)', async () => {
+    // Setup
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+    const author = {
+      name: 'Mr. Test',
+      email: 'mrtest@example.com',
+      timestamp: 1262356920,
+      timezoneOffset: -0,
+    }
+    await fs.write(`${dir}/o.txt`, 'base content\n')
+    await add({ fs, dir, gitdir, filepath: 'o.txt' })
+    const base = await gitCommit({
+      fs,
+      dir,
+      gitdir,
+      ref: 'master',
+      message: 'base',
+      author,
+    })
+    await fs.write(`${dir}/o.txt`, 'master content\n')
+    await add({ fs, dir, gitdir, filepath: 'o.txt' })
+    await gitCommit({
+      fs,
+      dir,
+      gitdir,
+      ref: 'master',
+      message: 'ours',
+      author,
+    })
+    await fs.write(`${dir}/o.txt`, 'other content\n')
+    await add({ fs, dir, gitdir, filepath: 'o.txt' })
+    await gitCommit({
+      fs,
+      dir,
+      gitdir,
+      ref: 'other',
+      parent: [base],
+      message: 'theirs',
+      author,
+    })
+    const conflictText =
+      '<<<<<<< master\nmaster content\n=======\nother content\n>>>>>>> other\n'
+    const { oid: conflictOid } = await hashBlob({ object: conflictText })
+    // Test
+    let error = null
+    try {
+      await merge({
+        fs,
+        gitdir,
+        ours: 'master',
+        theirs: 'other',
+        author,
+        dryRun: true,
+      })
+    } catch (e) {
+      error = e
+    }
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.MergeConflictError.code)
+    error = null
+    try {
+      await readBlob({ fs, gitdir, oid: conflictOid })
+    } catch (e) {
+      error = e
+    }
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.NotFoundError.code)
+    // Nor with abortOnConflict: false, which must still report the conflict
+    // without writing it to the index or the working tree
+    const status = await statusMatrix({ fs, dir, gitdir, filepaths: ['o.txt'] })
+    error = null
+    try {
+      await merge({
+        fs,
+        dir,
+        gitdir,
+        ours: 'master',
+        theirs: 'other',
+        author,
+        dryRun: true,
+        abortOnConflict: false,
+      })
+    } catch (e) {
+      error = e
+    }
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.MergeConflictError.code)
+    expect(await fs.read(`${dir}/o.txt`, 'utf8')).toBe('other content\n')
+    expect(
+      await statusMatrix({ fs, dir, gitdir, filepaths: ['o.txt'] })
+    ).toEqual(status)
+    error = null
+    try {
+      await readBlob({ fs, gitdir, oid: conflictOid })
+    } catch (e) {
+      error = e
+    }
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.NotFoundError.code)
+    // A real merge does write that blob
+    error = null
+    try {
+      await merge({ fs, gitdir, ours: 'master', theirs: 'other', author })
+    } catch (e) {
+      error = e
+    }
+    expect(error).not.toBeNull()
+    expect(error.code).toBe(Errors.MergeConflictError.code)
+    const { blob } = await readBlob({ fs, gitdir, oid: conflictOid })
+    expect(Buffer.from(blob).toString('utf8')).toBe(conflictText)
   })
 
   it("merge 'delete-first-half' and 'delete-second-half' (noUpdateBranch)", async () => {

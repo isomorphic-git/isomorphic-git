@@ -334,6 +334,52 @@ describe('cherryPick', () => {
     })
   })
 
+  it('dryRun with abortOnConflict=false does not refresh the index', async () => {
+    const { fs, dir, gitdir } = await makeFixture('tmp-cherry-dry-refresh')
+    await init({ fs, dir, gitdir })
+    const author = {
+      name: 'Tester',
+      email: 'test@example.com',
+      timestamp: 1600000000,
+      timezoneOffset: 0,
+    }
+    await fs._writeFile(join(dir, 'file.txt'), 'base\n')
+    await add({ fs, dir, gitdir, filepath: 'file.txt' })
+    await gitCommit({ fs, dir, gitdir, message: 'base', author })
+
+    await branch({ fs, dir, gitdir, ref: 'feature' })
+    await checkout({ fs, dir, gitdir, ref: 'feature' })
+    await fs._writeFile(join(dir, 'file.txt'), 'feature change\n')
+    await add({ fs, dir, gitdir, filepath: 'file.txt' })
+    const featureOid = await gitCommit({
+      fs,
+      dir,
+      gitdir,
+      message: 'feature',
+      author,
+    })
+    await checkout({ fs, dir, gitdir, ref: 'master' })
+
+    // Same content, newer stats: a refresh would rewrite the index entry
+    await new Promise(resolve => setTimeout(resolve, 50))
+    await fs._writeFile(join(dir, 'file.txt'), 'base\n')
+    const indexBefore = await fs.read(join(gitdir, 'index'))
+
+    await cherryPick({
+      fs,
+      dir,
+      gitdir,
+      oid: featureOid,
+      dryRun: true,
+      abortOnConflict: false,
+      committer: author,
+    })
+
+    expect(Buffer.from(await fs.read(join(gitdir, 'index')))).toEqual(
+      Buffer.from(indexBefore)
+    )
+  })
+
   it('cherry-pick with custom committer', async () => {
     const { fs, dir, gitdir } = await makeFixture('tmp-cherry-4')
     await init({ fs, dir, gitdir })
