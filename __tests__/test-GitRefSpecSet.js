@@ -95,4 +95,23 @@ describe('GitRefSpecSet', () => {
     const result = refspec.translate(['HEAD'])
     expect(result).toEqual([['HEAD', 'refs/remotes/origin/HEAD']])
   })
+  it('fetch = refs/heads/*-tmp:refs/remotes/origin/*-tmp (suffix glob)', async () => {
+    const refspec = GitRefSpecSet.from([
+      'refs/heads/*-tmp:refs/remotes/origin/*-tmp',
+    ])
+    const result = refspec.translate([
+      'refs/heads/build-tmp',
+      'refs/heads/-tmp',
+      'refs/heads/x-tmpz',
+      'refs/heads/tmp',
+    ])
+    expect(result).toEqual([
+      ['refs/heads/build-tmp', 'refs/remotes/origin/build-tmp'],
+      ['refs/heads/-tmp', 'refs/remotes/origin/-tmp'],
+    ])
+    expect(refspec.translateOne('refs/heads/build-tmp')).toBe(
+      'refs/remotes/origin/build-tmp'
+    )
+  })
+
 })

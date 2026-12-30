@@ -5,6 +5,7 @@ export class GitRefSpec {
     remotePath,
     remoteSuffix = '',
     localPath,
+    localSuffix = '',
     force,
     matchPrefix,
     negative = false,
@@ -13,6 +14,7 @@ export class GitRefSpec {
       remotePath,
       remoteSuffix,
       localPath,
+      localSuffix,
       force,
       matchPrefix,
       negative,
@@ -40,19 +42,24 @@ export class GitRefSpec {
         negative,
       })
     }
-    const [forceMatch, remotePath, remoteGlobMatch, localPath, localGlobMatch] =
-      refspec.match(/^(\+?)(.*?)(\*?):(.*?)(\*?)$/).slice(1)
+    const [, forceMatch, remote, local] = refspec.match(/^(\+?)(.*?):(.*)$/)
     const force = forceMatch === '+'
-    const remoteIsGlob = remoteGlobMatch === '*'
-    const localIsGlob = localGlobMatch === '*'
+    // The `*` of a pattern can be followed by the rest of the name on
+    // either side, like `refs/heads/*-tmp:refs/remotes/origin/*-tmp`.
+    const remoteStar = remote.indexOf('*')
+    const localStar = local.indexOf('*')
+    const remoteIsGlob = remoteStar !== -1
+    const localIsGlob = localStar !== -1
     // validate
     // TODO: Make this check more nuanced, and depend on whether this is a fetch refspec or a push refspec
     if (remoteIsGlob !== localIsGlob) {
       throw new InternalError('Invalid refspec')
     }
     return new GitRefSpec({
-      remotePath,
-      localPath,
+      remotePath: remoteIsGlob ? remote.slice(0, remoteStar) : remote,
+      remoteSuffix: remoteIsGlob ? remote.slice(remoteStar + 1) : '',
+      localPath: localIsGlob ? local.slice(0, localStar) : local,
+      localSuffix: localIsGlob ? local.slice(localStar + 1) : '',
       force,
       matchPrefix: remoteIsGlob,
     })
@@ -73,8 +80,12 @@ export class GitRefSpec {
   translate(remoteBranch) {
     if (this.localPath === null) return null
     if (this.matchPrefix) {
-      if (remoteBranch.startsWith(this.remotePath)) {
-        return this.localPath + remoteBranch.replace(this.remotePath, '')
+      if (this.matches(remoteBranch)) {
+        const matched = remoteBranch.slice(
+          this.remotePath.length,
+          remoteBranch.length - this.remoteSuffix.length
+        )
+        return this.localPath + matched + this.localSuffix
       }
     } else {
       if (remoteBranch === this.remotePath) return this.localPath
@@ -85,8 +96,16 @@ export class GitRefSpec {
   reverseTranslate(localBranch) {
     if (this.localPath === null) return null
     if (this.matchPrefix) {
-      if (localBranch.startsWith(this.localPath)) {
-        return this.remotePath + localBranch.replace(this.localPath, '')
+      if (
+        localBranch.length >= this.localPath.length + this.localSuffix.length &&
+        localBranch.startsWith(this.localPath) &&
+        localBranch.endsWith(this.localSuffix)
+      ) {
+        const matched = localBranch.slice(
+          this.localPath.length,
+          localBranch.length - this.localSuffix.length
+        )
+        return this.remotePath + matched + this.remoteSuffix
       }
     } else {
       if (localBranch === this.localPath) return this.remotePath
