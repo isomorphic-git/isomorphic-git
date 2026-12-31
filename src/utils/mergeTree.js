@@ -31,6 +31,7 @@ import { writeWorkingTreeEntry } from './writeWorkingTreeEntry.js'
  * @param {boolean} [args.dryRun=false]
  * @param {boolean} [args.abortOnConflict=false]
  * @param {MergeDriverCallback} [args.mergeDriver]
+ * @param {boolean} [args.virtual=false] - Return a tree even if there are conflicts, to use as the base of another merge
  *
  * @returns {Promise<string>} - The SHA-1 object id of the merged tree
  *
@@ -50,6 +51,7 @@ export async function mergeTree({
   dryRun = false,
   abortOnConflict = true,
   mergeDriver,
+  virtual = false,
 }) {
   const ourTree = TREE({ ref: ourOid })
   const baseTree = TREE({ ref: baseOid })
@@ -121,6 +123,23 @@ export async function mergeTree({
             : undefined
         }
         case 'true-true': {
+          // Like git, keep the base version of a file that one side changed and
+          // the other side deleted
+          if (
+            virtual &&
+            base &&
+            !ours !== !theirs &&
+            (await base.type()) === 'blob' &&
+            (await (ours || theirs).type()) === 'blob'
+          ) {
+            return {
+              mode: await base.mode(),
+              path,
+              oid: await base.oid(),
+              type: 'blob',
+            }
+          }
+
           // Handle tree-tree merges (directories)
           if (
             ours &&
@@ -263,6 +282,26 @@ export async function mergeTree({
             return undefined
           }
 
+          // A merge base can't have conflicts: keep what both sides agree on, prefer
+          // a directory to a file, and the base version of anything else, like a
+          // submodule
+          if (virtual) {
+            const entries = [ours, theirs].filter(Boolean)
+            if (entries.length === 0) return undefined
+            const types = await Promise.all(entries.map(entry => entry.type()))
+            const agreed =
+              ours && theirs && (await ours.oid()) === (await theirs.oid())
+            const useBase = !agreed && base && (await base.type()) !== 'tree'
+            const entry =
+              entries[types.indexOf('tree')] || (useBase ? base : entries[0])
+            return {
+              mode: await entry.mode(),
+              path,
+              oid: await entry.oid(),
+              type: await entry.type(),
+            }
+          }
+
           // all other types of conflicts fail
           // TODO: Merge conflicts involving additions
           throw new MergeNotSupportedError()
@@ -306,12 +345,18 @@ export async function mergeTree({
                 dryRun,
               })
               parent.oid = oid
+              // Like git, keep the directory if one side replaced it with a
+              // file and the other side changed its content
+              if (virtual) {
+                parent.type = 'tree'
+                parent.mode = '040000'
+              }
             }
             return parent
           },
   })
 
-  if (unmergedFiles.length !== 0) {
+  if (unmergedFiles.length !== 0 && !virtual) {
     if (dir && !abortOnConflict) {
       await _walk({
         fs,

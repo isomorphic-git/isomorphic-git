@@ -24,7 +24,7 @@ import { normalizeCommitterObject } from '../utils/normalizeCommitterObject.js'
 /**
  * Merge two branches
  *
- * Currently it will fail if multiple candidate merge bases are found. (It doesn't yet implement the recursive merge strategy.)
+ * If there are multiple candidate merge bases, they are merged first and the result is used as the merge base, like git's recursive merge strategy does.
  *
  * Currently it does not support selecting alternative merge strategies.
  *

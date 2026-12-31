@@ -3,13 +3,14 @@ import { ObjectTypeError } from '../errors/ObjectTypeError.js'
 import { GitShallowManager } from '../managers/GitShallowManager.js'
 import { GitCommit } from '../models/GitCommit.js'
 import { _readObject as readObject } from '../storage/readObject.js'
+import { flat } from '../utils/flat.js'
 
 /**
  * @param {object} args
  * @param {import('../models/FileSystem.js').FileSystem} args.fs
  * @param {any} args.cache
  * @param {string} args.gitdir
- * @param {string[]} args.oids
+ * @param {Array<string | string[]>} args.oids - An array of oids stands for a commit that has them as its parents
  *
  */
 export async function _findMergeBase({ fs, cache, gitdir, oids }) {
@@ -39,7 +40,11 @@ export async function _findMergeBase({ fs, cache, gitdir, oids }) {
     parents.set(oid, result)
     return result
   }
-  let heads = oids.map((oid, index) => ({ index, oid }))
+  let heads = flat(
+    oids.map((oid, index) =>
+      (Array.isArray(oid) ? oid : [oid]).map(oid => ({ index, oid }))
+    )
+  )
   while (heads.length) {
     // Count how many times we've passed each commit
     for (const { oid, index } of heads) {
