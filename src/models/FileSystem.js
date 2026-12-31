@@ -31,7 +31,7 @@ function isPromiseFs(fs) {
 
 // List of commands all filesystems are expected to provide. `rm` is not
 // included since it may not exist and must be handled as a special case
-// Likewise with `cp`.
+// Likewise with `cp` and `rename`.
 const commands = [
   'readFile',
   'writeFile',
@@ -56,14 +56,16 @@ function bindFs(target, fs) {
     }
   }
 
-  // Handle the special cases of `rm` and `cp`
+  // Handle the special cases of `rm`, `cp` and `rename`
   if (isPromiseFs(fs)) {
     if (fs.cp) target._cp = fs.cp.bind(fs)
+    if (fs.rename) target._rename = fs.rename.bind(fs)
     if (fs.rm) target._rm = fs.rm.bind(fs)
     else if (fs.rmdir.length > 1) target._rm = fs.rmdir.bind(fs)
     else target._rm = rmRecursive.bind(null, target)
   } else {
     if (fs.cp) target._cp = pify(fs.cp.bind(fs))
+    if (fs.rename) target._rename = pify(fs.rename.bind(fs))
     if (fs.rm) target._rm = pify(fs.rm.bind(fs))
     else if (fs.rmdir.length > 2) target._rm = pify(fs.rmdir.bind(fs))
     else target._rm = rmRecursive.bind(null, target)
@@ -202,6 +204,23 @@ export class FileSystem {
   }
 
   /**
+   * Rename a file. Not for symlinks: LightningFS would rename their target.
+   *
+   * @param {string} from - The current path of the file.
+   * @param {string} to - The new path of the file.
+   * @returns {Promise<boolean>} - `false` if the file system could not do it.
+   */
+  async rename(from, to) {
+    if (!this._rename) return false
+    try {
+      await this._rename(from, to)
+      return true
+    } catch (err) {
+      return false
+    }
+  }
+
+  /**
    * Delete a directory without throwing an error if it is already deleted.
    *
    * @param {string} filepath - The path to the directory.
@@ -313,6 +332,16 @@ export class FileSystem {
    * @returns {Promise<void>}
    */
   async writelink(filename, buffer) {
-    return this._symlink(buffer.toString('utf8'), filename)
+    const target = buffer.toString('utf8')
+    if (!Buffer.from(target).equals(buffer)) {
+      try {
+        // A string would change a target that is not UTF-8.
+        return await this._symlink(buffer, filename)
+      } catch (err) {
+        // Some file systems, like LightningFS, only take a string.
+        if (err.name !== 'TypeError') throw err
+      }
+    }
+    return this._symlink(target, filename)
   }
 }
