@@ -18,6 +18,8 @@ import {
   annotatedTag,
   resolveRef,
   readCommit,
+  writeBlob,
+  writeTree,
   writeTag,
   writeRef,
   init,
@@ -2228,5 +2230,72 @@ describe('checkout', () => {
       expect(error && error.code).toBe(Errors.CheckoutConflictError.code)
       expect(await fs.read(`${dir}/d/a.lock`, 'utf8')).toBe('mine\n')
     }
+  })
+
+  it('bounds concurrent blob reads during a default checkout (#957)', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-init')
+    const repo = { fs, dir, gitdir }
+    await init({ ...repo, defaultBranch: 'main' })
+    const oid = await writeBlob({ ...repo, blob: new Uint8Array([42]) })
+    const files = Array.from({ length: 125 }, (_, i) => `file-${i}`).sort()
+    const tree = await writeTree({
+      ...repo,
+      tree: files.map(path => ({ path, mode: '100644', type: 'blob', oid })),
+    })
+    await commit({
+      ...repo,
+      tree,
+      author: { name: 'Test', email: 'test@example.com' },
+      message: 'Many files sharing one blob',
+    })
+
+    // Measure overlapping reads without changing the process file limit.
+    const read = fs.read.bind(fs)
+    const blobPath = `/objects/${oid.slice(0, 2)}/${oid.slice(2)}`
+    let pending = 0
+    let peak = 0
+    fs.read = async (filepath, ...args) => {
+      if (!filepath.endsWith(blobPath)) return read(filepath, ...args)
+      peak = Math.max(peak, ++pending)
+      try {
+        return await read(filepath, ...args)
+      } finally {
+        pending--
+      }
+    }
+    const progress = []
+    await checkout({
+      ...repo,
+      ref: 'main',
+      onProgress: ({ phase, loaded }) => {
+        if (phase === 'Updating workdir') progress.push(loaded)
+      },
+    })
+
+    expect(peak).toBeGreaterThan(0)
+    expect(peak).toBeLessThanOrEqual(100)
+    expect(progress).toEqual(files.map((_, i) => i + 1))
+    expect(await listFiles(repo)).toEqual(files)
+    expect(await fs.readdir(dir)).toEqual(expect.arrayContaining(files))
+  })
+
+  it('rejects an invalid batch size before changing the workdir', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-checkout')
+    const before = await fs.readdir(dir)
+    const branch = await currentBranch({ fs, dir, gitdir })
+    for (const batchSize of [NaN, 0, -1, 1.5, Infinity]) {
+      await expect(
+        checkout({
+          fs,
+          dir,
+          gitdir,
+          ref: 'test-branch',
+          nonBlocking: true,
+          batchSize,
+        })
+      ).rejects.toThrow('batchSize must be a positive integer')
+    }
+    expect(await fs.readdir(dir)).toEqual(before)
+    expect(await currentBranch({ fs, dir, gitdir })).toBe(branch)
   })
 })
