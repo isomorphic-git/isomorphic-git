@@ -1,5 +1,5 @@
 /* eslint-env node, browser, jasmine */
-import { listRefs } from 'isomorphic-git'
+import { listRefs, init, commit, writeRef } from 'isomorphic-git'
 
 import { makeFixtureAsSubmodule } from './__helpers__/FixtureFSSubmodule.js'
 
@@ -80,5 +80,49 @@ describe('listRefs', () => {
         "v0.1.0",
       ]
     `)
+  })
+
+  // #2587: a prefix must end at a slash, so `feat` does not match `feature`.
+  it('does not return a packed ref that only shares a prefix', async () => {
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-init')
+    await init({ fs, dir, gitdir, defaultBranch: 'main' })
+    const value = await commit({
+      fs,
+      dir,
+      gitdir,
+      message: 'one',
+      author: { name: 'Test', email: 'test@example.com' },
+    })
+    await writeRef({ fs, dir, gitdir, ref: 'refs/heads/feature/x', value })
+
+    const loose = await listRefs({
+      fs,
+      dir,
+      gitdir,
+      filepath: 'refs/heads/feat',
+    })
+    expect(loose).toEqual([])
+
+    const oid = (
+      await fs.read(`${gitdirsmfullpath}/refs/heads/feature/x`, {
+        encoding: 'utf8',
+      })
+    ).trim()
+    const packed = await fs.read(`${gitdirsmfullpath}/packed-refs`, {
+      encoding: 'utf8',
+    })
+    await fs.write(
+      `${gitdirsmfullpath}/packed-refs`,
+      `${packed || ''}# pack-refs with: peeled fully-peeled sorted\n${oid} refs/heads/feature/x\n`
+    )
+    await fs.rm(`${gitdirsmfullpath}/refs/heads/feature/x`)
+
+    expect(
+      await listRefs({ fs, dir, gitdir, filepath: 'refs/heads/feat' })
+    ).toEqual([])
+    expect(
+      await listRefs({ fs, dir, gitdir, filepath: 'refs/heads/feature' })
+    ).toEqual(['x'])
   })
 })
