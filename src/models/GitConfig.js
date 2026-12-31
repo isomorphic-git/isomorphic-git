@@ -414,7 +414,8 @@ export class GitConfig {
           return `\t${name} = ${serializeValue(value)}`
         }
         if (subsection != null) {
-          return `[${section} "${subsection}"]`
+          const escaped = subsection.replace(/[\\"]/g, '\\$&')
+          return `[${section} "${escaped}"]`
         }
         return `[${section}]`
       })

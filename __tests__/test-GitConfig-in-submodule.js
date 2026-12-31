@@ -577,6 +577,14 @@ z = 2`
 \turl = https://bar.com/project.git`)
     })
 
+    it('escapes quotes and backslashes in a new subsection', async () => {
+      const config = GitConfig.from('')
+      const key = 'sec.a"b\\c.key'
+      await config.set(key, 'value')
+      const reparsed = GitConfig.from(config.toString())
+      expect(await reparsed.get(key)).toEqual('value')
+    })
+
     it('new subsection with dots in key', async () => {
       const config = GitConfig.from(`[remote "foo"]
       url = https://foo.com/project.git`)
