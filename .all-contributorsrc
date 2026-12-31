@@ -1119,6 +1119,17 @@
       "contributions": [
         "code"
       ]
+    },
+    {
+      "login": "Bynlk",
+      "name": "Bynlk",
+      "avatar_url": "https://avatars.githubusercontent.com/u/216644818?v=4",
+      "profile": "https://github.com/Bynlk",
+      "contributions": [
+        "code",
+        "doc",
+        "example"
+      ]
     }
   ],
   "commitConvention": "angular"

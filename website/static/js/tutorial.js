@@ -139,17 +139,30 @@ function createLogOutputItem(output) {
   return o
 }
 
+function enableExample(block) {
+  const details = block.closest('details:not([open])')
+  if (details) {
+    // CodeMirror needs a visible container to measure the editor.
+    const onToggle = () => {
+      if (!details.open) return
+      details.removeEventListener('toggle', onToggle)
+      enableExample(block)
+    }
+    details.addEventListener('toggle', onToggle)
+    return
+  }
+  const parent = block.parentNode
+  parent.replaceChild(codemirrorify.codemirrorify(block.textContent), block)
+  parent.appendChild(createButton())
+}
+
 function listener() {
   // Only enable for 1.x docs pages
   if (window.location.pathname.match(/\/0\.\d+\.\d+\//)) return
   document.removeEventListener('DOMContentLoaded', listener)
   // Add the RUN buttons
-  let blocks = document.querySelectorAll('pre > code.language-js.live')
-  for (let block of blocks) {
-    const parent = block.parentNode
-    parent.replaceChild(codemirrorify.codemirrorify(block.innerText), block)
-    parent.appendChild(createButton())
-  }
+  const blocks = document.querySelectorAll('pre > code.language-js.live')
+  for (const block of blocks) enableExample(block)
 }
 
 if (document.readyState === 'loading') {
