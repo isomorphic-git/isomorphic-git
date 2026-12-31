@@ -43,6 +43,45 @@ describe('commit', () => {
     expect(error).not.toBeNull()
     expect(error.code).toBe(Errors.UnmergedPathsError.code)
   })
+  it('writes one signed commit from an explicit tree with an unmerged index', async () => {
+    const { fs, gitdir } = await makeFixture('test-GitIndex-unmerged')
+    const { pgp } = await import('@isomorphic-git/pgp-plugin')
+    const { privateKey, publicKey } = await import('./__fixtures__/pgp-keys.js')
+    const head = await resolveRef({ fs, gitdir, ref: 'HEAD' })
+    const {
+      commit: { tree },
+    } = await readCommit({ fs, gitdir, oid: head })
+    const objects = `${gitdir}/objects`
+    const before = new Set(await fs.readdirDeep(objects))
+    const index = await fs.read(`${gitdir}/index`)
+
+    const oid = await commit({
+      fs,
+      gitdir,
+      tree,
+      noUpdateBranch: true,
+      author: { name: 'Mr. Test', email: 'mrtest@example.com' },
+      message: 'Signed checkpoint',
+      signingKey: privateKey,
+      onSign: pgp.sign,
+    })
+
+    const { commit: stored, payload } = await readCommit({ fs, gitdir, oid })
+    expect(stored.tree).toBe(tree)
+    expect(stored.parent).toEqual([head])
+    const { valid } = await pgp.verify({
+      payload,
+      publicKey,
+      signature: stored.gpgsig,
+    })
+    expect(valid).toEqual(['f2f0ced8a52613c4'])
+    expect(
+      (await fs.readdirDeep(objects)).filter(file => !before.has(file))
+    ).toEqual([`${objects}/${oid.slice(0, 2)}/${oid.slice(2)}`])
+    expect(await resolveRef({ fs, gitdir, ref: 'HEAD' })).toBe(head)
+    expect(await fs.read(`${gitdir}/index`)).toEqual(index)
+  })
+
   it('commit', async () => {
     // Setup
     const { fs, gitdir } = await makeFixture('test-commit')

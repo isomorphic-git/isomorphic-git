@@ -131,6 +131,7 @@ export async function _commit({
       })
   if (!committer) throw new MissingNameError('committer')
 
+  if (tree) return commitTree(tree)
   return GitIndexManager.acquire(
     { fs, gitdir, cache, allowUnmerged: false },
     async function (index) {
@@ -139,90 +140,90 @@ export async function _commit({
         index.entries.filter(entry => !entry.flags.intentToAdd)
       )
       const inode = inodes.get('.')
-      if (!tree) {
-        tree = await constructTree({ fs, gitdir, inode, dryRun })
-      }
-
-      // Determine parents of this commit
-      if (!parent) {
-        if (!amend) {
-          parent = refOid ? [refOid] : []
-        } else {
-          parent = refCommit.commit.parent
-        }
-      } else {
-        // ensure that the parents are oids, not refs
-        parent = await Promise.all(
-          parent.map(async p => {
-            let oid = await GitRefManager.resolve({ fs, gitdir, ref: p })
-            // If `p` is an annotated tag, use the commit it points to.
-            // Parents are not required to exist locally.
-            while (await hasObject({ fs, cache, gitdir, oid })) {
-              const { type, object } = await readObject({
-                fs,
-                cache,
-                gitdir,
-                oid,
-              })
-              if (type === 'commit') break
-              if (type !== 'tag') {
-                throw new ObjectTypeError(oid, type, 'commit')
-              }
-              oid = GitAnnotatedTag.from(object).parse().object
-            }
-            return oid
-          })
-        )
-      }
-
-      if (
-        disallowEmpty &&
-        !amend &&
-        ((initialCommit && tree === EMPTY_TREE_OID) ||
-          (!initialCommit && tree === refCommit.commit.tree))
-      ) {
-        throw new EmptyCommitError()
-      }
-
-      // Determine message of this commit
-      if (!message) {
-        if (!amend) {
-          throw new MissingParameterError('message')
-        } else {
-          message = refCommit.commit.message
-        }
-      }
-
-      // Create and write new Commit object
-      let comm = GitCommit.from({
-        tree,
-        parent,
-        author,
-        committer,
-        message,
-      })
-      if (signingKey) {
-        comm = await GitCommit.sign(comm, onSign, signingKey)
-      }
-      const oid = await writeObject({
-        fs,
-        gitdir,
-        type: 'commit',
-        object: comm.toObject(),
-        dryRun,
-      })
-      if (!noUpdateBranch && !dryRun) {
-        // Update branch pointer (or HEAD directly if detached)
-        await GitRefManager.writeRef({
-          fs,
-          gitdir,
-          ref: detachedHead ? 'HEAD' : ref,
-          value: oid,
-        })
-      }
-      return oid
+      return commitTree(await constructTree({ fs, gitdir, inode, dryRun }))
     }
   )
+
+  async function commitTree(treeOid) {
+    // Determine parents of this commit
+    if (!parent) {
+      if (!amend) {
+        parent = refOid ? [refOid] : []
+      } else {
+        parent = refCommit.commit.parent
+      }
+    } else {
+      // ensure that the parents are oids, not refs
+      parent = await Promise.all(
+        parent.map(async p => {
+          let oid = await GitRefManager.resolve({ fs, gitdir, ref: p })
+          // If `p` is an annotated tag, use the commit it points to.
+          // Parents are not required to exist locally.
+          while (await hasObject({ fs, cache, gitdir, oid })) {
+            const { type, object } = await readObject({
+              fs,
+              cache,
+              gitdir,
+              oid,
+            })
+            if (type === 'commit') break
+            if (type !== 'tag') {
+              throw new ObjectTypeError(oid, type, 'commit')
+            }
+            oid = GitAnnotatedTag.from(object).parse().object
+          }
+          return oid
+        })
+      )
+    }
+
+    if (
+      disallowEmpty &&
+      !amend &&
+      ((initialCommit && treeOid === EMPTY_TREE_OID) ||
+        (!initialCommit && treeOid === refCommit.commit.tree))
+    ) {
+      throw new EmptyCommitError()
+    }
+
+    // Determine message of this commit
+    if (!message) {
+      if (!amend) {
+        throw new MissingParameterError('message')
+      } else {
+        message = refCommit.commit.message
+      }
+    }
+
+    // Create and write new Commit object
+    let comm = GitCommit.from({
+      tree: treeOid,
+      parent,
+      author,
+      committer,
+      message,
+    })
+    if (signingKey) {
+      comm = await GitCommit.sign(comm, onSign, signingKey)
+    }
+    const oid = await writeObject({
+      fs,
+      gitdir,
+      type: 'commit',
+      object: comm.toObject(),
+      dryRun,
+    })
+    if (!noUpdateBranch && !dryRun) {
+      // Update branch pointer (or HEAD directly if detached)
+      await GitRefManager.writeRef({
+        fs,
+        gitdir,
+        ref: detachedHead ? 'HEAD' : ref,
+        value: oid,
+      })
+    }
+    return oid
+  }
 }
 
 async function constructTree({ fs, gitdir, inode, dryRun }) {
