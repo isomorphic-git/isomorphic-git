@@ -26,6 +26,7 @@ export class GitWalkerFs {
     this.flushed = false
 
     this.configPromise = null
+    this.externalConfigPromise = null
     this.indexPromise = null
     const walker = this
     this.ConstructEntry = class WorkdirEntry {
@@ -122,8 +123,7 @@ export class GitWalkerFs {
         if ((await entry.mode()) >> 12 === 0b1010) {
           content = await fs.readlink(`${dir}/${entry._fullpath}`)
         } else {
-          const config = await this._getGitConfig(fs, gitdir)
-          const autocrlf = await config.get('core.autocrlf')
+          const autocrlf = await this._getAutocrlf(fs, gitdir)
           content = await fs.read(`${dir}/${entry._fullpath}`, {
             autocrlf,
             hasCrlfInIndex: () => this._hasCrlfInIndex(entry),
@@ -295,5 +295,18 @@ export class GitWalkerFs {
       this.configPromise = GitConfigManager.get({ fs, gitdir })
     }
     return this.configPromise
+  }
+
+  // The local config wins. The external file is read only when the local one
+  // has no core.autocrlf, and at most once per walk.
+  async _getAutocrlf(fs, gitdir) {
+    const config = await this._getGitConfig(fs, gitdir)
+    const local = await config.get('core.autocrlf')
+    if (local !== undefined) return local
+    if (!this.externalConfigPromise) {
+      this.externalConfigPromise = GitConfigManager.getExternal({ fs })
+    }
+    const external = await this.externalConfigPromise
+    return external ? external.get('core.autocrlf') : undefined
   }
 }

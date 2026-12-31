@@ -18,6 +18,7 @@ So this FAQ is kind of small
 - [How to make a shallow repository unshallow?](#how-to-make-a-shallow-repository-unshallow)
 - [Does it support wire protocol version 2?](#does-it-support-wire-protocol-version-2)
 - [How do I use it with an HTTP proxy?](#how-do-i-use-it-with-an-http-proxy)
+- [How do I make isomorphic-git read global or system `core.autocrlf`?](#how-do-i-make-isomorphic-git-read-global-or-system-coreautocrlf)
 
 ## Is this based on `js-git`?
 
@@ -227,3 +228,26 @@ await git.clone({ ...repo, url, http })
 With this code in place, isomorphic-git will honor the `http_proxy` and `https_proxy` environment variables.
 Those environment variables specify a URL through which to route HTTP and HTTPS connections, respectively.
 The URL may contain a username and password if the proxy requires authentication.
+
+## How do I make isomorphic-git read global or system `core.autocrlf`?
+
+For browser compatibility and because `isomorphic-git` accepts an injected `fs`, it does not probe OS default Git config paths (such as `~/.gitconfig`, `/etc/gitconfig`, or the Git for Windows system config).
+In Node.js, `checkout`, `add`, and `status` fall back to the `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_GLOBAL` environment variables when `core.autocrlf` is not set in the repository's `.git/config`. `GIT_CONFIG_GLOBAL` overrides `GIT_CONFIG_SYSTEM`, and `GIT_CONFIG_NOSYSTEM=1` skips `GIT_CONFIG_SYSTEM`.
+
+Set **both** `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` on the Node.js process environment (not only on a child `git` process). Setting only `GIT_CONFIG_SYSTEM` can make `isomorphic-git` disagree with `git`: for example, if `GIT_CONFIG_SYSTEM` has `core.autocrlf = true` and `~/.gitconfig` has `core.autocrlf = false`, `git` uses `false` while `isomorphic-git` only sees `true`. In that case `status` reports a file with changed line endings as `unmodified`, and `checkout` overwrites it.
+
+On Linux/macOS:
+
+```sh
+export GIT_CONFIG_SYSTEM=/etc/gitconfig
+export GIT_CONFIG_GLOBAL="$HOME/.gitconfig"
+```
+
+On Windows (PowerShell):
+
+```powershell
+$env:GIT_CONFIG_SYSTEM = "C:\Program Files\Git\etc\gitconfig"
+$env:GIT_CONFIG_GLOBAL = "$env:USERPROFILE\.gitconfig"
+```
+
+If you do not want a system config file to be read, set `GIT_CONFIG_NOSYSTEM=1` and still set `GIT_CONFIG_GLOBAL`.

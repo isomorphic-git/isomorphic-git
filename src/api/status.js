@@ -128,7 +128,11 @@ export async function status({
         // so the working copy hashes to the blob that was stored. Without it a
         // CRLF checkout of an LF blob reads as modified.
         const config = await GitConfigManager.get({ fs, gitdir: updatedGitdir })
-        const autocrlf = await config.get('core.autocrlf')
+        let autocrlf = await config.get('core.autocrlf')
+        if (autocrlf === undefined) {
+          const external = await GitConfigManager.getExternal({ fs })
+          autocrlf = external ? await external.get('core.autocrlf') : undefined
+        }
         const object = await fs.read(join(dir, filepath), {
           autocrlf,
           hasCrlfInIndex: () =>
