@@ -217,7 +217,7 @@ export class GitRemoteHTTP {
       signal,
     })
     if (res.statusCode !== 200) {
-      const { response } = stringifyBody(res)
+      const { response } = await stringifyBody(res)
       throw new HttpError(res.statusCode, res.statusMessage, response)
     }
     return res
