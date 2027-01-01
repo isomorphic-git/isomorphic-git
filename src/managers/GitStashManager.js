@@ -91,12 +91,19 @@ export class GitStashManager {
    * @returns {Promise<string|null>} - The SHA of the stash entry or `null` if not found.
    */
   async getStashSHA(refIdx, stashEntries) {
-    if (!(await this.fs.exists(this.refStashPath))) {
+    // The ref can be in the packed-refs file, for example after `git gc`
+    const { fs, gitdir } = this
+    const ref = GitStashManager.refStash
+    if (!(await GitRefManager.exists({ fs, gitdir, ref }))) {
       return null
     }
 
     const entries =
       stashEntries || (await this.readStashReflogs({ parsed: false }))
+    if (entries.length === 0) {
+      // Without a reflog there is still the newest stash, like in canonical git
+      return GitRefManager.resolve({ fs, gitdir, ref })
+    }
     return entries[refIdx].split(' ')[1]
   }
 
@@ -134,7 +141,7 @@ export class GitStashManager {
     const stashEntries = await this.readStashReflogs({ parsed: false })
     if (refIdx !== 0) {
       // non-default case, throw exceptions if not valid
-      if (refIdx < 0 || refIdx > stashEntries.length - 1) {
+      if (!(refIdx >= 0 && refIdx < stashEntries.length)) {
         throw new InvalidRefNameError(
           `stash@${refIdx}`,
           'number that is in range of [0, num of stash pushed]'
@@ -168,6 +175,19 @@ export class GitStashManager {
       gitdir: this.gitdir,
       ref: GitStashManager.refStash,
       value: stashCommit,
+    })
+  }
+
+  /**
+   * Deletes the stash reference, also from the packed-refs file.
+   *
+   * @returns {Promise<void>}
+   */
+  async deleteStashRef() {
+    return GitRefManager.deleteRef({
+      fs: this.fs,
+      gitdir: this.gitdir,
+      ref: GitStashManager.refStash,
     })
   }
 

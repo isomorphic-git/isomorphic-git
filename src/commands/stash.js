@@ -181,18 +181,10 @@ export async function _stashDrop({ fs, dir, gitdir, refIdx = 0 }) {
   if (!stashCommit.commit) {
     return // no stash found
   }
-  // remove stash ref first
-  const stashRefPath = stashMgr.refStashPath
-  await acquireLock(stashRefPath, async () => {
-    if (await fs.exists(stashRefPath)) {
-      await fs.rm(stashRefPath)
-    }
-  })
-
   // read from stash reflog and list the stash commits
   const reflogEntries = await stashMgr.readStashReflogs({ parsed: false })
   if (!reflogEntries.length) {
-    return // no stash reflog entry
+    return stashMgr.deleteStashRef() // no stash reflog entry, only the ref
   }
 
   // remove the specified stash reflog entry from reflogEntries, then update the stash reflog
@@ -201,17 +193,18 @@ export async function _stashDrop({ fs, dir, gitdir, refIdx = 0 }) {
   const stashReflogPath = stashMgr.refLogsStashPath
   await acquireLock(stashReflogPath, async () => {
     if (reflogEntries.length) {
+      // write the ref first: if the stash reflog can't be written, it still lists
+      // the dropped stash, and dropping it again does not drop another one
+      await stashMgr.writeStashRef(reflogEntries[0].split(' ')[1])
       await fs.write(
         stashReflogPath,
         reflogEntries.reverse().join('\n') + '\n',
         'utf8'
       )
-      const lastStashCommit =
-        reflogEntries[reflogEntries.length - 1].split(' ')[1]
-      await stashMgr.writeStashRef(lastStashCommit)
     } else {
       // remove the stash reflog file if no entry left
       await fs.rm(stashReflogPath)
+      await stashMgr.deleteStashRef()
     }
   })
 }
@@ -223,16 +216,13 @@ export async function _stashList({ fs, dir, gitdir }) {
 
 export async function _stashClear({ fs, dir, gitdir }) {
   const stashMgr = new GitStashManager({ fs, dir, gitdir })
-  const stashRefPath = [stashMgr.refStashPath, stashMgr.refLogsStashPath]
+  const stashReflogPath = stashMgr.refLogsStashPath
 
-  await acquireLock(stashRefPath, async () => {
-    await Promise.all(
-      stashRefPath.map(async path => {
-        if (await fs.exists(path)) {
-          return fs.rm(path)
-        }
-      })
-    )
+  await acquireLock(stashReflogPath, async () => {
+    await stashMgr.deleteStashRef()
+    if (await fs.exists(stashReflogPath)) {
+      await fs.rm(stashReflogPath)
+    }
   })
 }
 

@@ -41,4 +41,17 @@ describe('deleteRef', () => {
     expect(refs.includes('packed-and-loose')).toEqual(false)
     expect(refs.includes('packed-tag')).toEqual(true)
   })
+  it('deletes two packed tags at the same time', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-deleteRef')
+    // Test
+    await Promise.all(
+      ['refs/tags/packed-tag', 'refs/tags/packed-and-loose'].map(ref =>
+        deleteRef({ fs, gitdir, ref })
+      )
+    )
+    const refs = await listTags({ fs, gitdir })
+    expect(refs.includes('packed-tag')).toEqual(false)
+    expect(refs.includes('packed-and-loose')).toEqual(false)
+  })
 })

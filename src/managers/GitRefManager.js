@@ -310,22 +310,21 @@ export class GitRefManager {
     // Delete regular ref
     await Promise.all(refs.map(ref => fs.rm(join(gitdir, ref))))
     // Delete any packed ref
-    let text = await acquireLock('packed-refs', async () =>
-      fs.read(`${gitdir}/packed-refs`, { encoding: 'utf8' })
-    )
-    const packed = GitPackedRefs.from(text)
-    const beforeSize = packed.refs.size
-    for (const ref of refs) {
-      if (packed.refs.has(ref)) {
-        packed.delete(ref)
+    await acquireLock('packed-refs', async () => {
+      const text = await fs.read(`${gitdir}/packed-refs`, { encoding: 'utf8' })
+      const packed = GitPackedRefs.from(text)
+      const beforeSize = packed.refs.size
+      for (const ref of refs) {
+        if (packed.refs.has(ref)) {
+          packed.delete(ref)
+        }
       }
-    }
-    if (packed.refs.size < beforeSize) {
-      text = packed.toString()
-      await acquireLock('packed-refs', async () =>
-        fs.write(`${gitdir}/packed-refs`, text, { encoding: 'utf8' })
-      )
-    }
+      if (packed.refs.size < beforeSize) {
+        await fs.write(`${gitdir}/packed-refs`, packed.toString(), {
+          encoding: 'utf8',
+        })
+      }
+    })
   }
 
   /**
