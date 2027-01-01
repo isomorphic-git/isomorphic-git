@@ -4,6 +4,7 @@ import cleanGitRef from 'clean-git-ref'
 import { _currentBranch } from '../commands/currentBranch.js'
 import { AlreadyExistsError } from '../errors/AlreadyExistsError.js'
 import { InvalidRefNameError } from '../errors/InvalidRefNameError.js'
+import { GitConfigManager } from '../managers/GitConfigManager.js'
 import { GitRefManager } from '../managers/GitRefManager.js'
 import validRef from '../utils/isValidRef.js'
 import '../typedefs.js'
@@ -69,5 +70,13 @@ export async function _renameBranch({
       ref: 'HEAD',
       value: fullnewref,
     })
+  }
+
+  // Move the branch config entries, such as its upstream, to the new name.
+  // Leave the config file alone (or absent) when it has none.
+  const config = await GitConfigManager.get({ fs, gitdir })
+  if (await config.hasSection('branch', oldref)) {
+    await config.renameSection('branch', oldref, ref)
+    await GitConfigManager.save({ fs, gitdir, config })
   }
 }

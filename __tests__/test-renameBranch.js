@@ -1,9 +1,17 @@
 /* eslint-env node, browser, jasmine */
 import * as path from 'path'
 
-import { Errors, renameBranch, currentBranch } from 'isomorphic-git'
+import {
+  Errors,
+  renameBranch,
+  currentBranch,
+  getConfig,
+  listBranches,
+  setConfig,
+} from 'isomorphic-git'
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
+import { makeFailingFS } from './__helpers__/makeFailingFS.js'
 
 describe('renameBranch', () => {
   it('branch already exists', async () => {
@@ -148,5 +156,63 @@ describe('renameBranch', () => {
       ref: 'master',
     })
     expect(await currentBranch({ fs, dir, gitdir })).toEqual('master')
+  })
+
+  it('moves the config of the branch to the new name', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-renameBranch')
+    await setConfig({
+      fs,
+      gitdir,
+      path: 'branch.test-branch.remote',
+      value: 'origin',
+    })
+    await setConfig({
+      fs,
+      gitdir,
+      path: 'branch.test-branch.merge',
+      value: 'refs/heads/test-branch',
+    })
+    // Test
+    await renameBranch({
+      fs,
+      gitdir,
+      oldref: 'test-branch',
+      ref: 'other-branch',
+    })
+    expect(
+      await getConfig({ fs, gitdir, path: 'branch.other-branch.remote' })
+    ).toBe('origin')
+    expect(
+      await getConfig({ fs, gitdir, path: 'branch.other-branch.merge' })
+    ).toBe('refs/heads/test-branch')
+    expect(
+      await getConfig({ fs, gitdir, path: 'branch.test-branch.remote' })
+    ).toBeUndefined()
+    expect(
+      await getConfig({ fs, gitdir, path: 'branch.test-branch.merge' })
+    ).toBeUndefined()
+  })
+
+  it('rename a branch without config does not write the config', async () => {
+    // Setup
+    const { _fs, fs, gitdir } = await makeFixture('test-renameBranch')
+    const configReadOnlyFs = makeFailingFS(
+      _fs,
+      filepath => /[\\/]config$/.test(filepath),
+      filepath =>
+        new DOMException(`Blocked write to '${filepath}'`, 'SecurityError'),
+      ['writeFile']
+    )
+    // Test
+    await renameBranch({
+      fs: configReadOnlyFs,
+      gitdir,
+      oldref: 'test-branch',
+      ref: 'other-branch',
+    })
+    const branches = await listBranches({ fs, gitdir })
+    expect(branches.includes('test-branch')).toBe(false)
+    expect(branches.includes('other-branch')).toBe(true)
   })
 })

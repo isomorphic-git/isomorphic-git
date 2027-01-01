@@ -198,6 +198,13 @@ const serializeValue = value => {
   return `${quote}${escaped}${quote}`
 }
 
+// This follows write_section in config.c of canonical git.
+const serializeSection = (section, subsection) => {
+  return subsection != null
+    ? `[${section} "${subsection.replace(/[\\"]/g, '\\$&')}"]`
+    : `[${section}]`
+}
+
 const lower = text => {
   return text != null ? text.toLowerCase() : null
 }
@@ -336,6 +343,31 @@ export class GitConfig {
     )
   }
 
+  // Like `get`, this ignores case in the section name and also matches the
+  // old `[section.subsection]` form.
+  async renameSection(section, subsection, newSubsection) {
+    const sectionPath = getPath(section, subsection, null)
+    let isRenamed = false
+    this.parsedConfig = this.parsedConfig.map(config => {
+      if (config.isSection) isRenamed = config.path === sectionPath
+      if (!isRenamed) return config
+
+      const renamedConfig = Object.assign({}, config, {
+        section,
+        subsection: newSubsection,
+        path: getPath(section, newSubsection, config.name),
+      })
+      if (config.isSection && !config.modified) {
+        // Keep what is around the header, such as a comment after it.
+        const header = extractSectionLine(config.line.trim())[3]
+        renamedConfig.line = config.line.replace(header, () =>
+          serializeSection(section, newSubsection)
+        )
+      }
+      return renamedConfig
+    })
+  }
+
   async append(path, value) {
     return this.set(path, value, true)
   }
@@ -413,10 +445,7 @@ export class GitConfig {
         if (name != null && value != null) {
           return `\t${name} = ${serializeValue(value)}`
         }
-        if (subsection != null) {
-          return `[${section} "${subsection}"]`
-        }
-        return `[${section}]`
+        return serializeSection(section, subsection)
       })
       .join('\n')
   }

@@ -577,6 +577,16 @@ z = 2`
 \turl = https://bar.com/project.git`)
     })
 
+    it('new subsection with characters to escape', async () => {
+      const config = GitConfig.from('')
+      await config.set('branch.a"b\\c.remote', 'origin')
+      expect(config.toString()).toEqual(
+        '[branch "a\\"b\\\\c"]\n\tremote = origin'
+      )
+      const written = GitConfig.from(config.toString())
+      expect(await written.get('branch.a"b\\c.remote')).toEqual('origin')
+    })
+
     it('new subsection with dots in key', async () => {
       const config = GitConfig.from(`[remote "foo"]
       url = https://foo.com/project.git`)
@@ -928,6 +938,53 @@ z = 2`
       expect(await config.hasSection('remote', 'upstream')).toBe(true)
       expect(await config.hasSection('remote', 'mirror')).toBe(false)
       expect(await config.hasSection('branch', 'origin')).toBe(false)
+    })
+  })
+
+  describe('rename section', () => {
+    it('keeps the variables, the comments and the other sections', async () => {
+      const config = GitConfig.from(`[core]
+\tbare = false
+[branch "foo"] # my branch
+\tremote = origin
+\t; upstream
+\tmerge = refs/heads/foo
+[branch "bar"]
+\tremote = origin`)
+      await config.renameSection('branch', 'foo', 'baz')
+      expect(config.toString()).toEqual(`[core]
+\tbare = false
+[branch "baz"] # my branch
+\tremote = origin
+\t; upstream
+\tmerge = refs/heads/foo
+[branch "bar"]
+\tremote = origin`)
+      expect(await config.get('branch.baz.remote')).toEqual('origin')
+      expect(await config.get('branch.foo.remote')).toBeUndefined()
+    })
+
+    it('every section with the name', async () => {
+      const config = GitConfig.from(`[branch "foo"] remote = origin
+[Branch "foo"]\r
+\tmerge = refs/heads/foo\r
+[branch.foo]
+\trebase = true`)
+      await config.renameSection('branch', 'foo', 'bar')
+      expect(config.toString()).toEqual(`[branch "bar"]
+\tremote = origin
+[branch "bar"]\r
+\tmerge = refs/heads/foo\r
+[branch "bar"]
+\trebase = true`)
+    })
+
+    it('to a name with characters to escape', async () => {
+      const config = GitConfig.from(`[branch "a\\"b"]
+\tremote = origin`)
+      await config.renameSection('branch', 'a"b', 'c"$&\\d')
+      expect(config.toString()).toEqual(`[branch "c\\"$&\\\\d"]
+\tremote = origin`)
     })
   })
 })

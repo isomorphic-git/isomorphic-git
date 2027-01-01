@@ -1,7 +1,13 @@
 /* eslint-env node, browser, jasmine */
 import * as path from 'path'
 
-import { Errors, renameBranch, currentBranch } from 'isomorphic-git'
+import {
+  Errors,
+  renameBranch,
+  currentBranch,
+  getConfig,
+  setConfig,
+} from 'isomorphic-git'
 
 import { makeFixtureAsSubmodule } from './__helpers__/FixtureFSSubmodule.js'
 
@@ -158,5 +164,41 @@ describe('renameBranch', () => {
       ref: 'master',
     })
     expect(await currentBranch({ fs, dir, gitdir })).toEqual('master')
+  })
+
+  it('moves the config of the branch to the new name', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixtureAsSubmodule('test-renameBranch')
+    await setConfig({
+      fs,
+      gitdir,
+      path: 'branch.test-branch.remote',
+      value: 'origin',
+    })
+    await setConfig({
+      fs,
+      gitdir,
+      path: 'branch.test-branch.merge',
+      value: 'refs/heads/test-branch',
+    })
+    // Test
+    await renameBranch({
+      fs,
+      gitdir,
+      oldref: 'test-branch',
+      ref: 'other-branch',
+    })
+    expect(
+      await getConfig({ fs, gitdir, path: 'branch.other-branch.remote' })
+    ).toBe('origin')
+    expect(
+      await getConfig({ fs, gitdir, path: 'branch.other-branch.merge' })
+    ).toBe('refs/heads/test-branch')
+    expect(
+      await getConfig({ fs, gitdir, path: 'branch.test-branch.remote' })
+    ).toBeUndefined()
+    expect(
+      await getConfig({ fs, gitdir, path: 'branch.test-branch.merge' })
+    ).toBeUndefined()
   })
 })
