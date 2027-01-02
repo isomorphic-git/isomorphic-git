@@ -18,6 +18,7 @@ export const bool = val => {
     return val
   }
 
+  if (val === '') return false
   val = val.trim().toLowerCase()
   if (val === 'true' || val === 'yes' || val === 'on') return true
   if (val === 'false' || val === 'no' || val === 'off') return false
@@ -36,6 +37,9 @@ const schema = {
     symlinks: bool,
     ignorecase: bool,
     bigFileThreshold: num,
+  },
+  remote: {
+    promisor: bool,
   },
 }
 

@@ -29,7 +29,9 @@ export async function _listRemoteRefs({
   prefix,
 }) {
   const capabilities = new Set(['ofs-delta'])
-  if (`${capabilities2.fetch}`.split(' ').includes('shallow')) {
+  const features = `${capabilities2.fetch}`.split(' ')
+  if (features.includes('filter')) capabilities.add('filter')
+  if (features.includes('shallow')) {
     capabilities.add('shallow')
     capabilities.add('deepen-since')
     capabilities.add('deepen-not')

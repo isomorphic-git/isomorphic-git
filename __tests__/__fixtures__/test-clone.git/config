@@ -6,3 +6,6 @@
 	ignorecase = true
 [remote "origin"]
 	url = https://github.com/wmhilton/test.empty
+[uploadpack]
+	allowFilter = true
+	allowReachableSHA1InWant = true

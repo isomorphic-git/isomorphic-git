@@ -204,8 +204,11 @@ export class GitRemoteHTTP {
 
     if (corsProxy) url = corsProxify(corsProxy, url)
 
-    headers['content-type'] = `application/x-${service}-request`
-    headers.accept = `application/x-${service}-result`
+    headers = {
+      ...headers,
+      'content-type': `application/x-${service}-request`,
+      accept: `application/x-${service}-result`,
+    }
     updateHeaders(headers, auth)
 
     const res = await http.request({

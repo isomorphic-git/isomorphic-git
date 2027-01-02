@@ -4,6 +4,7 @@ import '../typedefs.js'
 import { _addRemote } from '../commands/addRemote.js'
 import { _checkout } from '../commands/checkout.js'
 import { _fetch } from '../commands/fetch.js'
+import { _fetchMissingBlobs } from '../commands/fetchMissingBlobs.js'
 import { _init } from '../commands/init.js'
 import { GitConfigManager } from '../managers/GitConfigManager.js'
 
@@ -37,6 +38,7 @@ import { GitConfigManager } from '../managers/GitConfigManager.js'
  * @param {1 | 2} [args.protocolVersion]
  * @param {boolean} [args.nonBlocking]
  * @param {number} [args.batchSize]
+ * @param {string} [args.filter]
  *
  * @returns {Promise<void>} Resolves successfully when clone completes
  *
@@ -70,6 +72,7 @@ export async function _clone({
   protocolVersion,
   nonBlocking,
   batchSize = 100,
+  filter,
 }) {
   try {
     await _init({ fs, gitdir, noHooks, noConfig })
@@ -103,6 +106,7 @@ export async function _clone({
       headers,
       protocolVersion,
       tags: !noTags,
+      filter,
     })
     if (fetchHead === null) return
     ref = ref || defaultBranch
@@ -121,6 +125,25 @@ export async function _clone({
       track: !noConfig,
       nonBlocking,
       batchSize,
+      fetchBlobs: filter
+        ? listOids =>
+            _fetchMissingBlobs({
+              fs,
+              cache,
+              http,
+              onProgress,
+              onAuth,
+              onAuthSuccess,
+              onAuthFailure,
+              gitdir,
+              remote,
+              url,
+              corsProxy,
+              headers,
+              protocolVersion,
+              listOids,
+            })
+        : undefined,
     })
   } catch (err) {
     // Remove partial local repository, see #1283

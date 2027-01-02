@@ -21,9 +21,18 @@ import {
   writeTag,
   writeRef,
   init,
+  addRemote,
+  clone,
+  writeBlob,
+  writeTree,
 } from 'isomorphic-git'
 import http from 'isomorphic-git/http'
-import { GitIndexManager } from 'isomorphic-git/internal-apis'
+import {
+  GitIndexManager,
+  GitPackIndex,
+  GitPktLine,
+  shasum,
+} from 'isomorphic-git/internal-apis'
 
 /* eslint-env node, browser, jasmine */
 
@@ -1792,6 +1801,445 @@ describe('checkout', () => {
       force: true,
     })
     expect(await fs.read(`${dir}/d/file`, 'utf8')).toBe('hello')
+  })
+
+  describe('in a clone with a filter', () => {
+    const url = `http://${localhost}:8888/test-clone.git`
+    const author = { name: 'Mr. Test', email: 'mrtest@example.com' }
+
+    it('fetches the files to create and to update in one request', async () => {
+      const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+      await clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        filter: 'blob:none',
+        noCheckout: true,
+      })
+      const oid = await writeBlob({ fs, gitdir, blob: Buffer.from('local') })
+      const blob = { mode: '100644', oid, type: /** @type {const} */ ('blob') }
+      const subtree = await writeTree({
+        fs,
+        gitdir,
+        tree: [{ ...blob, path: 'file' }],
+      })
+      await commit({
+        fs,
+        gitdir,
+        ref: 'refs/heads/local',
+        parent: [],
+        tree: await writeTree({
+          fs,
+          gitdir,
+          tree: [
+            { ...blob, path: 'a.txt' },
+            { mode: '040000', path: 'b.txt', oid: subtree, type: 'tree' },
+          ],
+        }),
+        message: 'Change a.txt and b.txt',
+        author,
+      })
+      await checkout({ fs, dir, gitdir, ref: 'local' })
+
+      const requests = []
+      /** @type {any} */
+      const authHttp = {
+        request: async request => {
+          requests.push(`${request.method} ${request.headers['x-test']}`)
+          const { Authorization } = request.headers
+          return Authorization
+            ? http.request(request)
+            : { url, statusCode: 401, headers: {}, body: [] }
+        },
+      }
+      await checkout({
+        fs,
+        http: authHttp,
+        onAuth: () => ({ username: 'test' }),
+        headers: { 'x-test': 'sent' },
+        dir,
+        gitdir,
+        ref: 'master',
+      })
+      expect(requests).toEqual(['GET sent', 'GET sent', 'POST sent'])
+      expect(await fs.read(`${dir}/a.txt`, 'utf8')).toBe('Hello\n')
+      expect((await fs.lstat(`${dir}/b.txt`)).isFile()).toBe(true)
+      expect((await fs.lstat(`${dir}/c.txt`)).isFile()).toBe(true)
+    })
+
+    it('finds the files that were added since the last checkout', async () => {
+      const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+      const cache = {}
+      await clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        cache,
+        filter: 'blob:none',
+        noCheckout: true,
+      })
+      const filepaths = ['a.txt', 'b.txt']
+      const options = { fs, dir, gitdir, ref: 'master', force: true }
+      await expect(
+        checkout({ ...options, cache, filepaths })
+      ).rejects.toMatchObject({ data: { parameter: 'http' } })
+      await writeBlob({ fs, gitdir, blob: Buffer.from('Hello\n') })
+      await checkout({ ...options, http, filepaths: ['b.txt'] })
+      await fs.rm(`${dir}/b.txt`)
+      await checkout({ ...options, cache, filepaths })
+      expect(await fs.readdir(dir)).toEqual(expect.arrayContaining(filepaths))
+    })
+
+    it.each([{ remote: 'origin' }, { remote: 'other' }])(
+      'sends the headers only to the url or the remote of the call: %j',
+      async ({ remote }) => {
+        const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+        await clone({
+          fs,
+          http,
+          dir,
+          gitdir,
+          url,
+          filter: 'blob:none',
+          noCheckout: true,
+        })
+        await addRemote({ fs, gitdir, remote: 'other', url: `${url}/other` })
+        const sent = []
+        const checkoutFile = (filepath, options) =>
+          checkout({
+            fs,
+            http: {
+              request: request => {
+                sent.push([request.url, request.headers?.['x-test']])
+                return http.request(request)
+              },
+            },
+            headers: { 'x-test': 'token' },
+            dir,
+            gitdir,
+            ref: 'master',
+            filepaths: [filepath],
+            force: true,
+            ...options,
+          })
+        const expectSentTo = (url, token) =>
+          expect(sent.splice(0)).toEqual([
+            [`${url}/info/refs?service=git-upload-pack`, token],
+            [`${url}/git-upload-pack`, token],
+          ])
+        await checkoutFile('a.txt', { remote })
+        expectSentTo(url, remote === 'origin' ? 'token' : undefined)
+        await checkoutFile('c.txt', { remote, url: `${url}/` })
+        expectSentTo(`${url}/`, 'token')
+      }
+    )
+
+    it('does not overwrite a file that changes during the request', async () => {
+      const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+      await clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        ref: 'test',
+        filter: 'blob:none',
+      })
+      await expect(
+        checkout({
+          fs,
+          http: {
+            request: async request => {
+              if (request.method === 'POST') {
+                await fs.write(`${dir}/b.txt`, 'local')
+              }
+              return http.request(request)
+            },
+          },
+          dir,
+          gitdir,
+          ref: 'master',
+        })
+      ).rejects.toMatchObject({
+        code: Errors.CheckoutConflictError.code,
+        data: { filepaths: ['b.txt'] },
+      })
+      expect(await fs.read(`${dir}/b.txt`, 'utf8')).toBe('local')
+    })
+
+    it('checks out the commit of a remote branch that moves during the request', async () => {
+      const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+      await clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        ref: 'test',
+        filter: 'blob:none',
+      })
+      const ref = 'refs/remotes/origin/master'
+      const oid = await resolveRef({ fs, gitdir, ref })
+      const value = await resolveRef({ fs, gitdir, ref: 'test' })
+      await checkout({
+        fs,
+        http: {
+          request: async request => {
+            if (request.method === 'POST') {
+              await writeRef({ fs, gitdir, ref, value, force: true })
+            }
+            return http.request(request)
+          },
+        },
+        dir,
+        gitdir,
+        ref: 'origin/master',
+      })
+      expect(await resolveRef({ fs, gitdir, ref: 'HEAD' })).toBe(oid)
+      expect(await listFiles({ fs, gitdir })).toEqual(
+        await listFiles({ fs, gitdir, ref: oid })
+      )
+    })
+
+    it('changes nothing if the pack is damaged or not complete', async () => {
+      const { fs, dir, gitdir, gitdirsmfullpath } =
+        await makeFixtureAsSubmodule('test-empty')
+      await clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        ref: 'test',
+        filter: 'blob:none',
+      })
+      const packDir = `${gitdirsmfullpath}/objects/pack`
+      const packs = await fs.readdir(packDir)
+      const checkoutMaster = request =>
+        checkout({ fs, http: { request }, dir, gitdir, ref: 'master' })
+
+      const damaged = checkoutMaster(async request => {
+        const response = await http.request(request)
+        if (request.method === 'GET') return response
+        const chunks = []
+        for await (const chunk of response.body ?? []) chunks.push(chunk)
+        const body = Buffer.concat(chunks)
+        const packet = body.indexOf('PACK') - 5
+        const length = parseInt(body.toString('utf8', packet, packet + 4), 16)
+        body[packet + length - 1] ^= 1
+        return { ...response, body: [body] }
+      })
+      await expect(damaged).rejects.toMatchObject({
+        code: Errors.InternalError.code,
+      })
+      expect(await fs.readdir(packDir)).toEqual(packs)
+      expect(await fs.readdir(dir)).not.toContain('b.txt')
+
+      const refused = checkoutMaster(async request => {
+        const response = await http.request(request)
+        if (request.method === 'GET') return response
+        const body = [GitPktLine.encode('NAK\n'), GitPktLine.encode('\x03busy')]
+        return { ...response, body }
+      })
+      await expect(refused).rejects.toThrow('busy')
+
+      const incomplete = checkoutMaster(request => {
+        const body = request.body?.map(chunk =>
+          Buffer.from(
+            chunk.toString('utf8').replace(/0032want \w{40}\n(?=0000)/, '')
+          )
+        )
+        return http.request({ ...request, body })
+      })
+      await expect(incomplete).rejects.toMatchObject({
+        code: Errors.NotFoundError.code,
+      })
+      expect(await fs.readdir(packDir)).toEqual(packs)
+      expect(await fs.readdir(dir)).not.toContain('b.txt')
+
+      await checkoutMaster(http.request)
+      expect(await fs.readdir(dir)).toContain('b.txt')
+    })
+
+    const cutIndexes = async (fs, packDir, part) => {
+      for (const name of await fs.readdir(packDir)) {
+        if (!name.endsWith('.idx')) continue
+        const idx = await fs.read(`${packDir}/${name}`)
+        await fs.write(`${packDir}/${name}`, idx.slice(0, idx.length * part))
+      }
+    }
+
+    it('works after interrupted writes of the pack indexes', async () => {
+      const { fs, dir, gitdir, gitdirsmfullpath } =
+        await makeFixtureAsSubmodule('test-empty')
+      await clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        ref: 'test',
+        filter: 'blob:none',
+      })
+      const packDir = `${gitdirsmfullpath}/objects/pack`
+
+      await cutIndexes(fs, packDir, 0.5)
+      await checkout({ fs, http, dir, gitdir, ref: 'master' })
+      expect(await fs.readdir(dir)).toContain('b.txt')
+
+      await cutIndexes(fs, packDir, 0)
+      await checkout({ fs, http, dir, gitdir, ref: 'test' })
+      expect(await fs.readdir(dir)).not.toContain('b.txt')
+    })
+
+    it('works after an interrupted write of the index of a pack that has an object twice', async () => {
+      const { fs, dir, gitdir, gitdirsmfullpath } =
+        await makeFixtureAsSubmodule('test-empty')
+      await clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        ref: 'test',
+        filter: 'blob:none',
+      })
+      const packDir = `${gitdirsmfullpath}/objects/pack`
+      for (const name of await fs.readdir(packDir)) {
+        if (!name.endsWith('.pack')) continue
+        const pack = await fs.read(`${packDir}/${name}`)
+        const { offsets } = await GitPackIndex.fromPack({ pack })
+        const [start, end = -20] = offsets.values()
+        const twice = Buffer.concat([
+          pack.slice(0, -20),
+          pack.slice(start, end),
+        ])
+        twice.writeUInt32BE(pack.readUInt32BE(8) + 1, 8)
+        const sha = Buffer.from(await shasum(twice), 'hex')
+        await fs.write(`${packDir}/${name}`, Buffer.concat([twice, sha]))
+      }
+      await cutIndexes(fs, packDir, 0.5)
+
+      await checkout({ fs, http, dir, gitdir, ref: 'master' })
+      expect(await fs.readdir(dir)).toContain('b.txt')
+    })
+
+    it('reads a pack index again after it could not be read', async () => {
+      const { fs, dir, gitdir, gitdirsmfullpath } =
+        await makeFixtureAsSubmodule('test-empty')
+      const cache = {}
+      await clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        ref: 'test',
+        filter: 'blob:none',
+      })
+      const packDir = `${gitdirsmfullpath}/objects/pack`
+      await cutIndexes(fs, packDir, 0)
+      const packs = new Map()
+      for (const name of await fs.readdir(packDir)) {
+        if (!name.endsWith('.pack')) continue
+        packs.set(name, await fs.read(`${packDir}/${name}`))
+        await fs.write(`${packDir}/${name}`, 'damaged')
+      }
+      const checkoutMaster = () =>
+        checkout({ fs, http, dir, gitdir, cache, ref: 'master' })
+
+      await expect(checkoutMaster()).rejects.toMatchObject({
+        code: Errors.InternalError.code,
+      })
+      for (const [name, pack] of packs) {
+        await fs.write(`${packDir}/${name}`, pack)
+      }
+      await checkoutMaster()
+      expect(await fs.readdir(dir)).toContain('b.txt')
+    })
+
+    it('works with pack indexes of version 1', async () => {
+      const { fs, dir, gitdir, gitdirsmfullpath } =
+        await makeFixtureAsSubmodule('test-empty')
+      await clone({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        ref: 'test',
+        filter: 'blob:none',
+      })
+      const packDir = `${gitdirsmfullpath}/objects/pack`
+      for (const name of await fs.readdir(packDir)) {
+        if (!name.endsWith('.idx')) continue
+        const idx = await fs.read(`${packDir}/${name}`)
+        const count = idx.readUInt32BE(8 + 255 * 4)
+        const oids = idx.slice(8 + 256 * 4)
+        const offsets = oids.slice(count * 24)
+        const entries = Array.from({ length: count }, (_, i) => [
+          offsets.slice(i * 4, i * 4 + 4),
+          oids.slice(i * 20, i * 20 + 20),
+        ])
+        const v1 = Buffer.concat([
+          idx.slice(8, 8 + 256 * 4),
+          ...entries.flat(),
+          idx.slice(-40, -20),
+        ])
+        const sha = Buffer.from(await shasum(v1), 'hex')
+        await fs.write(`${packDir}/${name}`, Buffer.concat([v1, sha]))
+      }
+
+      await checkout({ fs, http, dir, gitdir, ref: 'master' })
+      expect(await fs.readdir(dir)).toContain('b.txt')
+    })
+
+    it('checks out loose objects beside a pack index that cannot be read', async () => {
+      const { fs, dir, gitdir, gitdirsmfullpath } =
+        await makeFixtureAsSubmodule('test-empty')
+      await setConfig({
+        fs,
+        gitdir,
+        path: 'remote.origin.promisor',
+        value: 'true',
+      })
+      await setConfig({ fs, gitdir, path: 'remote.origin.url', value: url })
+      await fs.write(`${dir}/a.txt`, 'loose')
+      await add({ fs, dir, gitdir, filepath: 'a.txt' })
+      await commit({ fs, dir, gitdir, message: 'Add a.txt', author })
+      await fs.write(
+        `${gitdirsmfullpath}/objects/pack/pack-other.idx`,
+        Buffer.from('ff744f6300000002', 'hex')
+      )
+
+      await fs.rm(`${dir}/a.txt`)
+      await checkout({ fs, http, dir, gitdir, force: true })
+      expect(await fs.read(`${dir}/a.txt`, 'utf8')).toBe('loose')
+
+      const { oid } = await hashBlob({ object: 'loose' })
+      await fs.rm(`${dir}/a.txt`)
+      await fs.rm(
+        `${gitdirsmfullpath}/objects/${oid.slice(0, 2)}/${oid.slice(2)}`
+      )
+      await expect(
+        checkout({ fs, http, dir, gitdir, force: true })
+      ).rejects.toThrow('offset')
+    })
+
+    it('does not repair the pack index of a clone without a filter', async () => {
+      const { fs, dir, gitdir, gitdirsmfullpath } =
+        await makeFixtureAsSubmodule('test-empty')
+      await clone({ fs, http, dir, gitdir, url, ref: 'test' })
+      await cutIndexes(fs, `${gitdirsmfullpath}/objects/pack`, 0.5)
+
+      await expect(
+        checkout({ fs, dir, gitdir, ref: 'master' })
+      ).rejects.toThrow('offset')
+    })
   })
 
   it('checkout overwrites an untracked file that .gitignore ignores, like git', async () => {

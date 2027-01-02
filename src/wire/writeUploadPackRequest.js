@@ -9,6 +9,7 @@ export function writeUploadPackRequest({
   depth = null,
   since = null,
   exclude = [],
+  filter = undefined,
   protocolVersion = 1,
 }) {
   const packstream = []
@@ -40,6 +41,9 @@ export function writeUploadPackRequest({
   }
   for (const oid of exclude) {
     packstream.push(GitPktLine.encode(`deepen-not ${oid}\n`))
+  }
+  if (filter) {
+    packstream.push(GitPktLine.encode(`filter ${filter}\n`))
   }
   if (protocolVersion === 1) packstream.push(GitPktLine.flush())
   for (const oid of haves) {

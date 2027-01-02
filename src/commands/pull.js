@@ -1,10 +1,14 @@
 // @ts-check
 
+import { TREE } from '../commands/TREE.js'
 import { _checkout } from '../commands/checkout.js'
 import { _currentBranch } from '../commands/currentBranch.js'
 import { _fetch } from '../commands/fetch.js'
+import { _fetchMissingBlobs } from '../commands/fetchMissingBlobs.js'
 import { _merge } from '../commands/merge.js'
+import { _walk } from '../commands/walk.js'
 import { MissingParameterError } from '../errors/MissingParameterError.js'
+import { GitConfigManager } from '../managers/GitConfigManager.js'
 
 /**
  * @param {object} args
@@ -83,6 +87,13 @@ export async function _pull({
       ref = head
     }
 
+    const config = await GitConfigManager.get({ fs, gitdir })
+    if (!remote) {
+      remote = (await config.get(`branch.${ref}.remote`)) || 'origin'
+    }
+    // `remote` can get another URL during the first request
+    const headersUrl = url || (await config.get(`remote.${remote}.url`))
+
     const { fetchHead, fetchHeadDescription } = await _fetch({
       fs,
       cache,
@@ -104,6 +115,29 @@ export async function _pull({
       prune,
       pruneTags,
     })
+    const fetchBlobs = listOids =>
+      _fetchMissingBlobs({
+        fs,
+        cache,
+        http,
+        onProgress,
+        onAuth,
+        onAuthSuccess,
+        onAuthFailure,
+        gitdir,
+        remote,
+        url,
+        corsProxy,
+        headers,
+        headersUrl,
+        protocolVersion,
+        listOids,
+      })
+    // If this fails after the merge, the next commit would undo what was pulled
+    await fetchBlobs(async () => [
+      ...(await listBlobs({ fs, cache, gitdir, ref: fetchHead })),
+      ...(await listBlobs({ fs, cache, gitdir, ref })),
+    ])
     // Merge the remote tracking branch into the local one.
     await _merge({
       fs,
@@ -129,9 +163,21 @@ export async function _pull({
       ref,
       remote,
       noCheckout: false,
+      fetchBlobs,
     })
   } catch (err) {
     err.caller = 'git.pull'
     throw err
   }
+}
+
+async function listBlobs({ fs, cache, gitdir, ref }) {
+  return _walk({
+    fs,
+    cache,
+    gitdir,
+    trees: [TREE({ ref })],
+    map: async (_path, [entry]) =>
+      (await entry.type()) === 'blob' ? entry.oid() : undefined,
+  })
 }

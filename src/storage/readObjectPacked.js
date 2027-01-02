@@ -74,7 +74,7 @@ export async function readObjectPacked({
   return null
 }
 
-async function verifyPackfile(pack, expectedShaFromIndex) {
+export async function verifyPackfile(pack, expectedShaFromIndex) {
   // 1. Fast Check: Verify packfile trailer matches index record
   // Use subarray instead of slice to avoid memory copy (zero-copy for large packfiles)
   const packTrailer = pack.subarray(-20)
