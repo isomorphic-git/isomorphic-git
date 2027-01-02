@@ -5,6 +5,7 @@ import { _walk } from '../commands/walk.js'
 import { _writeTree } from '../commands/writeTree.js'
 import { InternalError } from '../errors/InternalError.js'
 import { NotFoundError } from '../errors/NotFoundError.js'
+import { GitConfigManager } from '../managers/GitConfigManager.js'
 import { GitIgnoreManager } from '../managers/GitIgnoreManager.js'
 import { GitIndexManager } from '../managers/GitIndexManager.js'
 import { _readObject } from '../storage/readObject.js'
@@ -78,7 +79,7 @@ async function processTreeEntries({ fs, dir, gitdir, entries }) {
         entry.path,
         entry.oid
       )
-      entry.mode = 0o100644 // file
+      entry.mode = entry.mode || 0o100644 // file
     }
 
     // remove path from entry.path
@@ -96,7 +97,12 @@ export async function writeTreeChanges({
   treePair, // [TREE({ ref: 'HEAD' }), 'STAGE'] would be the equivalent of `git write-tree`
 }) {
   const isStage = treePair[1] === 'stage'
+  const config = await GitConfigManager.get({ fs, gitdir })
+  const filemode = (await config.get('core.filemode')) !== false
+  const symlinks = (await config.get('core.symlinks')) !== false
   const trees = treePair.map(t => (typeof t === 'string' ? _TreeMap[t]() : t))
+
+  const isRegularFile = mode => mode === 0o100644 || mode === 0o100755
 
   const changedEntries = []
   // transform WalkerEntry objects into the desired format
@@ -109,18 +115,39 @@ export async function writeTreeChanges({
     }
 
     if (stage) {
-      if (
-        !head ||
-        ((await head.oid()) !== (await stage.oid()) &&
-          (await stage.oid()) !== undefined)
-      ) {
+      const type = await stage.type()
+      const stageMode = await stage.mode()
+      const headMode = head ? await head.mode() : undefined
+      const stageOid = await stage.oid()
+      const oidChanged =
+        head && stageOid !== undefined && (await head.oid()) !== stageOid
+      // With core.filemode=false or an unknown workdir mode (e.g. mode 0),
+      // preserve tracked regular-file executable bits from the baseline tree.
+      // With core.symlinks=false or an unknown workdir mode, preserve tracked
+      // 120000 symlink modes when the link-text content is unedited (`!oidChanged`).
+      const keepRegularMode =
+        (!filemode || stage._modeUnknown) &&
+        isRegularFile(headMode) &&
+        isRegularFile(stageMode)
+      const keepSymlinkAsPlain =
+        (!symlinks || stage._modeUnknown) &&
+        !oidChanged &&
+        headMode === 0o120000 &&
+        isRegularFile(stageMode)
+      const mode =
+        !isStage && (keepRegularMode || keepSymlinkAsPlain)
+          ? headMode
+          : stageMode
+      const modeChanged = head && type === 'blob' && headMode !== mode
+
+      if (!head || oidChanged || modeChanged) {
         changedEntries.push([head, stage])
       }
       return {
-        mode: await stage.mode(),
+        mode,
         path: filepath,
-        oid: await stage.oid(),
-        type: await stage.type(),
+        oid: stageOid,
+        type,
       }
     }
   }
@@ -144,7 +171,8 @@ export async function writeTreeChanges({
       if (isStage) {
         if (stage) {
           // for deleted file in work dir, it also needs to be added on stage
-          if (await fs.exists(`${dir}/${stage.toString()}`)) {
+          // lstat, not exists: a symlink to a missing file is not a deletion
+          if (await fs.lstat(`${dir}/${stage.toString()}`)) {
             filtered.push(child)
           } else {
             changedEntries.push([null, stage]) // record the change (deletion) while stop the iteration
@@ -200,6 +228,7 @@ export async function writeTreeChanges({
  * @param {object} args
  * @param {boolean} [args.stageDeletions = false] - with `wasStaged`, remove files the change deletes from the index
  * (cherry-pick); without it their index entries keep the parent's version (stash apply)
+ * @param {boolean} [args.applyModes = true] - compare and apply entry modes (false for legacy stashes written without real modes)
  */
 export async function applyTreeChanges({
   fs,
@@ -209,9 +238,14 @@ export async function applyTreeChanges({
   parentCommit,
   wasStaged,
   stageDeletions = false,
+  applyModes = true,
 }) {
   const dirRemoved = []
   const stageUpdated = []
+  const symlinks =
+    (await (
+      await GitConfigManager.get({ fs, gitdir })
+    ).get('core.symlinks')) !== false
 
   // analyze the changes
   const ops = await _walk({
@@ -247,27 +281,56 @@ export async function applyTreeChanges({
       }
 
       const oid = await stash.oid()
-      if (!parent || (await parent.oid()) !== oid) {
+      const oidChanged = !parent || (await parent.oid()) !== oid
+      const parentMode =
+        parent && (await parent.type()) === 'blob'
+          ? await parent.mode()
+          : undefined
+      const stashMode = await stash.mode()
+      const modeChanged =
+        applyModes && type === 'blob' && parent && parentMode !== stashMode
+      if (oidChanged) {
         // only apply changes if changed from the parent commit or doesn't exist in the parent commit
         if (type === 'tree') {
           return { method: 'mkdir', filepath }
         } else {
-          if (wasStaged)
-            stageUpdated.push({
-              filepath,
-              oid,
-              stats: await fs.lstat(join(dir, filepath)),
-            })
           return {
             method: 'write',
             filepath,
             oid,
-            mode: await stash.mode(),
+            mode: stashMode,
+            indexMode:
+              !applyModes && parentMode !== undefined ? parentMode : stashMode,
           }
+        }
+      } else if (modeChanged) {
+        // Mode-only change: update mode without overwriting later content edits.
+        return {
+          method: 'chmod',
+          filepath,
+          oid,
+          mode: stashMode,
+          parentMode,
         }
       }
     },
   })
+
+  // Snapshot index entries before chmod updates. A mode-only change keeps the
+  // entry's oid and stats, so later edits on disk still show as modified.
+  const indexedEntries = new Map()
+  if (wasStaged && ops.some(op => op.method === 'chmod')) {
+    await GitIndexManager.acquire({ fs, gitdir, cache: {} }, async index => {
+      for (const op of ops) {
+        if (op.method === 'chmod') {
+          const entry = index.entriesMap.get(op.filepath)
+          if (entry && entry.flags.stage === 0) {
+            indexedEntries.set(op.filepath, entry)
+          }
+        }
+      }
+    })
+  }
 
   // apply the changes to work dir
   await acquireLock(gitdir, async () => {
@@ -316,7 +379,80 @@ export async function applyTreeChanges({
               filepath: op.filepath,
               mode: op.mode,
               content: object,
+              fallbackToRegularFile: !symlinks,
             })
+            if (wasStaged) {
+              // The working tree commit may rewrite this file within the same
+              // timestamp tick. Stats taken here could then match the later
+              // content and hide it, so leave them empty to force a comparison.
+              stageUpdated.push({
+                filepath: op.filepath,
+                oid: op.oid,
+                stats: {
+                  ctime: new Date(0),
+                  mtime: new Date(0),
+                  dev: 0,
+                  ino: 0,
+                  mode: op.indexMode,
+                  uid: 0,
+                  gid: 0,
+                  size: 0,
+                },
+              })
+            }
+          }
+          break
+        case 'chmod':
+          if (
+            !dirRemoved.some(removedDir =>
+              currentFilepath.startsWith(removedDir)
+            )
+          ) {
+            await assertNoSymlinkInLeadingPath(fs, dir, op.filepath)
+            const lstats = await fs.lstat(currentFilepath)
+            if (!lstats || lstats.isDirectory()) break
+            const isSymlink = lstats.isSymbolicLink()
+            const currentContent = isSymlink
+              ? await fs.readlink(currentFilepath).then(posixifyPathBuffer)
+              : await fs.read(currentFilepath)
+            if (currentContent === null) break
+            const isTypeChange =
+              op.mode === 0o120000 || op.parentMode === 0o120000
+            if (isTypeChange) {
+              const { object: baseObject } = await _readObject({
+                fs,
+                cache: {},
+                gitdir,
+                oid: op.oid,
+              })
+              const curBuf = Buffer.from(currentContent)
+              const baseBuf = Buffer.from(baseObject)
+              const matchesBase =
+                curBuf.length === baseBuf.length &&
+                curBuf.every((byte, i) => byte === baseBuf[i])
+              if (!matchesBase) {
+                break
+              }
+            }
+            if (!isTypeChange && isSymlink) {
+              break
+            }
+            await writeWorkingTreeEntry({
+              fs,
+              dir,
+              filepath: op.filepath,
+              mode: op.mode,
+              content: currentContent,
+              fallbackToRegularFile: !symlinks,
+            })
+            const indexed = indexedEntries.get(op.filepath)
+            if (indexed && indexed.oid === op.oid) {
+              stageUpdated.push({
+                filepath: op.filepath,
+                oid: op.oid,
+                stats: { ...indexed, mode: op.mode },
+              })
+            }
           }
           break
       }

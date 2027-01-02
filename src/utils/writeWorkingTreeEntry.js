@@ -15,6 +15,7 @@ import { dirname } from './dirname.js'
  * @param {string} args.filepath - Path of the entry, relative to `dir`
  * @param {number} args.mode - The entry's file mode, e.g. 0o100644
  * @param {Uint8Array|string} args.content - The blob contents
+ * @param {boolean} [args.fallbackToRegularFile = false] - If creating a symlink fails with EPERM/ENOTSUP/ENOSYS/EACCES, write a regular file instead
  * @returns {Promise<void>}
  */
 export async function writeWorkingTreeEntry({
@@ -23,6 +24,7 @@ export async function writeWorkingTreeEntry({
   filepath,
   mode,
   content,
+  fallbackToRegularFile = false,
 }) {
   await assertNoSymlinkInLeadingPath(fs, dir, filepath)
   const path = `${dir}/${filepath}`
@@ -41,7 +43,21 @@ export async function writeWorkingTreeEntry({
     // does not. The leading path is already checked above, so creating them
     // here cannot traverse a symlink either.
     await fs.mkdir(dirname(path))
-    await fs.writelink(path, Buffer.from(content))
+    try {
+      await fs.writelink(path, Buffer.from(content))
+    } catch (err) {
+      if (
+        fallbackToRegularFile &&
+        (err.code === 'EPERM' ||
+          err.code === 'ENOTSUP' ||
+          err.code === 'ENOSYS' ||
+          err.code === 'EACCES')
+      ) {
+        await fs.write(path, content, { mode: 0o100644 })
+      } else {
+        throw err
+      }
+    }
   } else {
     await fs.write(path, content, { mode })
   }

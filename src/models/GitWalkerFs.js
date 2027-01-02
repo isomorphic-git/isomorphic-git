@@ -34,6 +34,7 @@ export class GitWalkerFs {
         this._type = false
         this._mode = false
         this._modeUnknown = false
+        this._isSymbolicLink = false
         this._stat = false
         this._content = false
         this._oid = false
@@ -101,6 +102,7 @@ export class GitWalkerFs {
       // A file system that cannot tell a file's mode reports none (0, or
       // BrowserFS's -1).
       entry._modeUnknown = !(stat.mode > 0)
+      entry._isSymbolicLink = stat.isSymbolicLink()
       stat = normalizeStats(stat)
       entry._mode = stat.mode
       // workaround for a BrowserFS edge case
@@ -119,7 +121,7 @@ export class GitWalkerFs {
         entry._content = undefined
       } else {
         let content
-        if ((await entry.mode()) >> 12 === 0b1010) {
+        if (entry._isSymbolicLink || (await entry.mode()) >> 12 === 0b1010) {
           content = await fs.readlink(`${dir}/${entry._fullpath}`)
         } else {
           const config = await this._getGitConfig(fs, gitdir)

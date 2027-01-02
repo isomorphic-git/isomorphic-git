@@ -287,6 +287,14 @@ export async function _checkout({
         })
     )
 
+    const regularWritesByLower = collectRegularWritesByLower(ops)
+    const getCollidingRegularPaths = (fullpath, mode) =>
+      mode === 0o120000
+        ? (regularWritesByLower.get(fullpath.toLowerCase()) || []).filter(
+            p => p !== fullpath
+          )
+        : []
+
     if (nonBlocking) {
       // Filter eligible operations first
       const eligibleOps = ops.filter(
@@ -304,6 +312,8 @@ export async function _checkout({
       const fileOps = eligibleOps.filter(([, , , mode]) => mode !== 0o120000)
       const symlinkOps = eligibleOps.filter(([, , , mode]) => mode === 0o120000)
 
+      const config = await GitConfigManager.get({ fs, gitdir })
+      const coreSymlinks = (await config.get('core.symlinks')) !== false
       const updateWorkingDirResults = await batchAllSettled(
         'Update Working Dir',
         [...fileOps, ...symlinkOps].map(
@@ -315,6 +325,8 @@ export async function _checkout({
                 oid,
                 mode,
                 chmod,
+                getCollidingRegularPaths(fullpath, mode),
+                !coreSymlinks,
               ])
         ),
         onProgress,
@@ -338,6 +350,8 @@ export async function _checkout({
         }
       )
     } else {
+      const config = await GitConfigManager.get({ fs, gitdir })
+      const coreSymlinks = (await config.get('core.symlinks')) !== false
       await GitIndexManager.acquire(
         { fs, gitdir, cache, allowUnmerged: true },
         async function (index) {
@@ -372,10 +386,17 @@ export async function _checkout({
                         oid,
                       })
                       await writeEntry(fs, filepath, object, {
+                        dir,
+                        fullpath,
                         method,
                         oid,
                         mode,
                         chmod,
+                        collidingRegularPaths: getCollidingRegularPaths(
+                          fullpath,
+                          mode
+                        ),
+                        fallbackToRegularFile: !coreSymlinks,
                       })
                     }
 
@@ -385,6 +406,10 @@ export async function _checkout({
                     // TODO: Figure out how git handles this internally.
                     if (mode === 0o100755) {
                       stats.mode = 0o755
+                    } else if (mode === 0o120000 && !coreSymlinks) {
+                      // When core.symlinks is false, symlink fallback writes a
+                      // regular file; keep the tree's 120000 mode in the index.
+                      stats.mode = mode
                     } else if (!(stats.mode > 0)) {
                       // A file system without modes cannot say the bit is gone,
                       // or that the file is a symbolic link.
@@ -466,17 +491,30 @@ async function analyze({
   restoreFromIndex,
 }) {
   let count = 0
+  let configPromise
   let filemode
+  let symlinks
   // Shared by the ignore checks, which read the index at most once.
   const ignoreCache = {}
   // Shared by the checks for a file in HEAD, which read each tree once.
   const headTrees = new Map()
+  const getConfig = async () => {
+    if (!configPromise) {
+      configPromise = GitConfigManager.get({ fs, gitdir })
+    }
+    return configPromise
+  }
   const getFilemode = async () => {
     if (filemode === undefined) {
-      const config = await GitConfigManager.get({ fs, gitdir })
-      filemode = Boolean(await config.get('core.filemode'))
+      filemode = Boolean(await (await getConfig()).get('core.filemode'))
     }
     return filemode
+  }
+  const getSymlinks = async () => {
+    if (symlinks === undefined) {
+      symlinks = (await (await getConfig()).get('core.symlinks')) !== false
+    }
+    return symlinks
   }
   const ops = await _walk({
     fs,
@@ -727,13 +765,33 @@ async function analyze({
                   (await commit.mode()) !== (await stage.mode()),
                 ]
               }
-              // Has file mode changed?
-              if ((await commit.mode()) !== (await stage.mode())) {
+              const commitMode = await commit.mode()
+              const stageMode = await stage.mode()
+              const workdirMode = workdir ? await workdir.mode() : undefined
+              const workdirIsLink =
+                workdirMode !== undefined && workdirMode >> 12 === 0b1010
+              const commitIsLink = commitMode >> 12 === 0b1010
+              const isTypeChange =
+                workdirMode !== undefined &&
+                workdirIsLink !== commitIsLink &&
+                (!commitIsLink || (await getSymlinks()))
+              const isFilemodeMismatch =
+                workdirMode !== undefined &&
+                !workdir._modeUnknown &&
+                !workdirIsLink &&
+                !commitIsLink &&
+                (await getFilemode()) &&
+                workdirMode !== commitMode
+              // Has file mode changed? (With force, also reset unstaged workdir mode/type edits.)
+              if (
+                commitMode !== stageMode ||
+                (force && (isTypeChange || isFilemodeMismatch))
+              ) {
                 return [
                   'update',
                   fullpath,
                   await commit.oid(),
-                  await commit.mode(),
+                  commitMode,
                   true,
                 ]
               }
@@ -745,7 +803,8 @@ async function analyze({
                   fullpath,
                   await commit.oid(),
                   await commit.mode(),
-                  false,
+                  // Replace the regular file that stands in for a symlink.
+                  workdir && commitIsLink && !workdirIsLink,
                 ]
               } else {
                 return
@@ -904,17 +963,36 @@ async function updateIndex({ index, fullpath, stats, oid }) {
 }
 async function updateWorkingDir(
   { fs, cache, gitdir, dir },
-  [method, fullpath, oid, mode, chmod]
+  [
+    method,
+    fullpath,
+    oid,
+    mode,
+    chmod,
+    collidingRegularPaths,
+    fallbackToRegularFile,
+  ]
 ) {
   const filepath = `${dir}/${fullpath}`
   if (method !== 'create-index' && method !== 'mkdir-index') {
     await assertNoSymlinkInLeadingPath(fs, dir, fullpath)
     const { object } = await readObject({ fs, cache, gitdir, oid })
-    await writeEntry(fs, filepath, object, { method, oid, mode, chmod })
+    await writeEntry(fs, filepath, object, {
+      dir,
+      fullpath,
+      method,
+      oid,
+      mode,
+      chmod,
+      collidingRegularPaths,
+      fallbackToRegularFile,
+    })
   }
   const stats = await fs.lstat(filepath)
   if (mode === 0o100755) {
     stats.mode = 0o755
+  } else if (mode === 0o120000 && fallbackToRegularFile) {
+    stats.mode = mode
   } else if (!(stats.mode > 0)) {
     // A file system without modes cannot say the bit is gone, or that the
     // file is a symbolic link.
@@ -926,11 +1004,69 @@ async function updateWorkingDir(
   return [fullpath, oid, stats]
 }
 
+function collectRegularWritesByLower(ops) {
+  const byLower = new Map()
+  for (const [method, fullpath, , mode] of ops) {
+    if (
+      (method === 'create' ||
+        method === 'update' ||
+        method === 'update-dir-to-blob') &&
+      mode !== 0o120000
+    ) {
+      const lower = fullpath.toLowerCase()
+      const list = byLower.get(lower) || []
+      list.push(fullpath)
+      byLower.set(lower, list)
+    }
+  }
+  return byLower
+}
+
+/**
+ * Return true if any path in `others` (which has the same case-folded name as
+ * `fullpath`) maps to the same on-disk entry on this filesystem.
+ */
+async function sharesDestinationOnDisk(fs, dir, fullpath, others) {
+  const partsA = fullpath.split('/')
+  for (const other of others) {
+    const partsB = other.split('/')
+    if (partsA.length !== partsB.length) continue
+    let prefix = dir
+    let distinct = true
+    for (let i = 0; i < partsA.length; i++) {
+      if (partsA[i] !== partsB[i]) {
+        const names = await fs.readdir(prefix)
+        if (!names.includes(partsA[i]) || !names.includes(partsB[i])) {
+          distinct = false
+          break
+        }
+      }
+      prefix = `${prefix}/${partsA[i]}`
+    }
+    if (!distinct) return true
+  }
+  return false
+}
+
 /**
  * Write a blob to the working tree. An old entry that must not be written to or
  * through is moved out of the way first, and put back if the write fails.
  */
-async function writeEntry(fs, filepath, object, { method, oid, mode, chmod }) {
+async function writeEntry(
+  fs,
+  filepath,
+  object,
+  {
+    dir,
+    fullpath,
+    method,
+    oid,
+    mode,
+    chmod,
+    collidingRegularPaths,
+    fallbackToRegularFile,
+  }
+) {
   const write = async () => {
     if (mode === 0o100644) {
       // regular file
@@ -940,7 +1076,22 @@ async function writeEntry(fs, filepath, object, { method, oid, mode, chmod }) {
       await fs.write(filepath, object, { mode: 0o777 })
     } else if (mode === 0o120000) {
       // symlink
-      await fs.writelink(filepath, object)
+      try {
+        await fs.writelink(filepath, object)
+      } catch (err) {
+        if (
+          fallbackToRegularFile &&
+          (err.code === 'EPERM' ||
+            err.code === 'ENOTSUP' ||
+            err.code === 'ENOSYS' ||
+            err.code === 'EACCES')
+        ) {
+          if (await fs.lstat(filepath)) throw err
+          await fs.write(filepath, object)
+        } else {
+          throw err
+        }
+      }
     } else {
       throw new InternalError(
         `Invalid mode 0o${mode.toString(8)} detected in blob ${oid}`
@@ -966,6 +1117,16 @@ async function writeEntry(fs, filepath, object, { method, oid, mode, chmod }) {
     // updating them. Since the `fs` plugin may not expose `chmod`, replacing the
     // file is our only option.
     if (!chmod) return write()
+    // On a case-insensitive filesystem, don't remove a regular file written by
+    // another case-colliding entry before failing the symlink write with EEXIST.
+    if (
+      mode === 0o120000 &&
+      collidingRegularPaths &&
+      collidingRegularPaths.length > 0 &&
+      (await sharesDestinationOnDisk(fs, dir, fullpath, collidingRegularPaths))
+    ) {
+      return write()
+    }
     const random = Math.random().toString(36).slice(2)
     backup = `${dirname(filepath)}/.isomorphic-git-${random}`
     if (await fs.rename(filepath, backup)) {
