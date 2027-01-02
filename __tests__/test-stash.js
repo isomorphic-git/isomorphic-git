@@ -3,6 +3,8 @@
 
 import {
   stash,
+  statusMatrix,
+  readBlob,
   Errors,
   setConfig,
   add,
@@ -13,8 +15,7 @@ import {
 
 import { makeFixture } from './__helpers__/FixtureFS.js'
 
-const makeFixtureStash = async testDir => {
-  const fixtureDir = 'test-stash'
+const makeFixtureStash = async (testDir, fixtureDir = 'test-stash') => {
   let { fs, dir, gitdir } = await makeFixture(fixtureDir)
   if (process.browser && testDir) {
     const targetDir = dir.replace(fixtureDir, `${fixtureDir}-${testDir}`)
@@ -949,6 +950,74 @@ describe('stash apply', () => {
     expect(aContent.toString()).toEqual(aOriginalContent) // make sure the 2nd staged changes are applied
     const bContent = await fs.read(`${dir}/b.js`)
     expect(bContent.toString()).toEqual(bOriginalContent) // make sure the 2nd staged changes are applied
+  })
+})
+
+// This fixture has two stashes that were made by canonical git
+describe('stash of canonical git', () => {
+  it('stash apply with unstaged changes', async () => {
+    const { fs, dir, gitdir } = await makeFixtureStash(
+      'canonicalOne',
+      'test-stash-canonical'
+    )
+
+    await stash({ fs, dir, gitdir, op: 'apply', refIdx: 1 })
+
+    const aContent = await fs.read(`${dir}/a.txt`, 'utf8')
+    expect(aContent).toEqual('unstaged change - a.txt\n')
+    expect(await statusMatrix({ fs, dir, gitdir })).toEqual([
+      ['a.txt', 1, 2, 1],
+      ['b.txt', 1, 1, 1],
+      ['gone.txt', 1, 1, 1],
+      ['m.txt', 1, 1, 1],
+      ['old.txt', 1, 1, 1],
+    ])
+  })
+
+  it('stash pop with staged, unstaged and untracked changes', async () => {
+    const { fs, dir, gitdir } = await makeFixtureStash(
+      'canonicalTwo',
+      'test-stash-canonical'
+    )
+
+    await stash({ fs, dir, gitdir, op: 'pop' })
+
+    const contents = {
+      'a.txt': 'staged change - a.txt\n',
+      'b.txt': 'unstaged change - b.txt\n',
+      'm.txt': 'unstaged change - m.txt\n',
+      'new.txt': 'new file - new.txt\n',
+      'untracked/u.txt': 'untracked file - u.txt\n',
+    }
+    for (const [filepath, content] of Object.entries(contents)) {
+      expect(await fs.read(`${dir}/${filepath}`, 'utf8')).toEqual(content)
+    }
+    expect(await statusMatrix({ fs, dir, gitdir })).toEqual([
+      ['a.txt', 1, 2, 2],
+      ['b.txt', 1, 2, 3],
+      ['gone.txt', 1, 0, 0],
+      ['m.txt', 1, 2, 1],
+      ['new.txt', 0, 2, 2],
+      ['old.txt', 1, 0, 1],
+      ['untracked/u.txt', 0, 2, 0],
+    ])
+
+    // b.txt has another content in the index than in the working directory
+    const oid = await commit({
+      fs,
+      dir,
+      gitdir,
+      author: { name: 'stash tester', email: 'test@stash.com' },
+      message: 'commit the index',
+    })
+    const { blob } = await readBlob({ fs, dir, gitdir, oid, filepath: 'b.txt' })
+    expect(Buffer.from(blob).toString('utf8')).toEqual(
+      'staged change - b.txt\n'
+    )
+
+    // the other stash is still there
+    const stashes = await stash({ fs, dir, gitdir, op: 'list' })
+    expect(stashes).toEqual(['stash@{0}: WIP on master: 19093d6 Add files'])
   })
 })
 
