@@ -5,7 +5,20 @@ id: version-1.x-cache
 original_id: cache
 ---
 
-TL;DR see [Example](#example).
+Create one empty object per repository and pass the **same object** to each command that accepts `cache`.
+This lets commands reuse parsed packfile indexes and the Git index between calls.
+For example, you can share a cache between `listFiles` and `status`:
+
+```js
+const repo = { fs, dir, cache: {} }
+const files = await git.listFiles(repo)
+if (files.length) {
+  console.log(await git.status({ ...repo, filepath: files[0] }))
+}
+```
+
+The spread copies the reference to `repo.cache`. Passing a fresh `cache: {}` on every call would lose the benefit.
+When switching repositories, start with a separate cache. See the [example](#example) for when to discard one.
 
 ## Background
 
