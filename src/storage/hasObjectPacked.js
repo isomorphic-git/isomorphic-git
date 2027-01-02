@@ -21,6 +21,8 @@ export async function hasObjectPacked({
       filename: indexFile,
       getExternalRefDelta,
     })
+    // Skip a file that is not a version 2 index, such as an empty one
+    if (!p) continue
     if (p.error) throw new InternalError(p.error)
     // If the packfile DOES have the oid we're looking for...
     if (p.offsets.has(oid)) {

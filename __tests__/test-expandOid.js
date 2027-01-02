@@ -52,6 +52,32 @@ describe('expandOid', () => {
     expect(oid).toEqual('5f1f014326b1d7e8079d00b87fa7a9913bd91324')
   })
 
+  it('expand short oid from packfile next to an empty pack index', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-expandOid')
+    await fs.write(`${gitdir}/objects/pack/pack-${'0'.repeat(40)}.idx`, '')
+    let oid = '5f1f014'
+    // Test
+    oid = await expandOid({ fs, gitdir, oid })
+    expect(oid).toEqual('5f1f014326b1d7e8079d00b87fa7a9913bd91324')
+  })
+
+  it('expand short oid from packfile when another pack index is removed after it was listed', async () => {
+    // Setup
+    const { fs, gitdir } = await makeFixture('test-expandOid')
+    const removed = `${gitdir}/objects/pack/pack-${'0'.repeat(40)}.idx`
+    await fs.write(removed, '')
+    const racingFs = Object.create(fs)
+    racingFs.read = async (filepath, ...rest) => {
+      if (filepath === removed) await fs.rm(removed)
+      return fs.read(filepath, ...rest)
+    }
+    // Test
+    const oid = await expandOid({ fs: racingFs, gitdir, oid: '5f1f014' })
+    expect(oid).toEqual('5f1f014326b1d7e8079d00b87fa7a9913bd91324')
+    expect(await fs.exists(removed)).toBe(false)
+  })
+
   it('expand short oid from packfile and loose', async () => {
     // Setup
     const { fs, gitdir } = await makeFixture('test-expandOid')

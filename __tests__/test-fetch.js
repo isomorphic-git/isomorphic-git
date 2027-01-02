@@ -10,6 +10,9 @@ import {
   addRemote,
   listRefs,
   log,
+  readObject,
+  writeObject,
+  writeRef,
 } from 'isomorphic-git'
 import http from 'isomorphic-git/http'
 import { collect, sleep } from 'isomorphic-git/internal-apis'
@@ -794,5 +797,523 @@ describe('fetch', () => {
       expect(fallback.sent).toEqual(['version=2', undefined])
       expect(fallback.result).toEqual(v1.result)
     })
+  })
+
+  it('a shallow fetch that fails part way leaves .git/shallow as it was', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    await fetch({ fs, http, dir, gitdir, url, depth: 1, singleBranch: true })
+    expect(await fs.read(`${gitdir}/shallow`, 'utf8')).toEqual(
+      '97c024f73eaab2781bf3691597bc7c833cb0e22f\n'
+    )
+    // The server's reply is cut off in the middle of the packfile.
+    const cutShortHttp = {
+      request() {
+        return http.request.apply(null, arguments).then(async response => {
+          if (
+            response.headers['content-type'] ===
+            'application/x-git-upload-pack-result'
+          ) {
+            const chunks = []
+            for await (const chunk of response.body) chunks.push(chunk)
+            const body = Buffer.concat(chunks)
+            const cut = body.indexOf('PACK') + 20
+            response.body = [body.slice(0, cut)].values()
+          }
+          return response
+        })
+      },
+    }
+    let error
+    try {
+      await fetch({
+        fs,
+        http: cutShortHttp,
+        dir,
+        gitdir,
+        url,
+        depth: 2,
+        singleBranch: true,
+      })
+    } catch (e) {
+      error = e
+    }
+    expect(error).toBeDefined()
+    expect(await fs.read(`${gitdir}/shallow`, 'utf8')).toEqual(
+      '97c024f73eaab2781bf3691597bc7c833cb0e22f\n'
+    )
+    // The same deepen succeeds when the reply is complete.
+    await fetch({ fs, http, dir, gitdir, url, depth: 2, singleBranch: true })
+    expect(await fs.read(`${gitdir}/shallow`, 'utf8')).toEqual(
+      'c82587c97be8f9a10088590e06c9d0f767ed5c4a\n'
+    )
+  })
+
+  it('a fetch keeps .git/shallow changes another fetch made during its download', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    await fetch({ fs, http, dir, gitdir, url, depth: 1, singleBranch: true })
+    // Fetch A's reply is held back until fetch B is done.
+    let reached = () => {}
+    let release = () => {}
+    const atGate = new Promise(resolve => {
+      reached = () => resolve(undefined)
+    })
+    const gate = new Promise(resolve => {
+      release = () => resolve(undefined)
+    })
+    const gatedHttp = {
+      request() {
+        return http.request.apply(null, arguments).then(async response => {
+          if (
+            response.headers['content-type'] ===
+            'application/x-git-upload-pack-result'
+          ) {
+            reached()
+            await gate
+          }
+          return response
+        })
+      },
+    }
+    const a = fetch({
+      fs,
+      http: gatedHttp,
+      dir,
+      gitdir,
+      url,
+      ref: 'test',
+      singleBranch: true,
+    })
+    await atGate
+    // Fetch B deepens master while A is downloading.
+    await fetch({ fs, http, dir, gitdir, url, depth: 2, singleBranch: true })
+    release()
+    await a
+    // B replaced 97c024f with c82587c, and A stored the parent of c82587c.
+    expect(await fs.read(`${gitdir}/shallow`, 'utf8')).toBeNull()
+    const commits = await log({ fs, gitdir, ref: 'refs/remotes/origin/master' })
+    expect(commits.length).toBe(3)
+  })
+
+  it('a shallower fetch keeps the history a deeper fetch stored during its download', async () => {
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    for (const { start, deeper } of [
+      // B deepens a shallow repository further.
+      { start: 1, deeper: 3 },
+      // B fetches the whole history into an empty repository, so it leaves
+      // .git/shallow as it was: absent.
+      { start: undefined, deeper: undefined },
+    ]) {
+      const { fs, dir, gitdir } = await makeFixture('test-empty')
+      if (start) {
+        await fetch({
+          fs,
+          http,
+          dir,
+          gitdir,
+          url,
+          depth: start,
+          singleBranch: true,
+        })
+      }
+      // Fetch A waits at its packfile write until fetch B is done.
+      let reached = () => {}
+      let release = () => {}
+      const atGate = new Promise(resolve => {
+        reached = () => resolve(undefined)
+      })
+      const gate = new Promise(resolve => {
+        release = () => resolve(undefined)
+      })
+      const gatedFs = Object.create(fs)
+      gatedFs.write = async function (filepath, ...rest) {
+        if (filepath.endsWith('.pack')) {
+          reached()
+          await gate
+        }
+        return fs.write(filepath, ...rest)
+      }
+      const a = fetch({
+        fs: gatedFs,
+        http,
+        dir,
+        gitdir,
+        url,
+        depth: 2,
+        singleBranch: true,
+      })
+      await atGate
+      await fetch({
+        fs,
+        http,
+        dir,
+        gitdir,
+        url,
+        depth: deeper,
+        singleBranch: true,
+      })
+      release()
+      await a
+      expect(await fs.read(`${gitdir}/shallow`, 'utf8')).toBeNull()
+      const commits = await log({
+        fs,
+        gitdir,
+        ref: 'refs/remotes/origin/master',
+      })
+      expect(commits.length).toBe(3)
+    }
+  })
+
+  it('a fetch of the whole history is not cut by a shallower fetch during its download', async () => {
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    for (const heldBack of ['.pack', '.idx']) {
+      const { fs, dir, gitdir } = await makeFixture('test-empty')
+      let reached = () => {}
+      let release = () => {}
+      const atGate = new Promise(resolve => {
+        reached = () => resolve(undefined)
+      })
+      const gate = new Promise(resolve => {
+        release = () => resolve(undefined)
+      })
+      const gatedFs = Object.create(fs)
+      gatedFs.write = async function (filepath, ...rest) {
+        if (filepath.endsWith(heldBack)) {
+          reached()
+          await gate
+        }
+        return fs.write(filepath, ...rest)
+      }
+      const args = { http, dir, gitdir, url, singleBranch: true }
+      const whole = fetch({ ...args, fs: gatedFs })
+      await atGate
+      await fetch({ ...args, fs, depth: 1 })
+      release()
+      await whole
+      expect(await fs.read(`${gitdir}/shallow`, 'utf8')).toBeNull()
+      const commits = await log({
+        fs,
+        gitdir,
+        ref: 'refs/remotes/origin/master',
+      })
+      expect(commits.length).toBe(3)
+    }
+  })
+
+  it('a shallow commit that is missing does not cut a fetch when a pack index is broken', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    await fs.write(
+      `${gitdir}/shallow`,
+      '97c024f73eaab2781bf3691597bc7c833cb0e22f\n'
+    )
+    // Left by fetches that stopped while they wrote the index
+    const packs = `${gitdir}/objects/pack`
+    await fs.write(`${packs}/pack-${'0'.repeat(40)}.idx`, '')
+    const cutOff = Buffer.from('ff744f6300000002', 'hex')
+    await fs.write(`${packs}/pack-${'f'.repeat(40)}.idx`, cutOff)
+    await fetch({ fs, http, dir, gitdir, url, singleBranch: true })
+    expect(await fs.read(`${gitdir}/shallow`, 'utf8')).toBeNull()
+    const commits = await log({ fs, gitdir, ref: 'refs/remotes/origin/master' })
+    expect(commits.length).toBe(3)
+  })
+
+  it('a fetch does not lose the history below a shallow commit whose pack index cannot be read', async () => {
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    const ref = 'refs/remotes/origin/master'
+    const tip = '97c024f73eaab2781bf3691597bc7c833cb0e22f'
+    const boundary = 'c82587c97be8f9a10088590e06c9d0f767ed5c4a'
+    for (const { name, times, moves, told } of [
+      { name: 'one read fails', times: 1, told: true },
+      {
+        name: 'git gc moves it to another pack',
+        times: 1,
+        moves: true,
+        told: true,
+      },
+      { name: 'every read fails', times: Infinity, told: false },
+    ]) {
+      const { fs, dir, gitdir } = await makeFixture('test-empty')
+      const args = { dir, gitdir, url, singleBranch: true }
+      await fetch({ ...args, fs, http, depth: 2 })
+      // The tip is readable without the index.
+      const { object } = await readObject({
+        fs,
+        gitdir,
+        oid: tip,
+        format: 'content',
+      })
+      await writeObject({
+        fs,
+        gitdir,
+        type: 'commit',
+        object,
+        format: 'content',
+      })
+      const failingFs = Object.create(fs)
+      let failed = 0
+      failingFs.read = async (filepath, ...rest) => {
+        if (filepath.endsWith('.idx') && failed < times) {
+          failed++
+          if (!moves) throw new Error('EIO')
+          const moved = `${gitdir}/objects/pack/pack-${'e'.repeat(40)}`
+          for (const extension of ['.pack', '.idx']) {
+            const old = filepath.replace(/\.idx$/, extension)
+            await fs.write(`${moved}${extension}`, await fs.read(old))
+            await fs.rm(old)
+          }
+        }
+        return fs.read(filepath, ...rest)
+      }
+      let sent = ''
+      const recordingHttp = {
+        async request(request) {
+          if (request.body) {
+            const body = Buffer.from(await collect(request.body))
+            sent += body.toString('utf8')
+            request = { ...request, body: [body] }
+          }
+          return http.request(request)
+        },
+      }
+      await fetch({
+        ...args,
+        fs: failingFs,
+        http: recordingHttp,
+        ref,
+        remoteRef: 'master',
+        cache: {},
+      })
+      expect(failed).toBeGreaterThan(0)
+      // The server leaves out what a `have` covers, so a `have` is safe only
+      // if the server knows where the history here ends.
+      expect({
+        name,
+        shallow: sent.includes(`shallow ${boundary}`),
+        have: sent.includes(`have ${tip}`),
+      }).toEqual({ name, shallow: told, have: told })
+      const commits = await log({ fs, gitdir, ref })
+      expect(commits.length).toBe(2)
+    }
+  })
+
+  it('a fetch repairs the empty pack index of a fetch that stopped', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    const args = { fs, http, dir, gitdir, url, singleBranch: true }
+    await fetch(args)
+    const packs = await fs.readdir(`${gitdir}/objects/pack`)
+    const index = packs.find(name => name.endsWith('.idx'))
+    await fs.write(`${gitdir}/objects/pack/${index}`, '')
+    await fs.rm(`${gitdir}/refs/remotes/origin/master`)
+    // Left by another fetch that stopped
+    await fs.write(
+      `${gitdir}/shallow`,
+      '97c024f73eaab2781bf3691597bc7c833cb0e22f\n'
+    )
+    const cache = {}
+    await fetch({ ...args, cache })
+    // It is the same pack again.
+    expect(await fs.readdir(`${gitdir}/objects/pack`)).toEqual(packs)
+    expect(await fs.read(`${gitdir}/shallow`, 'utf8')).toBeNull()
+    const ref = 'refs/remotes/origin/master'
+    expect((await log({ fs, gitdir, ref, cache })).length).toBe(3)
+  })
+
+  describe('that stops part way', () => {
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    const ref = 'refs/remotes/origin/master'
+    // From the nth write of a file that `matches`, every write fails, as when
+    // the tab closes.
+    const stopAt = (fs, nth, matches = _ => true) => {
+      const stopped = Object.create(fs)
+      let writes = 0
+      for (const method of ['write', 'rm']) {
+        stopped[method] = async (filepath, ...rest) => {
+          if (writes < nth && matches(filepath)) writes++
+          if (writes >= nth) throw new Error('stopped')
+          return fs[method](filepath, ...rest)
+        }
+      }
+      return stopped
+    }
+
+    const nothing = async _ => {}
+    for (const { name, prepare, depth, singleBranch } of [
+      { name: 'of a new branch', prepare: nothing, singleBranch: true },
+      { name: 'of all branches', prepare: nothing, singleBranch: false },
+      {
+        name: 'of a new branch with a depth',
+        prepare: nothing,
+        depth: 2,
+        singleBranch: true,
+      },
+      {
+        name: 'of a branch fetched before',
+        prepare: async args => {
+          await fetch({ ...args, ref: 'test' })
+          const value = '5a8905a02e181fe1821068b8c0f48cb6633d5b81'
+          await writeRef({ fs: args.fs, gitdir: args.gitdir, ref, value })
+        },
+        singleBranch: true,
+      },
+      {
+        name: 'that deepens',
+        prepare: async args => {
+          await fetch({ ...args, depth: 1 })
+        },
+        depth: 2,
+        singleBranch: true,
+      },
+    ]) {
+      it(`leaves a repository that works, and that the next fetch completes: ${name}`, async () => {
+        const run = async stopNth => {
+          const { fs, dir, gitdir } = await makeFixture('test-empty')
+          const args = { http, dir, gitdir, url, singleBranch }
+          const read = async () => {
+            // Every ref that is here has its history.
+            const filepath = 'refs/remotes/origin'
+            for (const name of await listRefs({ fs, gitdir, filepath })) {
+              await log({ fs, gitdir, ref: `${filepath}/${name}` })
+            }
+            const oid = await resolveRef({ fs, gitdir, ref }).catch(() => null)
+            const commits = oid ? await log({ fs, gitdir, ref }) : []
+            return { oid, commits: commits.map(({ oid }) => oid) }
+          }
+          await prepare({ ...args, fs })
+          const before = await read()
+          const stopped = await fetch({
+            ...args,
+            fs: stopAt(fs, stopNth),
+            depth,
+          }).then(
+            () => false,
+            () => true
+          )
+          const between = await read()
+          await fetch({ ...args, fs, depth })
+          const shallow = await fs.read(`${gitdir}/shallow`, 'utf8')
+          return { before, stopped, between, after: await read(), shallow }
+        }
+        const complete = await run(Infinity)
+        expect(complete.stopped).toBe(false)
+        expect(complete.after.commits.length).toBe(depth ?? 3)
+        let nth = 1
+        for (; ; nth++) {
+          const { before, stopped, between, after, shallow } = await run(nth)
+          if (!stopped) break
+          // Nothing changed yet, or the fetch had only refs left to write.
+          expect([before, complete.after]).toContainEqual(between)
+          expect(after).toEqual(complete.after)
+          expect(shallow).toEqual(complete.shallow)
+        }
+        // At least the pack, its index and a ref
+        expect(nth).toBeGreaterThan(3)
+      })
+    }
+
+    it('leaves a repository that works after a later fetch with a smaller depth', async () => {
+      const { fs, dir, gitdir } = await makeFixture('test-empty')
+      const args = { http, dir, gitdir, url, singleBranch: true }
+      // Right after the .idx, which makes the new objects readable. The commit
+      // where they end must be in .git/shallow by then.
+      let stored = false
+      const stopped = Object.create(fs)
+      stopped.write = async (filepath, ...rest) => {
+        if (stored) throw new Error('stopped')
+        await fs.write(filepath, ...rest)
+        stored = filepath.endsWith('.idx')
+      }
+      await expect(fetch({ ...args, fs: stopped, depth: 2 })).rejects.toThrow(
+        'stopped'
+      )
+      expect(stored).toBe(true)
+      await fetch({ ...args, fs, depth: 1 })
+      expect((await log({ fs, gitdir, ref })).length).toBe(2)
+    })
+
+    it('does not cut the history of a later fetch without a depth', async () => {
+      const { fs, dir, gitdir } = await makeFixture('test-empty')
+      const args = { http, dir, gitdir, url, singleBranch: true }
+      const stopped = stopAt(fs, 1, filepath => filepath.endsWith('.idx'))
+      await expect(fetch({ ...args, fs: stopped, depth: 1 })).rejects.toThrow(
+        'stopped'
+      )
+      await fetch({ ...args, fs })
+      expect(await fs.read(`${gitdir}/shallow`, 'utf8')).toBeNull()
+      expect((await log({ fs, gitdir, ref })).length).toBe(3)
+    })
+  })
+
+  it('a shallow fetch whose reply ends early without an error leaves .git/shallow as it was', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-empty')
+    const url = `http://${localhost}:8888/test-fetch-server.git`
+    await fetch({ fs, http, dir, gitdir, url, depth: 1, singleBranch: true })
+    // Split the reply into pkt-lines, then end it cleanly part way.
+    const splitPktLines = body => {
+      const lines = []
+      for (let i = 0; i < body.length; ) {
+        const length = parseInt(body.slice(i, i + 4).toString('utf8'), 16) || 4
+        lines.push(body.slice(i, i + length))
+        i += length
+      }
+      return lines
+    }
+    const endsEarly = cut => ({
+      request() {
+        return http.request.apply(null, arguments).then(async response => {
+          if (
+            response.headers['content-type'] ===
+            'application/x-git-upload-pack-result'
+          ) {
+            const chunks = []
+            for await (const chunk of response.body) chunks.push(chunk)
+            const lines = splitPktLines(Buffer.concat(chunks))
+            response.body = [Buffer.concat(cut(lines))].values()
+          }
+          return response
+        })
+      },
+    })
+    const cuts = [
+      // after the shallow lines and NAK, before any pack data
+      lines =>
+        lines.slice(
+          0,
+          lines.findIndex(line => line[4] === 1)
+        ),
+      // in the middle of the pack, at a pkt-line boundary
+      lines => {
+        const i = lines.findIndex(line => line[4] === 1)
+        const half = lines[i].slice(5, 5 + (lines[i].length - 5) / 2)
+        const length = (half.length + 5).toString(16).padStart(4, '0')
+        return [
+          ...lines.slice(0, i),
+          Buffer.concat([Buffer.from(length), Buffer.from([1]), half]),
+        ]
+      },
+    ]
+    for (const cut of cuts) {
+      let error
+      try {
+        await fetch({
+          fs,
+          http: endsEarly(cut),
+          dir,
+          gitdir,
+          url,
+          depth: 2,
+          singleBranch: true,
+        })
+      } catch (e) {
+        error = e
+      }
+      expect(error).toBeDefined()
+      expect(error.code).toEqual(Errors.ParseError.code)
+      expect(await fs.read(`${gitdir}/shallow`, 'utf8')).toEqual(
+        '97c024f73eaab2781bf3691597bc7c833cb0e22f\n'
+      )
+    }
   })
 })

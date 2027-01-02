@@ -4,6 +4,7 @@ import '../typedefs.js'
 import { _currentBranch } from '../commands/currentBranch.js'
 import { _listRemoteRefs } from '../commands/listRemoteRefs.js'
 import { MissingParameterError } from '../errors/MissingParameterError.js'
+import { ParseError } from '../errors/ParseError.js'
 import { RemoteCapabilityError } from '../errors/RemoteCapabilityError.js'
 import { GitConfigManager } from '../managers/GitConfigManager.js'
 import { GitRefManager, refpaths } from '../managers/GitRefManager.js'
@@ -12,7 +13,9 @@ import { GitShallowManager } from '../managers/GitShallowManager.js'
 import { GitCommit } from '../models/GitCommit.js'
 import { GitPackIndex } from '../models/GitPackIndex.js'
 import { hasObject } from '../storage/hasObject.js'
+import { hasObjectLoose } from '../storage/hasObjectLoose.js'
 import { _readObject as readObject } from '../storage/readObject.js'
+import { readPackIndex } from '../storage/readPackIndex.js'
 import { abbreviateRef } from '../utils/abbreviateRef.js'
 import { addCredentialUsername } from '../utils/addCredentialUsername.js'
 import { collect } from '../utils/collect.js'
@@ -22,6 +25,7 @@ import { filterCapabilities } from '../utils/filterCapabilities.js'
 import { forAwait } from '../utils/forAwait.js'
 import { join } from '../utils/join.js'
 import { pkg } from '../utils/pkg.js'
+import { shasumRange } from '../utils/shasumRange.js'
 import { splitLines } from '../utils/splitLines.js'
 import { parseUploadPackResponse } from '../wire/parseUploadPackResponse.js'
 import { writeUploadPackRequest } from '../wire/writeUploadPackRequest.js'
@@ -248,7 +252,18 @@ export async function _fetch({
     } catch (err) {}
   }
   haves = [...new Set(haves)]
-  const oids = await GitShallowManager.read({ fs, gitdir })
+  const packsBefore = await fs.readdir(join(gitdir, 'objects/pack'))
+  // A fetch that stopped before its objects were readable can leave commits in
+  // .git/shallow that are not here. Do not tell the remote that we have those.
+  const { found: oids, unsure } = await findShallows({
+    fs,
+    cache,
+    gitdir,
+    oids: await GitShallowManager.read({ fs, gitdir }),
+  })
+  // With a `have`, the server leaves out the history of that commit, and also a
+  // shallow commit in it that we do not tell it about. Without, it sends all.
+  if (unsure) haves = []
   const shallows = remoteHTTP.capabilities.has('shallow') ? [...oids] : []
   const packstream = writeUploadPackRequest({
     capabilities,
@@ -277,82 +292,12 @@ export async function _fetch({
   if (raw.headers) {
     response.headers = raw.headers
   }
-  // Apply all the 'shallow' and 'unshallow' commands
+  // Work out the 'shallow' and 'unshallow' commands to apply
+  const added = new Set()
   for (const oid of response.shallows) {
-    if (!oids.has(oid)) {
-      // this is in a try/catch mostly because my old test fixtures are missing objects
-      try {
-        // server says it's shallow, but do we have the parents?
-        const { object } = await readObject({ fs, cache, gitdir, oid })
-        const commit = new GitCommit(object)
-        const hasParents = await Promise.all(
-          commit
-            .headers()
-            .parent.map(oid => hasObject({ fs, cache, gitdir, oid }))
-        )
-        const haveAllParents =
-          hasParents.length === 0 || hasParents.every(has => has)
-        if (!haveAllParents) {
-          oids.add(oid)
-        }
-      } catch (err) {
-        oids.add(oid)
-      }
-    }
-  }
-  for (const oid of response.unshallows) {
-    oids.delete(oid)
-  }
-  await GitShallowManager.write({ fs, gitdir, oids })
-  // Update local remote refs
-  if (singleBranch) {
-    const refs = new Map([[fullref, oid]])
-    // But wait, maybe it was a symref, like 'HEAD'!
-    // We need to save all the refs in the symref chain (sigh).
-    const symrefs = new Map()
-    let bail = 10
-    let key = fullref
-    while (bail--) {
-      const value = remoteHTTP.symrefs.get(key)
-      if (value === undefined) break
-      symrefs.set(key, value)
-      key = value
-    }
-    // final value must not be a symref but a real ref
-    const realRef = remoteRefs.get(key)
-    // There may be no ref at all if we've fetched a specific commit hash
-    if (realRef) {
-      refs.set(key, realRef)
-    }
-    const { pruned } = await GitRefManager.updateRemoteRefs({
-      fs,
-      gitdir,
-      remote,
-      refs,
-      serverRefs,
-      symrefs,
-      tags,
-      refspecs,
-      prune,
-    })
-    if (prune) {
-      response.pruned = pruned
-    }
-  } else {
-    const { pruned } = await GitRefManager.updateRemoteRefs({
-      fs,
-      gitdir,
-      remote,
-      refs: remoteRefs,
-      serverRefs,
-      symrefs: remoteHTTP.symrefs,
-      tags,
-      refspecs,
-      prune,
-      pruneTags,
-    })
-    if (prune) {
-      response.pruned = pruned
+    // server says it's shallow, but do we have the parents?
+    if (!oids.has(oid) && !(await haveAllParents({ fs, cache, gitdir, oid }))) {
+      added.add(oid)
     }
   }
   // We need this value later for the `clone` command.
@@ -406,6 +351,15 @@ export async function _fetch({
   const packfile = Buffer.from(await collect(response.packfile))
   if (raw.body.error) throw raw.body.error
   const packfileSha = packfile.slice(-20).toString('hex')
+  // A reply can also end early without an error. A complete reply always
+  // carries a pack, and the pack ends with the SHA-1 of its contents.
+  if (
+    packfile.length < 32 ||
+    (await shasumRange(packfile, { start: 0, end: packfile.length - 20 })) !==
+      packfileSha
+  ) {
+    throw new ParseError('a complete packfile', `${packfile.length} bytes`)
+  }
   const res = {
     defaultBranch: response.HEAD,
     fetchHead: response.FETCH_HEAD.oid,
@@ -414,26 +368,208 @@ export async function _fetch({
   if (response.headers) {
     res.headers = response.headers
   }
-  if (prune) {
-    res.pruned = response.pruned
-  }
   // This is a quick fix for the empty .git/objects/pack/pack-.pack file error,
   // which due to the way `git-list-pack` works causes the program to hang when it tries to read it.
   // TODO: Longer term, we should actually:
   // a) NOT concatenate the entire packfile into memory (line 78),
   // b) compute the SHA of the stream except for the last 20 bytes, using the same library used in push.js, and
   // c) compare the computed SHA with the last 20 bytes of the stream before saving to disk, and throwing a "packfile got corrupted during download" error if the SHA doesn't match.
+  let idx
   if (packfileSha !== '' && !emptyPackfile(packfile)) {
     res.packfile = `objects/pack/pack-${packfileSha}.pack`
-    const fullpath = join(gitdir, res.packfile)
-    await fs.write(fullpath, packfile)
+    await fs.write(join(gitdir, res.packfile), packfile)
     const getExternalRefDelta = oid => readObject({ fs, cache, gitdir, oid })
-    const idx = await GitPackIndex.fromPack({
+    idx = await GitPackIndex.fromPack({
       pack: packfile,
       getExternalRefDelta,
       onProgress,
     })
+  }
+  // A fetch can stop at any of the writes below, so each leaves a repository
+  // that works. The .idx makes the new objects readable: the new shallow commits
+  // are in .git/shallow before it, and the old ones leave it only after it.
+  // Both apply only this fetch's changes to the file as it is now, so another
+  // fetch's are kept.
+  const newPacks = () =>
+    readNewPacks({
+      fs,
+      cache,
+      gitdir,
+      known: [...packsBefore, `pack-${packfileSha}.idx`],
+    })
+  if (added.size > 0) {
+    await GitShallowManager.update({
+      fs,
+      gitdir,
+      async change(shallows) {
+        const packs = await newPacks()
+        for (const oid of added) {
+          if (!(await haveAllParents({ fs, cache, gitdir, oid, packs }))) {
+            shallows.add(oid)
+          }
+        }
+      },
+    })
+  }
+  if (idx) {
+    const fullpath = join(gitdir, res.packfile)
     await fs.write(fullpath.replace(/\.pack$/, '.idx'), await idx.toBuffer())
   }
+  await GitShallowManager.update({
+    fs,
+    gitdir,
+    async change(shallows) {
+      const packs = added.size > 0 ? await newPacks() : []
+      // The server knows about the commits in `oids`. Any other may be complete
+      // now: one that was missing, or one that another fetch added meanwhile.
+      for (const oid of shallows) {
+        if (oids.has(oid)) continue
+        const args = { fs, cache, gitdir, oid }
+        if (await haveAllParents(added.has(oid) ? { ...args, packs } : args)) {
+          shallows.delete(oid)
+        }
+      }
+      for (const oid of response.unshallows) {
+        shallows.delete(oid)
+      }
+    },
+  })
+  // Update local remote refs, now that the objects they point to are readable
+  if (singleBranch) {
+    const refs = new Map([[fullref, oid]])
+    // But wait, maybe it was a symref, like 'HEAD'!
+    // We need to save all the refs in the symref chain (sigh).
+    const symrefs = new Map()
+    let bail = 10
+    let key = fullref
+    while (bail--) {
+      const value = remoteHTTP.symrefs.get(key)
+      if (value === undefined) break
+      symrefs.set(key, value)
+      key = value
+    }
+    // final value must not be a symref but a real ref
+    const realRef = remoteRefs.get(key)
+    // There may be no ref at all if we've fetched a specific commit hash
+    if (realRef) {
+      refs.set(key, realRef)
+    }
+    const { pruned } = await GitRefManager.updateRemoteRefs({
+      fs,
+      gitdir,
+      remote,
+      refs,
+      serverRefs,
+      symrefs,
+      tags,
+      refspecs,
+      prune,
+    })
+    if (prune) {
+      res.pruned = pruned
+    }
+  } else {
+    const { pruned } = await GitRefManager.updateRemoteRefs({
+      fs,
+      gitdir,
+      remote,
+      refs: remoteRefs,
+      serverRefs,
+      symrefs: remoteHTTP.symrefs,
+      tags,
+      refspecs,
+      prune,
+      pruneTags,
+    })
+    if (prune) {
+      res.pruned = pruned
+    }
+  }
   return res
+}
+
+// Which of the shallow commits are here. `unsure` means that others may be here
+// too, in a pack whose index cannot be read.
+async function findShallows({ fs, cache, gitdir, oids }) {
+  const found = new Set()
+  let unsure = false
+  // A read can fail once, and `git gc` can move the objects to another pack after
+  // the packs were listed, so look again before a commit counts as missing.
+  for (const lastTry of [false, true]) {
+    const missing = new Set([...oids].filter(oid => !found.has(oid)))
+    for (const oid of missing) {
+      if (await hasObjectLoose({ fs, gitdir, oid })) {
+        found.add(oid)
+        missing.delete(oid)
+      }
+    }
+    unsure = false
+    // Listed once for all the commits, because there can be many
+    const filenames = await fs.readdir(join(gitdir, 'objects/pack'))
+    for (const name of filenames.filter(name => name.endsWith('.idx'))) {
+      if (missing.size === 0) return { found, unsure: false }
+      const filename = join(gitdir, 'objects/pack', name)
+      try {
+        const pack = await readPackIndex({
+          fs,
+          cache,
+          filename,
+          getExternalRefDelta: oid => readObject({ fs, cache, gitdir, oid }),
+        })
+        if (pack) {
+          for (const oid of missing) {
+            if (pack.offsets.has(oid)) {
+              found.add(oid)
+              missing.delete(oid)
+            }
+          }
+        } else if (!lastTry || (await fs.lstat(filename))?.size > 0) {
+          // An empty index, which a fetch that stopped can leave, has no commits
+          unsure = true
+        }
+      } catch (err) {
+        unsure = true
+      }
+    }
+    if (missing.size === 0) unsure = false
+    if (!unsure) break
+  }
+  return { found, unsure }
+}
+
+// The indexes of the packs that other fetches stored while this one was running.
+// One that cannot be read may still be being written, so its pack does not count.
+async function readNewPacks({ fs, cache, gitdir, known }) {
+  const packs = []
+  for (const filename of await fs.readdir(join(gitdir, 'objects/pack'))) {
+    if (filename.endsWith('.idx') && !known.includes(filename)) {
+      const pack = await readPackIndex({
+        fs,
+        cache,
+        filename: join(gitdir, 'objects/pack', filename),
+        getExternalRefDelta: oid => readObject({ fs, cache, gitdir, oid }),
+      }).catch(() => null)
+      if (pack) packs.push(pack)
+    }
+  }
+  return packs
+}
+
+// Whether a commit and all its parents are stored, so that it is not a shallow
+// boundary. With `packs`, at least one of the parents must be in one of them.
+async function haveAllParents({ fs, cache, gitdir, oid, packs }) {
+  // this is in a try/catch mostly because my old test fixtures are missing objects
+  try {
+    const { object } = await readObject({ fs, cache, gitdir, oid })
+    const parents = new GitCommit(object).headers().parent
+    const hasParents = await Promise.all(
+      parents.map(oid => hasObject({ fs, cache, gitdir, oid }))
+    )
+    return (
+      hasParents.every(has => has) &&
+      (!packs || parents.some(oid => packs.some(p => p.offsets.has(oid))))
+    )
+  } catch (err) {
+    return false
+  }
 }

@@ -21,6 +21,8 @@ export async function expandOidPacked({
       filename: indexFile,
       getExternalRefDelta,
     })
+    // Skip a file that is not a version 2 index, such as an empty one
+    if (!p) continue
     if (p.error) throw new InternalError(p.error)
     // Search through the list of oids in the packfile
     for (const oid of p.offsets.keys()) {
