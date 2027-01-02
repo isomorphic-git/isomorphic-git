@@ -11,12 +11,15 @@ import { InternalError } from '../errors/InternalError.js'
 import { MultipleGitError } from '../errors/MultipleGitError.js'
 import { NotFoundError } from '../errors/NotFoundError.js'
 import { GitConfigManager } from '../managers/GitConfigManager.js'
+import { GitIgnoreManager } from '../managers/GitIgnoreManager.js'
 import { GitIndexManager } from '../managers/GitIndexManager.js'
 import { GitRefManager } from '../managers/GitRefManager.js'
 import { _readObject as readObject } from '../storage/readObject.js'
 import { assertNoSymlinkInLeadingPath } from '../utils/assertNoSymlinkInLeadingPath.js'
+import { dirname } from '../utils/dirname.js'
 import { flat } from '../utils/flat.js'
 import { resolveCommit } from '../utils/resolveCommit.js'
+import { resolveTree } from '../utils/resolveTree.js'
 import { worthWalking } from '../utils/worthWalking.js'
 
 /**
@@ -368,31 +371,12 @@ export async function _checkout({
                         gitdir,
                         oid,
                       })
-                      if (chmod) {
-                        // Note: the mode option of fs.write only works when creating files,
-                        // not updating them. Since the `fs` plugin doesn't expose `chmod` this
-                        // is our only option.
-                        await fs.rm(filepath)
-                      }
-                      if (mode !== 0o120000) {
-                        await removeSymlinkAt(fs, filepath)
-                      }
-                      if (mode === 0o100644) {
-                        // regular file
-                        await fs.write(filepath, object)
-                      } else if (mode === 0o100755) {
-                        // executable file
-                        await fs.write(filepath, object, { mode: 0o777 })
-                      } else if (mode === 0o120000) {
-                        // symlink
-                        await fs.writelink(filepath, object)
-                      } else {
-                        throw new InternalError(
-                          `Invalid mode 0o${mode.toString(
-                            8
-                          )} detected in blob ${oid}`
-                        )
-                      }
+                      await writeEntry(fs, filepath, object, {
+                        method,
+                        oid,
+                        mode,
+                        chmod,
+                      })
                     }
 
                     const stats = await fs.lstat(filepath)
@@ -483,6 +467,10 @@ async function analyze({
 }) {
   let count = 0
   let filemode
+  // Shared by the ignore checks, which read the index at most once.
+  const ignoreCache = {}
+  // Shared by the checks for a file in HEAD, which read each tree once.
+  const headTrees = new Map()
   const getFilemode = async () => {
     if (filemode === undefined) {
       const config = await GitConfigManager.get({ fs, gitdir })
@@ -572,15 +560,39 @@ async function analyze({
               return ['conflict', fullpath]
             }
             case 'blob-blob': {
+              // Like git, an untracked file that .gitignore ignores may be
+              // overwritten. Only checked when it would otherwise conflict,
+              // and strictly: the answer is "ignored" only if git agrees.
+              // A file in HEAD was only removed from the index (`git rm
+              // --cached`), so git still protects it.
+              const overwrite = async () =>
+                force ||
+                ((await GitIgnoreManager.isIgnored({
+                  fs,
+                  dir,
+                  gitdir,
+                  filepath: fullpath,
+                  strict: true,
+                  cache: ignoreCache,
+                })) &&
+                  !(await mayBeInHead({
+                    fs,
+                    cache,
+                    gitdir,
+                    filepath: fullpath,
+                    trees: headTrees,
+                  })))
               // Is the incoming file different?
               if ((await commit.oid()) !== (await workdir.oid())) {
-                if (force) {
+                if (await overwrite()) {
                   return [
                     'update',
                     fullpath,
                     await commit.oid(),
                     await commit.mode(),
-                    (await commit.mode()) !== (await workdir.mode()),
+                    // Replace the file, like git. Writing to it would also
+                    // change any other file that is a hard link to it.
+                    true,
                   ]
                 } else {
                   return ['conflict', fullpath]
@@ -588,7 +600,7 @@ async function analyze({
               } else {
                 // Is the incoming file a different mode?
                 if ((await commit.mode()) !== (await workdir.mode())) {
-                  if (force) {
+                  if (await overwrite()) {
                     return [
                       'update',
                       fullpath,
@@ -898,26 +910,7 @@ async function updateWorkingDir(
   if (method !== 'create-index' && method !== 'mkdir-index') {
     await assertNoSymlinkInLeadingPath(fs, dir, fullpath)
     const { object } = await readObject({ fs, cache, gitdir, oid })
-    if (chmod) {
-      await fs.rm(filepath)
-    }
-    if (mode !== 0o120000) {
-      await removeSymlinkAt(fs, filepath)
-    }
-    if (mode === 0o100644) {
-      // regular file
-      await fs.write(filepath, object)
-    } else if (mode === 0o100755) {
-      // executable file
-      await fs.write(filepath, object, { mode: 0o777 })
-    } else if (mode === 0o120000) {
-      // symlink
-      await fs.writelink(filepath, object)
-    } else {
-      throw new InternalError(
-        `Invalid mode 0o${mode.toString(8)} detected in blob ${oid}`
-      )
-    }
+    await writeEntry(fs, filepath, object, { method, oid, mode, chmod })
   }
   const stats = await fs.lstat(filepath)
   if (mode === 0o100755) {
@@ -934,13 +927,104 @@ async function updateWorkingDir(
 }
 
 /**
- * On a case-insensitive filesystem a tracked symlink whose name differs only in
- * case (`X` for `x`) can already sit at the destination of a file. Remove it, so
- * the file is written in its place instead of through it.
+ * Write a blob to the working tree. An old entry that must not be written to or
+ * through is moved out of the way first, and put back if the write fails.
  */
-async function removeSymlinkAt(fs, filepath) {
+async function writeEntry(fs, filepath, object, { method, oid, mode, chmod }) {
+  const write = async () => {
+    if (mode === 0o100644) {
+      // regular file
+      await fs.write(filepath, object)
+    } else if (mode === 0o100755) {
+      // executable file
+      await fs.write(filepath, object, { mode: 0o777 })
+    } else if (mode === 0o120000) {
+      // symlink
+      await fs.writelink(filepath, object)
+    } else {
+      throw new InternalError(
+        `Invalid mode 0o${mode.toString(8)} detected in blob ${oid}`
+      )
+    }
+  }
   const stats = await fs.lstat(filepath)
-  if (stats && stats.isSymbolicLink()) await fs.rm(filepath)
+  if (!stats) return write()
+
+  let restore
+  let backup
+  if (stats.isSymbolicLink()) {
+    // On a case-insensitive filesystem a tracked symlink whose name differs only
+    // in case (`X` for `x`) can already sit at the destination of a file. Replace
+    // it, so the file is written in its place instead of through it. A new
+    // symlink only replaces one that the checkout updates.
+    if (mode === 0o120000 && method !== 'update') return write()
+    const target = await fs.readlink(filepath)
+    restore = () => fs.writelink(filepath, target)
+    await fs.rm(filepath)
+  } else {
+    // Note: the mode option of fs.write only works when creating files, not
+    // updating them. Since the `fs` plugin may not expose `chmod`, replacing the
+    // file is our only option.
+    if (!chmod) return write()
+    const random = Math.random().toString(36).slice(2)
+    backup = `${dirname(filepath)}/.isomorphic-git-${random}`
+    if (await fs.rename(filepath, backup)) {
+      restore = () => fs.rename(backup, filepath)
+    } else {
+      backup = undefined
+      const content = await fs.read(filepath)
+      restore = () => fs.write(filepath, content, { mode: stats.mode & 0o777 })
+      await fs.rm(filepath)
+    }
+  }
+  try {
+    await write()
+    if (backup) await fs.rm(backup)
+  } catch (err) {
+    try {
+      // The failed write may have left a part of the new file.
+      await fs.rm(filepath)
+      await restore()
+    } catch (_) {
+      // Report why the write failed, not this.
+    }
+    throw err
+  }
+}
+
+/**
+ * Whether HEAD has something at `filepath`, or a file where one of its folders
+ * would be. Case is ignored: on a case-insensitive filesystem a name in another
+ * case is the same file. Also true when HEAD cannot tell: it has no commit yet
+ * (as in a clone), or one of its objects is missing. `trees` keeps what was
+ * read, so calls that share it read each tree once.
+ */
+async function mayBeInHead({ fs, cache, gitdir, filepath, trees }) {
+  const readTree = oid => {
+    if (!trees.has(oid)) {
+      trees.set(oid, resolveTree({ fs, cache, gitdir, oid }))
+    }
+    return trees.get(oid)
+  }
+  try {
+    if (!trees.has('HEAD')) {
+      trees.set('HEAD', GitRefManager.resolve({ fs, gitdir, ref: 'HEAD' }))
+    }
+    // More than one when folders differ only in case.
+    let oids = [await trees.get('HEAD')]
+    for (const name of filepath.toLowerCase().split('/')) {
+      const entries = (await Promise.all(oids.map(readTree)))
+        .flatMap(({ tree }) => tree.entries())
+        .filter(({ path }) => path.toLowerCase() === name)
+      if (entries.length === 0) return false
+      if (entries.some(({ type }) => type !== 'tree')) return true
+      // Without duplicates, which could double at every level.
+      oids = [...new Set(entries.map(({ oid }) => oid))]
+    }
+    return true
+  } catch (err) {
+    return true
+  }
 }
 
 async function batchAllSettled(
