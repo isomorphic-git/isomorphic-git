@@ -238,14 +238,19 @@ export async function _fetch({
         filepath: `refs`,
       })
   let haves = []
+  let packedMap
   for (let ref of haveRefs) {
     try {
-      ref = await GitRefManager.expand({ fs, gitdir, ref })
-      const oid = await GitRefManager.resolve({ fs, gitdir, ref })
+      packedMap = packedMap || (await GitRefManager.packedRefs({ fs, gitdir }))
+      ref = await GitRefManager.expand({ fs, gitdir, ref, packedMap })
+      const oid = await GitRefManager.resolve({ fs, gitdir, ref, packedMap })
       if (await hasObject({ fs, cache, gitdir, oid })) {
         haves.push(oid)
       }
-    } catch (err) {}
+    } catch (err) {
+      // `git pack-refs` can move the loose refs to packed-refs during the loop.
+      packedMap = undefined
+    }
   }
   haves = [...new Set(haves)]
   const oids = await GitShallowManager.read({ fs, gitdir })

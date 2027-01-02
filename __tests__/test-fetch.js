@@ -588,6 +588,69 @@ describe('fetch', () => {
     }
   })
 
+  it('fetch does not read packed-refs again for each ref', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-fetch-client')
+    const oid = '97c024f73eaab2781bf3691597bc7c833cb0e22f'
+    const packedRefs = `${gitdir}/packed-refs`
+    let text = '# pack-refs with: peeled fully-peeled sorted \n'
+    for (let i = 100; i < 200; i++) text += `${oid} refs/tags/v${i}\n`
+    await fs.write(packedRefs, text)
+    const { read } = fs
+    let reads = 0
+    fs.read = (filepath, ...rest) => {
+      if (filepath === packedRefs) reads++
+      return read.call(fs, filepath, ...rest)
+    }
+    await fetch({
+      fs,
+      http,
+      dir,
+      gitdir,
+      depth: 1,
+      tags: true,
+      url: `http://${localhost}:8888/test-fetch-server.git`,
+      remote: 'origin',
+    })
+    expect(reads).toBeGreaterThan(0)
+    expect(reads).toBeLessThan(10)
+  })
+
+  it('fetch sends the refs that are packed at the same time', async () => {
+    const { fs, dir, gitdir } = await makeFixture('test-fetch-client')
+    const first = '5a8905a02e181fe1821068b8c0f48cb6633d5b81'
+    const second = '97c024f73eaab2781bf3691597bc7c833cb0e22f'
+    const loose = ['v1', 'v2', 'v3'].map(tag => `refs/tags/${tag}`)
+    await fs.rm(`${gitdir}/refs/remotes/origin/master`)
+    await fs.write(`${gitdir}/packed-refs`, `${first} refs/heads/master\n`)
+    for (const ref of loose) await fs.write(`${gitdir}/${ref}`, `${second}\n`)
+    const { read } = fs
+    fs.read = async (filepath, ...rest) => {
+      if (filepath === `${gitdir}/${loose[0]}` && (await fs.exists(filepath))) {
+        const packed = loose.map(ref => `${second} ${ref}\n`).join('')
+        await fs.write(`${gitdir}/packed-refs`, packed)
+        for (const ref of loose) await fs.rm(`${gitdir}/${ref}`)
+      }
+      return read.call(fs, filepath, ...rest)
+    }
+    let sent = ''
+    await fetch({
+      fs,
+      http: {
+        request: args => {
+          const body = /** @type {Uint8Array[]} */ (args.body ?? [])
+          sent += Buffer.concat(body).toString('utf8')
+          return http.request(args)
+        },
+      },
+      dir,
+      gitdir,
+      depth: 1,
+      url: `http://${localhost}:8888/test-fetch-server.git`,
+      remote: 'origin',
+    })
+    expect(sent).toContain(`have ${second}`)
+  })
+
   it('fetch leaves credentials in the remote URL out of fetchHeadDescription', async () => {
     const { fs, dir, gitdir } = await makeFixture('test-fetch-client')
     await setConfig({
