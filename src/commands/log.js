@@ -90,9 +90,13 @@ export async function _log({
   let lastFileMode
   let lastCommit
   let isOk
+  // Set when follow found the blob under another name. That commit is part
+  // of the history if the walk ends there. It is not an add boundary: a
+  // missing file on another parent must not emit it and stop.
+  let followedRename = false
 
   function endCommit(commit) {
-    if (isOk && filepath) pushCommit(commit)
+    if ((isOk || followedRename) && filepath) pushCommit(commit)
   }
 
   while (tips.length > 0) {
@@ -100,13 +104,12 @@ export async function _log({
     // File history compares successive trees and may revisit a merge ancestor.
     if (filepath) scheduled.delete(commit.oid)
 
-    // Stop the log if we've hit the age limit
-    if (
+    // A filepath walk emits a commit only after comparing it with the next
+    // older tree. A commit older than `since` is that comparison, not a result.
+    const outsideSince =
       sinceTimestamp !== undefined &&
       commit.commit.committer.timestamp <= sinceTimestamp
-    ) {
-      break
-    }
+    if (outsideSince && !filepath) break
 
     if (filepath) {
       let vFileEntry
@@ -124,10 +127,12 @@ export async function _log({
         ) {
           pushCommit(lastCommit)
         }
+        if (outsideSince) break
         lastFileOid = vFileEntry.oid
         lastFileMode = vFileEntry.mode
         lastCommit = commit
         isOk = true
+        followedRename = false
       } catch (e) {
         if (e instanceof NotFoundError) {
           let found = follow && lastFileOid
@@ -175,17 +180,22 @@ export async function _log({
             }
             if (!force && !follow) throw e
           }
+          if (outsideSince) break
+          // Keep the rename parent eligible for the end of the walk, but
+          // leave `isOk` false. A missing file on another branch is not
+          // the commit that added the blob.
           lastCommit = commit
           isOk = false
+          followedRename = !!found
         } else throw e
       }
     } else {
       pushCommit(commit)
     }
 
-    // Stop the loop if we have enough commits now.
+    // `commits` already holds every filepath commit we can emit. The commit
+    // in hand is emitted later, when its parent differs, so do not add it here.
     if (depth !== undefined && commits.length === depth) {
-      endCommit(commit)
       break
     }
 
