@@ -6,6 +6,7 @@ import { join } from '../utils/join.js'
 import { normalizeStats } from '../utils/normalizeStats.js'
 import { shasum } from '../utils/shasum.js'
 
+import { GitAttributes, ignorecase } from './GitAttributes.js'
 import { GitObject } from './GitObject.js'
 
 // A function, not a constant: reading `process` at load time stops tree-shaking
@@ -26,6 +27,8 @@ export class GitWalkerFs {
     this.flushed = false
 
     this.configPromise = null
+    // One per walk, so each attributes file is read once
+    this.attributes = new GitAttributes({ fs, dir, gitdir })
     this.indexPromise = null
     const walker = this
     this.ConstructEntry = class WorkdirEntry {
@@ -126,6 +129,8 @@ export class GitWalkerFs {
           const autocrlf = await config.get('core.autocrlf')
           content = await fs.read(`${dir}/${entry._fullpath}`, {
             autocrlf,
+            attributes: async () =>
+              this.attributes.get(entry._fullpath, await ignorecase(config)),
             hasCrlfInIndex: () => this._hasCrlfInIndex(entry),
           })
         }

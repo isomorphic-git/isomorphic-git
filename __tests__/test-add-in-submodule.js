@@ -9,6 +9,7 @@ import {
   status,
   statusMatrix,
   getConfig,
+  setConfig,
 } from 'isomorphic-git'
 
 import { makeFixtureAsSubmodule } from './__helpers__/FixtureFSSubmodule.js'
@@ -23,6 +24,20 @@ const writeGitIgnore = async (fs, dir) =>
 // NOTE: we cannot actually commit a real symlink in fixtures because it relies on core.symlinks being enabled
 const writeSymlink = async (fs, dir) =>
   fs._symlink('c/e.txt', dir + '/e-link.txt')
+
+// The content of the blob the index holds for a file, as hex
+async function stagedHex({ fs, dir, gitdir, filepath }) {
+  const [oid] = await walk({
+    fs,
+    dir,
+    gitdir,
+    trees: [STAGE()],
+    map: async (path, [stage]) =>
+      path === filepath && stage ? stage.oid() : undefined,
+  })
+  const { blob } = await readBlob({ fs, dir, gitdir, oid })
+  return Buffer.from(blob).toString('hex')
+}
 
 describe('add', () => {
   it('file', async () => {
@@ -330,6 +345,242 @@ describe('add', () => {
     const { blob } = await readBlob({ fs, dir, gitdir, oid: staged[0] })
     expect(Buffer.from(blob).toString('utf8')).toEqual(
       'changed after being ignored'
+    )
+  })
+
+  it('git add applies the line-ending attributes like canonical git', async () => {
+    const { fs, dir, gitdir, gitdirsmfullpath } =
+      await makeFixtureAsSubmodule('test-empty')
+    await init({ fs, dir, gitdir })
+    await fs.write(
+      `${dir}/.gitattributes`,
+      '* text=auto eol=lf\n*.png binary\n*.crlf eol=crlf\n*.dat text\n*.info -text\n' +
+        '*.old crlf\n*.input text=input\n*.keep -text eol=lf\n'
+    )
+    await fs.write(`${dir}/sub/.gitattributes`, '*.txt -text\n')
+    await fs.write(`${dir}/sub/deep/.gitattributes`, '*.txt text\n')
+    // info/attributes wins over every .gitattributes file
+    await fs.write(`${gitdirsmfullpath}/info/attributes`, '*.info text\n')
+    // Expected blobs are what `git add` stores, with core.autocrlf unset
+    const cases = {
+      'crlf.txt': ['610d0a620d0a', '610a620a'],
+      'bom.txt': ['efbbbf610d0a', 'efbbbf610a'],
+      // text=auto leaves binary content alone, and a lone CR makes it binary
+      'nul.txt': ['6100620d0a', '6100620d0a'],
+      'lonecr.txt': ['610d620d0a', '610d620d0a'],
+      // text converts binary content too, but keeps a lone CR
+      'nul.dat': ['6100620d0a', '6100620a'],
+      'lonecr.dat': ['610d620d0a', '610d620a'],
+      'x.png': ['610d0a', '610d0a'],
+      'x.crlf': ['610d0a', '610a'],
+      'x.info': ['610d0a', '610a'],
+      // `crlf` is the old name of `text`, and `-text` wins over `eol`
+      'x.old': ['610d0a', '610a'],
+      'x.input': ['610d0a', '610a'],
+      'x.keep': ['610d0a', '610d0a'],
+      'sub/a.txt': ['610d0a', '610d0a'],
+      'sub/deep/b.txt': ['610d0a', '610a'],
+    }
+    for (const [filepath, [content]] of Object.entries(cases)) {
+      await fs.write(`${dir}/${filepath}`, Buffer.from(content, 'hex'))
+    }
+    await add({ fs, dir, gitdir, filepath: '.' })
+    for (const [filepath, [, blob]] of Object.entries(cases)) {
+      expect([
+        filepath,
+        await stagedHex({ fs, dir, gitdir, filepath }),
+      ]).toEqual([filepath, blob])
+    }
+  })
+  it('git add uses core.autocrlf for paths without line-ending attributes', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+    await init({ fs, dir, gitdir })
+    await setConfig({ fs, dir, gitdir, path: 'core.autocrlf', value: true })
+    await fs.write(
+      `${dir}/.gitattributes`,
+      '*.keep -text\n*.txt -text\nunset.txt !text\n'
+    )
+    const cases = {
+      'a.md': ['610d0a', '610a'],
+      'a.keep': ['610d0a', '610d0a'],
+      'a.txt': ['610d0a', '610d0a'],
+      // `!text` makes text unspecified again, so core.autocrlf decides
+      'unset.txt': ['610d0a', '610a'],
+    }
+    for (const [filepath, [content]] of Object.entries(cases)) {
+      await fs.write(`${dir}/${filepath}`, Buffer.from(content, 'hex'))
+      await add({ fs, dir, gitdir, filepath })
+      expect([
+        filepath,
+        await stagedHex({ fs, dir, gitdir, filepath }),
+      ]).toEqual([filepath, cases[filepath][1]])
+    }
+  })
+  it('git add with text=auto keeps CRLF when the blob in the index has CRLF', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+    await init({ fs, dir, gitdir })
+    for (const filepath of ['auto.txt', 'text.txt']) {
+      await fs.write(`${dir}/${filepath}`, Buffer.from('610d0a', 'hex'))
+      await add({ fs, dir, gitdir, filepath })
+    }
+    await fs.write(
+      `${dir}/.gitattributes`,
+      '* text=auto eol=lf\ntext.txt text eol=lf\n'
+    )
+    for (const filepath of ['auto.txt', 'text.txt']) {
+      await fs.write(`${dir}/${filepath}`, Buffer.from('610d0a620d0a', 'hex'))
+      await add({ fs, dir, gitdir, filepath })
+    }
+    // The blobs `git add` stores: only text=auto keeps the CRLF in the index
+    expect(await stagedHex({ fs, dir, gitdir, filepath: 'auto.txt' })).toEqual(
+      '610d0a620d0a'
+    )
+    expect(await stagedHex({ fs, dir, gitdir, filepath: 'text.txt' })).toEqual(
+      '610a620a'
+    )
+  })
+
+  it('git add applies eol, crlf and text=input on their own like canonical git', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+    await init({ fs, dir, gitdir })
+    await fs.write(
+      `${dir}/.gitattributes`,
+      [
+        '*.lf eol=lf',
+        '*.crlf eol=crlf',
+        '*.old crlf',
+        '*.oldin crlf=input',
+        '*.input text=input',
+        '*.both -text crlf',
+        // An unknown text value falls back to crlf, then to eol
+        '*.foo text=foo eol=lf',
+        '*.foo2 text=foo',
+      ].join('\n')
+    )
+    // The content has a NUL byte, so only a text rule converts it. Expected
+    // blobs are what `git add` stores, with core.autocrlf unset.
+    const cases = {
+      'x.lf': '6100620a',
+      'x.crlf': '6100620a',
+      'x.old': '6100620a',
+      'x.oldin': '6100620a',
+      'x.input': '6100620a',
+      'x.both': '6100620d0a',
+      'x.foo': '6100620a',
+      'x.foo2': '6100620d0a',
+      'x.none': '6100620d0a',
+    }
+    for (const filepath of Object.keys(cases)) {
+      await fs.write(`${dir}/${filepath}`, Buffer.from('6100620d0a', 'hex'))
+    }
+    await add({ fs, dir, gitdir, filepath: '.' })
+    for (const [filepath, blob] of Object.entries(cases)) {
+      expect([
+        filepath,
+        await stagedHex({ fs, dir, gitdir, filepath }),
+      ]).toEqual([filepath, blob])
+    }
+  })
+  it('git add keeps the bytes of a UTF-16 or UTF-32 working-tree-encoding', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+    await init({ fs, dir, gitdir })
+    await fs.write(
+      `${dir}/.gitattributes`,
+      [
+        '* text',
+        '*.utf16 working-tree-encoding=UTF-16LE',
+        '*.utf32 working-tree-encoding=utf32le',
+        '*.ucs2 working-tree-encoding=UCS-2LE',
+        '*.unicode working-tree-encoding=UNICODELITTLE',
+        '*.ucs2iso working-tree-encoding=ISO-10646-UCS-2',
+        '*.u11 working-tree-encoding=UNICODE-1-1',
+        '*.csu11 working-tree-encoding=csUnicode11',
+        '*.ucs4iso working-tree-encoding=ISO-10646-UCS-4',
+        '*.csucs4 working-tree-encoding=csUCS4',
+        '*.utf7 working-tree-encoding=UNICODE-1-1-UTF-7',
+        '*.utf8 working-tree-encoding=utf8',
+        '*.latin1 working-tree-encoding=ISO-8859-1',
+        '*.cp1252 working-tree-encoding=windows-1252',
+        '*.empty working-tree-encoding=',
+      ].join('\n')
+    )
+    // U+0D05 then LF in UTF-16LE: its 0d byte is not a CR. git stores this
+    // file as UTF-8 (e0b4850a); isomorphic-git does not convert encodings, so
+    // it keeps the bytes of UTF-16 and UTF-32 files, by any of their names,
+    // instead of breaking a character (also U+0D0A then CRLF in UCS-2 and
+    // UCS-4 big-endian). In other encodings, UTF-7 included, CR and LF are
+    // single bytes, so the line endings are converted like git does (`git
+    // add` stores 610a).
+    const cases = {
+      'x.utf16': ['050d0a00', '050d0a00'],
+      'x.utf32': ['0d0a00000a000000', '0d0a00000a000000'],
+      'x.ucs2': ['050d0a00', '050d0a00'],
+      'x.unicode': ['fffe050d0a00', 'fffe050d0a00'],
+      'x.ucs2iso': ['0d0a000d000a', '0d0a000d000a'],
+      'x.u11': ['0d0a000d000a', '0d0a000d000a'],
+      'x.csu11': ['0d0a000d000a', '0d0a000d000a'],
+      'x.ucs4iso': ['00000d0a0000000d0000000a', '00000d0a0000000d0000000a'],
+      'x.csucs4': ['00000d0a0000000d0000000a', '00000d0a0000000d0000000a'],
+      'x.utf7': ['610d0a', '610a'],
+      'x.utf8': ['610d0a', '610a'],
+      'x.latin1': ['610d0a', '610a'],
+      'x.cp1252': ['610d0a', '610a'],
+      'x.empty': ['610d0a', '610a'],
+    }
+    for (const [filepath, [content]] of Object.entries(cases)) {
+      await fs.write(`${dir}/${filepath}`, Buffer.from(content, 'hex'))
+    }
+    await add({ fs, dir, gitdir, filepath: '.' })
+    for (const [filepath, [, blob]] of Object.entries(cases)) {
+      expect([
+        filepath,
+        await stagedHex({ fs, dir, gitdir, filepath }),
+      ]).toEqual([filepath, blob])
+    }
+  })
+  it('git add with parallel=false applies the rules of a subfolder', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+    await init({ fs, dir, gitdir })
+    await fs.write(`${dir}/sub/.gitattributes`, '* text\n')
+    await fs.write(`${dir}/sub/a.txt`, Buffer.from('610d0a', 'hex'))
+    await add({ fs, dir, gitdir, filepath: '.', parallel: false })
+    expect(await stagedHex({ fs, dir, gitdir, filepath: 'sub/a.txt' })).toEqual(
+      '610a'
+    )
+  })
+  it('git add matches the rules with core.ignorecase', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+    await init({ fs, dir, gitdir })
+    await setConfig({ fs, dir, gitdir, path: 'core.autocrlf', value: true })
+    await fs.write(`${dir}/.gitattributes`, '*.TXT -text\n')
+    // Expected blobs are what `git add` stores; an invalid value counts as
+    // false instead of failing
+    for (const [value, blob] of [
+      [true, '610d0a'],
+      [false, '610a'],
+      ['maybe', '610a'],
+    ]) {
+      await setConfig({ fs, dir, gitdir, path: 'core.ignorecase', value })
+      const filepath = `${value}.txt`
+      await fs.write(`${dir}/${filepath}`, Buffer.from('610d0a', 'hex'))
+      await add({ fs, dir, gitdir, filepath })
+      expect([value, await stagedHex({ fs, dir, gitdir, filepath })]).toEqual([
+        value,
+        blob,
+      ])
+    }
+  })
+  it('git add with text=auto converts a file whose blob in the index is binary', async () => {
+    const { fs, dir, gitdir } = await makeFixtureAsSubmodule('test-empty')
+    await init({ fs, dir, gitdir })
+    await fs.write(`${dir}/f.txt`, Buffer.from('6100620d0a', 'hex'))
+    await add({ fs, dir, gitdir, filepath: 'f.txt' })
+    await fs.write(`${dir}/.gitattributes`, '* text=auto\n')
+    await fs.write(`${dir}/f.txt`, Buffer.from('610d0a620d0a', 'hex'))
+    await add({ fs, dir, gitdir, filepath: 'f.txt' })
+    // The blob `git add` stores: a binary blob does not count as CRLF text
+    expect(await stagedHex({ fs, dir, gitdir, filepath: 'f.txt' })).toEqual(
+      '610a620a'
     )
   })
 

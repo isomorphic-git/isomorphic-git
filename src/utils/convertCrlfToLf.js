@@ -52,23 +52,24 @@ export function hasCrlf(buffer) {
 
 /**
  * Convert CRLF line endings to LF the way canonical git does when adding a
- * file with `core.autocrlf=true`.
+ * file with `core.autocrlf=true`, or with the `text` attribute when `text` is
+ * true.
  *
  * Git works on raw bytes, so a leading BOM and non-UTF-8 text are kept as is.
- * Content that git guesses is binary is returned unchanged.
+ * Content that git guesses is binary is returned unchanged, unless `text` is
+ * true: then every CRLF is converted, and a lone CR is kept.
  *
  * @param {Uint8Array} buffer
+ * @param {boolean} [text=false]
  * @returns {Uint8Array}
  */
-export function convertCrlfToLf(buffer) {
+export function convertCrlfToLf(buffer, text = false) {
   if (buffer.indexOf(13) === -1) return buffer
-  const crlf = countTextCrlf(buffer)
-  if (crlf === 0) return buffer
-
-  const result = new Uint8Array(buffer.length - crlf)
+  if (!text && countTextCrlf(buffer) === 0) return buffer
+  const result = new Uint8Array(buffer.length)
   let j = 0
   for (let i = 0; i < buffer.length; i++) {
-    if (buffer[i] !== 13) result[j++] = buffer[i]
+    if (buffer[i] !== 13 || buffer[i + 1] !== 10) result[j++] = buffer[i]
   }
-  return result
+  return j === buffer.length ? buffer : result.subarray(0, j)
 }
